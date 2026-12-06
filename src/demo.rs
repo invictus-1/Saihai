@@ -63,3 +63,40 @@ pub fn inspect(a: &mut App) {
         ..Default::default()
     };
 }
+
+/// An invented PC for the Performance page.
+pub fn perf(a: &mut App) {
+    use crate::perf::{Dev, Kind, More::{self, *}, Plot};
+    let wave = |mid: f32, by: f32, n: f32| -> Vec<f32> { (0..60).map(|i| { let i = i as f32; (mid + by * (0.6 * (i * 0.21 + n).sin() + 0.3 * (i * 0.83 + n * 2.0).cos() + 0.25 * (i * 2.1 + n).sin())).max(0.0) }).collect() };
+    let plot = |label, top: f32, top_text: &str, lines| Plot { label, top, top_text: top_text.into(), lines };
+    let kv = |v: &[(&'static str, &str)]| -> Vec<(&'static str, String)> { v.iter().map(|(l, s)| (*l, s.to_string())).collect() };
+    let two = |a: &str, b: &str, c: &str| -> More { Two(a.into(), b.into(), c.into()) };
+    let cores = (0..16).map(|i| (53.0 + 45.0 * (i as f32 * 1.7).sin()).clamp(0.0, 100.0)).collect();
+    a.devs = vec![
+        Dev { id: "cpu".into(), kind: Kind::Cpu, name: "CPU".into(), model: "Example 8-Core Processor".into(), value: "53%  4.71 GHz".into(), bar: None,
+            plots: vec![plot("Use", 100.0, "100%", vec![("All work", wave(50.0, 26.0, 1.0)), ("Windows itself (kernel)", wave(9.0, 5.0, 2.0))])],
+            figures: kv(&[("Use", "53%"), ("Speed", "4.71 GHz"), ("Processes", "214"), ("Threads", "3,180"), ("Handles", "98,412"), ("Up time", "2:06:41:09")]),
+            facts: kv(&[("Base speed", "3.80 GHz"), ("Sockets", "1"), ("Cores", "8"), ("Logical processors", "16"), ("Virtualization", "Enabled"), ("L1 cache", "512 KB"), ("L2 cache", "8 MB"), ("L3 cache", "32 MB")]),
+            more: vec![Head("Each processor"), Cores(cores), Head("Where the time goes"), Kv("Programs", "44.6%".into()), Kv("Windows", "8.4%".into()), Kv("Drivers", "0.3% (interrupts and DPCs)".into()), Head("Every second"), Kv("Switches", "41,208 between threads".into()), Kv("Interrupts", "18,655 from hardware".into())] },
+        Dev { id: "mem".into(), kind: Kind::Mem, name: "Memory".into(), model: "32 GB DDR5".into(), value: "13.0 GB of 31.7 GB".into(), bar: Some((0.41, 0.33)),
+            plots: vec![plot("In use", 100.0, "31.7 GB", vec![("", wave(40.0, 2.5, 3.0))])],
+            figures: kv(&[("In use", "13.0 GB"), ("Available", "18.7 GB"), ("Cached", "10.5 GB"), ("Committed", "19.4 of 36.7 GB"), ("Paged pool", "0.6 GB"), ("Non-paged pool", "0.5 GB")]),
+            facts: kv(&[("Speed", "6000 MT/s"), ("Slots used", "2 of 4"), ("Form factor", "DIMM"), ("Kept by hardware", "312 MB")]),
+            more: vec![Head("Promised to programs"), Kv("Committed", "19.4 GB".into()), Kv("Limit", "36.7 GB with the page file".into()), Kv("Highest", "24.1 GB since Windows started".into()), Head("Used by Windows"), Kv("Compressed", "0.4 GB held in less space".into()), Kv("Paged pool", "0.6 GB".into()), Kv("Fixed pool", "0.5 GB that must stay in memory".into()), Head("Modules"), two("Slot 1", "Empty", ""), two("Slot 2", "Example Memory", "16 GB"), two("Slot 3", "Empty", ""), two("Slot 4", "Example Memory", "16 GB")] },
+        Dev { id: "disk0".into(), kind: Kind::Disk, name: "Disk 0 (C:)".into(), model: "Example SSD 1TB".into(), value: "22%  NVMe SSD".into(), bar: None,
+            plots: vec![plot("Active time", 100.0, "100%", vec![("", wave(18.0, 22.0, 4.0))]), plot("Transfer", 200.0, "200 MB/s", vec![("Read", wave(90.0, 70.0, 5.0)), ("Write", wave(30.0, 26.0, 6.0))])],
+            figures: kv(&[("Active time", "22%"), ("Response time", "0.2 ms"), ("Read", "104.2 MB/s"), ("Write", "25.8 MB/s")]),
+            facts: kv(&[("Capacity", "932 GB"), ("Type", "NVMe SSD"), ("Windows is on it", "Yes")]),
+            more: vec![Head("Requests"), Kv("Reads", "1,840 a second".into()), Kv("Writes", "312 a second".into()), Kv("Waiting", "2 right now".into()), Head("Drives on it"), two("C:", "412 GB free of 931 GB", "56% full")] },
+        Dev { id: "net1".into(), kind: Kind::Net, name: "Ethernet".into(), model: "Example 2.5GbE Controller".into(), value: "↓ 43 Mbps ↑ 3.1 Mbps".into(), bar: None,
+            plots: vec![plot("Traffic", 100.0, "100 Mbps", vec![("Receive", wave(44.0, 34.0, 7.0)), ("Send", wave(5.0, 4.0, 8.0))])],
+            figures: kv(&[("Receive", "42.6 Mbps"), ("Send", "3.1 Mbps")]),
+            facts: kv(&[("Type", "Wired"), ("Link speed", "2.5 Gbps"), ("IPv4 address", "192.0.2.10"), ("IPv6 address", "2001:db8::10")]),
+            more: vec![Head("Addresses"), Kv("IPv4", "192.0.2.10".into()), Kv("IPv6", "2001:db8::10".into()), Kv("Router", "192.0.2.1".into()), Kv("DNS", "192.0.2.1".into()), Kv("Hardware", "00-00-5E-00-53-01".into()), Head("Packets"), Kv("Received", "3,980 a second".into()), Kv("Sent", "1,104 a second".into()), Kv("Problems", "None".into()), Head("Since it connected"), Kv("Received", "18.2 GB".into()), Kv("Sent", "2.4 GB".into())] },
+        Dev { id: "gpu1".into(), kind: Kind::Gpu, name: "GPU 0".into(), model: "Example Graphics 16GB".into(), value: "31%  52 °C".into(), bar: None,
+            plots: vec![plot("Use", 100.0, "100%", vec![("", wave(30.0, 20.0, 9.0))]), plot("Dedicated memory", 100.0, "16.0 GB", vec![("", wave(38.0, 3.0, 10.0))])],
+            figures: kv(&[("Use", "31%"), ("Temperature", "52 °C"), ("Dedicated memory", "6.2 of 16.0 GB"), ("Shared memory", "0.3 of 15.8 GB")]),
+            facts: kv(&[("3D", "31%"), ("Copy", "2%"), ("Video decode", "8%"), ("Video encode", "0%"), ("Driver version", "1.2.3.4")]),
+            more: vec![Head("Engines"), two("3D", "1 engine", "31.2%"), two("Video decode", "2 engines, the busiest shown", "8.0%"), two("Copy", "4 engines, the busiest shown", "2.1%"), two("Video encode", "1 engine", "0.0%"), Head("Card"), Kv("Temperature", "52 °C".into()), Kv("Fan", "1140 turns a minute".into()), Kv("Power", "38% of its limit".into())] },
+    ];
+}

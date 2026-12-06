@@ -4,6 +4,7 @@ mod demo;
 mod gfx;
 mod icons;
 mod info;
+mod perf;
 mod sign;
 mod sys;
 mod ui;
@@ -11,7 +12,7 @@ include!(concat!(env!("OUT_DIR"), "/themes.rs"));
 
 use gfx::R;
 use std::{cell::RefCell, path::PathBuf, ptr::{null, null_mut}, time::Instant};
-use ui::{Act, After, App, Col, COLS};
+use ui::{Act, After, App, Col, Page, COLS};
 use windows_sys::{
     w,
     Win32::{
@@ -65,7 +66,8 @@ unsafe fn grow(h: HWND, wider: bool) {
     let x = if wider { r.left.min(m.rcWork.right - w).max(m.rcWork.left.min(r.left)) } else { r.left };
     SetWindowPos(h, null_mut(), x, r.top, w, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
 }
-const MIN_W: f32 = 640.0;
+const MIN_W: f32 = 688.0;
+const WIDTH: f32 = 900.0 + ui::RAIL;
 
 fn settings_file() -> Option<PathBuf> { Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Saihai").join("settings.txt")) }
 /// Returns the saved window rectangle and whether it was maximized.
@@ -154,12 +156,13 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         WM_CHAR => { if let Some(c) = char::from_u32(wp as u32) { with(h, |a| a.typed(c)); redraw(h); } return 0; }
         WM_ACTIVATE => { with(h, |a| a.focused = wp & 0xffff != 0); redraw(h); }
         WM_TIMER if wp == TICK => {
-            with(h, |a| if !a.paused { a.tick() });
+            // The Performance page is redrawn when its figures arrive, a moment later.
+            let list = with(h, |a| { if !a.paused { a.tick() } a.page == Page::Processes || a.paused });
             SetCoalescableTimer(h, TICK, 1000, None, 32);
-            redraw(h);
+            if list != Some(false) { redraw(h); }
             return 0;
         }
-        info::WM_DATA => { with(h, |a| a.receive()); redraw(h); return 0; }
+        info::WM_DATA => { if with(h, |a| a.receive()) == Some(true) { redraw(h); } return 0; }
         WM_SIZE => {
             // Minimized: no timer, so no work at all.
             if wp == SIZE_MINIMIZED as usize { KillTimer(h, TICK); return 0; }
@@ -176,7 +179,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         }
         WM_GETMINMAXINFO => {
             let s = GetDpiForWindow(h) as f32 / 96.0;
-            (*(lp as *mut MINMAXINFO)).ptMinTrackSize = POINT { x: (MIN_W * s) as i32, y: (360.0 * s) as i32 };
+            let w = if with(h, |a| a.deep) == Some(true) { 960.0 } else { MIN_W };
+            (*(lp as *mut MINMAXINFO)).ptMinTrackSize = POINT { x: (w * s) as i32, y: (360.0 * s) as i32 };
             return 0;
         }
         WM_ERASEBKGND => return 1,
@@ -231,7 +235,7 @@ fn main() {
         let mut work: RECT = std::mem::zeroed();
         SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut work as *mut _ as *mut _, 0);
         let (ww, wh) = (work.right - work.left, work.bottom - work.top);
-        let (dw, dh) = ((((if app.deep { 900.0 + ui::INSPECTOR } else { 900.0 }) * s) as i32).min(ww), ((640.0 * s) as i32).min(wh));
+        let (dw, dh) = ((((if app.deep { WIDTH + ui::INSPECTOR } else { WIDTH }) * s) as i32).min(ww), ((640.0 * s) as i32).min(wh));
         let r = rect.filter(|r| { let q = RECT { left: r.x, top: r.y, right: r.right(), bottom: r.bottom() }; !MonitorFromRect(&q, MONITOR_DEFAULTTONULL).is_null() })
             .unwrap_or(R::new(work.left + (ww - dw) / 2, work.top + (wh - dh) / 2, dw, dh));
         let h = CreateWindowExW(0, CLASS, w!("Saihai"), WS_OVERLAPPEDWINDOW | if max { WS_MAXIMIZE } else { 0 }, r.x, r.y, r.w, r.h, null_mut(), null_mut(), inst, null());
@@ -291,7 +295,7 @@ fn main() {
     }
 }
 
-/// `--bench [--deep]`: how long opening took, then scrolling cost, then six idle seconds.
+/// `--bench [--deep] [--perf]`: how long opening took, then scrolling cost, then six idle seconds.
 struct Bench { on: bool, t: Instant, stage: u8, frames: Vec<f64>, cycles: u64, tsc: u64 }
 impl Bench {
     fn new(on: bool) -> Bench { Bench { on, t: Instant::now(), stage: 0, frames: vec![], cycles: 0, tsc: 0 } }
@@ -305,7 +309,9 @@ impl Bench {
                 self.stage = 1;
             }
             (1, 1500..) => {
-                with(h, |a| { if a.deep { a.key(VK_DOWN as u32, false, false); } a.wheel(-12.0) });
+                if std::env::args().any(|a| a == "--perf") {
+                    with(h, |a| { a.act(Act::Page(Page::Performance)); a.render(); let t = Instant::now(); for _ in 0..50 { a.render(); } println!("Performance page: {:.2} ms to draw", t.elapsed().as_secs_f64() * 20.0); });
+                } else { with(h, |a| { if a.deep { a.key(VK_DOWN as u32, false, false); } a.wheel(-12.0) }); }
                 self.stage = 2;
             }
             (2, 2500..) => {
@@ -329,7 +335,7 @@ impl Bench {
 fn shots(dir: PathBuf, fake: bool) {
     let _ = std::fs::create_dir_all(&dir);
     let mut a = App::new(1.5);
-    a.cv.resize(1350, 960);
+    a.cv.resize(1422, 960);
     let settle = |a: &mut App| for _ in 0..12 { std::thread::sleep(std::time::Duration::from_millis(100)); a.receive(); };
     if fake { demo::fill(&mut a); } else {
         a.workers = Some(info::Workers::start(null_mut()));
@@ -342,7 +348,7 @@ fn shots(dir: PathBuf, fake: bool) {
     let snap = |a: &mut App, name: &str| { a.render(); a.render(); a.cv.png(&dir.join(format!("{name}.png"))); };
     snap(&mut a, "standard");
     a.deep = true;
-    a.cv.resize(1350 + 588, 960);
+    a.cv.resize(1422 + 588, 960);
     snap(&mut a, "deep-empty");
     if fake { demo::inspect(&mut a); } else {
         let first = a.lines.iter().find_map(|l| match l { ui::Line::Proc(r) => Some(r.key), _ => None });
@@ -365,5 +371,19 @@ fn shots(dir: PathBuf, fake: bool) {
         a.select(k);
         a.act(Act::End);
         snap(&mut a, "confirm");
+        a.act(Act::No);
+        demo::perf(&mut a);
+    } else { for _ in 0..3 { a.tick(); settle(&mut a); } }
+    a.act(Act::Page(Page::Performance));
+    if !fake { a.tick(); settle(&mut a); }
+    for deep in [true, false] {
+        a.deep = deep;
+        a.cv.resize(if deep { 1422 + 588 } else { 1422 }, 960);
+        for i in 0..a.devs.len() { a.act(Act::Dev(i)); snap(&mut a, &format!("perf-{i}{}", if deep { "-deep" } else { "" })); }
     }
+    a.act(Act::Dev(0));
+    a.deep = true;
+    a.cv.resize(1440, 960);
+    snap(&mut a, "perf-narrow");
+    for i in 1..THEMES.len() { a.theme = i; snap(&mut a, &format!("perf-theme-{}", THEMES[i].id)); }
 }

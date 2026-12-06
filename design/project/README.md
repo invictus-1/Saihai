@@ -63,7 +63,7 @@ It has two modes. **Standard** shows what Task Manager shows. **Deep** keeps tha
 
 ## Layout
 
-- One window: title bar (mark, filter, caption buttons), rail on the left, command bar, content, status bar. Default 1040 × 620, minimum 720 × 420.
+- One window: title bar (采配, filter, caption buttons), rail on the left, command bar, content, status bar. Default 948 × 640, minimum 688 × 360; Deep adds 392 to the width.
 - The filter lives in the title bar and filters the current page as you type.
 - The Deep switch is the last item of the command bar on every page.
 - Below 860px wide the table drops GPU, then Network; the Name column never goes under 240px.

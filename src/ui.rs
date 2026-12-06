@@ -1,5 +1,8 @@
 //! Everything on screen: the list, the Deep inspector, and what clicks and keys do to them.
 //! Drawn in one pass per change; each thing that can be clicked records its rectangle as it is drawn.
+mod perf_page;
+pub use perf_page::Page;
+
 use crate::{gfx::*, icons as ic, info::*, sign::Signed, sys::*, Theme, THEMES};
 use std::{
     collections::{HashMap, HashSet},
@@ -14,6 +17,7 @@ const ROW: f32 = 28.0;
 const GROUP: f32 = 34.0;
 const STATUS: f32 = 28.0;
 pub const INSPECTOR: f32 = 392.0;
+pub const RAIL: f32 = 48.0;
 const TABS: [(Tab, &str); 5] = [(Tab::Overview, "Overview"), (Tab::Threads, "Threads"), (Tab::Modules, "Modules"), (Tab::Handles, "Handles"), (Tab::Network, "Network")];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -21,7 +25,7 @@ pub enum Col { Name, Pid, Status, Cpu, Mem, Io }
 pub const COLS: [Col; 6] = [Col::Name, Col::Pid, Col::Status, Col::Cpu, Col::Mem, Col::Io];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Act { Min, Max, Close, Deep, Pause, End, Themes, Theme(usize), Filter, Sort(Col), Group(Group), Row(Key), Twist(Key), Tab(Tab), Yes, No, Bar(usize), Shade }
+pub enum Act { Min, Max, Close, Deep, Pause, End, Themes, Theme(usize), Filter, Sort(Col), Group(Group), Row(Key), Twist(Key), Tab(Tab), Yes, No, Bar(usize), Shade, Page(Page), Dev(usize) }
 
 pub enum After { Grow(bool), Command(u32), Title }
 
@@ -47,9 +51,15 @@ pub struct Det {
 pub struct Confirm { title: String, body: String, keys: Vec<Key>, yes: bool }
 
 /// One entry in the inspector.
-enum It { Head(String), Say(Option<(&'static str, u32)>, String), Note(String), Figures, Graph, Kv(&'static str, String, bool), Two(String, String, String) }
+enum It { Head(String), Say(Option<(&'static str, u32)>, String), Note(String), Figures, Graph, Kv(&'static str, String, bool), Two(String, String, String), Cores(Vec<f32>) }
 
 pub struct App {
+    pub page: Page,
+    /// The Performance page's devices, and the id of the chosen one.
+    pub devs: Vec<crate::perf::Dev>,
+    dev: String,
+    cards: R,
+    body: R,
     pub cv: Canvas,
     pub sys: Sys,
     pub names: HashMap<Key, Named>,
@@ -75,8 +85,8 @@ pub struct App {
     moved: Option<Instant>,
     table: R,
     side: R,
-    /// Scroll position, where it is heading, and the content height: list, then inspector.
-    scroll: [(f32, f32, i32); 2],
+    /// Scroll position, where it is heading, and the content height: list, side panel, device cards, device.
+    scroll: [(f32, f32, i32); 4],
     drag: Option<(usize, i32, f32)>,
     pub smooth: bool,
     pub confirm: Option<Confirm>,
@@ -110,9 +120,10 @@ fn heat(v: f64, steps: [f64; 4]) -> usize { steps.iter().take_while(|s| v >= **s
 impl App {
     pub fn new(scale: f32) -> App {
         App {
+            page: Page::Processes, devs: vec![], dev: String::new(), cards: R::default(), body: R::default(),
             cv: Canvas::new(scale), sys: Sys::default(), names: HashMap::new(), workers: None, theme: 0, deep: false, paused: false, sort: Col::Mem, desc: true, sel: None, filter: String::new(),
             tab: Tab::Overview, det: Det::default(), open: HashSet::new(), shut: HashSet::new(), lines: vec![], tree: Tree { roots: vec![], kids: HashMap::new() }, order: HashMap::new(), hits: vec![],
-            mouse: (-1, -1), hot: None, press: None, moved: None, table: R::default(), side: R::default(), scroll: [(0.0, 0.0, 0); 2], drag: None, smooth: true, confirm: None, menu: false, toast: None,
+            mouse: (-1, -1), hot: None, press: None, moved: None, table: R::default(), side: R::default(), scroll: [(0.0, 0.0, 0); 4], drag: None, smooth: true, confirm: None, menu: false, toast: None,
             after: vec![], maximized: false, focused: true, me: std::process::id(),
         }
     }
@@ -123,13 +134,15 @@ impl App {
     // ---- data ----
 
     pub fn tick(&mut self) {
-        self.sys.refresh(self.sel.filter(|_| self.deep && self.tab == Tab::Threads));
+        let list = self.page == Page::Processes;
+        self.sys.refresh(self.sel.filter(|_| list && self.deep && self.tab == Tab::Threads));
+        if self.sys.samples > 1 { self.ask_perf(); } // not on the first: opening must not wait for it
         self.names.retain(|k, _| self.sys.procs.contains_key(k));
         let new: Vec<(Key, String)> = self.sys.procs.values().filter(|p| p.key.0 != 0 && !self.names.contains_key(&p.key)).map(|p| (p.key, p.exe.clone())).collect();
         for (k, _) in &new { self.names.insert(*k, Named::default()); }
         if let (Some(w), false) = (&self.workers, new.is_empty()) { w.ask(Ask::Names(new, self.icon_px())); }
         if let Some(k) = self.sel {
-            if !self.sys.procs.contains_key(&k) { self.sel = None; self.say("The selected process has ended.".into()); }
+            if !self.sys.procs.contains_key(&k) { self.sel = None; if list { self.say("The selected process has ended.".into()); } }
         }
         if self.toast.as_ref().is_some_and(|t| t.1.elapsed().as_secs() >= 5) { self.toast = None; }
         let fresh = match self.tab {
@@ -137,7 +150,7 @@ impl App {
             Tab::Threads => self.det.threads.as_ref().is_some_and(|n| self.sys.threads.iter().any(|t| !n.contains_key(&t.tid))),
             _ => false,
         };
-        if fresh && !self.det.pending { self.ask(); }
+        if list && fresh && !self.det.pending { self.ask(); }
         self.arrange(false);
     }
     pub fn new_scale(&mut self, s: f32) {
@@ -159,11 +172,14 @@ impl App {
         if self.deep && self.tab == Tab::Threads && self.workers.is_some() { self.sys.refresh(self.sel); }
         self.ask();
     }
-    /// Takes in what the workers have found.
-    pub fn receive(&mut self) {
-        let Some(w) = &self.workers else { return };
+    /// Takes in what the workers have found. Returns whether any of it is on screen.
+    pub fn receive(&mut self) -> bool {
+        let Some(w) = &self.workers else { return false };
         let got: Vec<Msg> = w.rx.try_iter().collect();
+        let (mut list, mut perf) = (false, false);
         for m in got {
+            if let Msg::Perf(d) = m { self.devs = d; perf = true; continue; }
+            list = true;
             let here = |k: Key| k == self.det.key;
             match m {
                 Msg::Names(v) => for n in v {
@@ -177,9 +193,11 @@ impl App {
                 Msg::Modules(k, t) => if here(k) { self.det.modules = Some(t); self.det.pending = false; },
                 Msg::Handles(k, t) => if here(k) { self.det.handles = Some(t); self.det.pending = false; },
                 Msg::Network(k, t) => if here(k) { self.det.network = Some(t); self.det.pending = false; },
+                Msg::Perf(_) => {}
             }
         }
-        self.arrange(false);
+        if list { self.arrange(false); }
+        list || perf && self.page == Page::Performance
     }
     fn title(&self, k: Key) -> String {
         match self.names.get(&k) {
@@ -244,9 +262,9 @@ impl App {
 
     // ---- scrolling ----
 
-    fn view(&self, i: usize) -> R { if i == 0 { self.table } else { self.side } }
+    fn view(&self, i: usize) -> R { [self.table, self.side, self.cards, self.body][i] }
     fn bound(&mut self) {
-        for i in 0..2 {
+        for i in 0..4 {
             let max = (self.scroll[i].2 - self.view(i).h).max(0) as f32;
             let s = &mut self.scroll[i];
             s.0 = s.0.clamp(0.0, max);
@@ -255,7 +273,7 @@ impl App {
     }
     pub fn wheel(&mut self, notches: f32) {
         if self.confirm.is_some() || self.menu { return; }
-        let i = (self.side.w > 0 && self.mouse.0 >= self.side.x) as usize;
+        let i = if self.side.w > 0 && self.mouse.0 >= self.side.x { 1 } else if self.page == Page::Processes { 0 } else if self.mouse.0 < self.cards.right() { 2 } else { 3 };
         self.scroll[i].1 -= notches * self.cv.px(ROW * 3.0) as f32;
         if !self.smooth { self.scroll[i].0 = self.scroll[i].1; }
         self.bound();
@@ -321,12 +339,14 @@ impl App {
             Act::Min => self.after.push(After::Command(0xF020)),
             Act::Max => self.after.push(After::Command(if self.maximized { 0xF120 } else { 0xF030 })),
             Act::Close => self.after.push(After::Command(0xF060)),
-            Act::Deep => { self.deep = !self.deep; self.after.push(After::Grow(self.deep)); self.inspect(); }
+            Act::Deep => { self.deep = !self.deep; self.after.push(After::Grow(self.deep)); if self.page == Page::Processes { self.inspect(); } }
             Act::Pause => self.paused = !self.paused,
             Act::End => self.end_task(false),
             Act::Themes => self.menu = !self.menu,
             Act::Theme(i) => { self.theme = i; self.menu = false; self.after.push(After::Title); }
-            Act::Filter => { if !self.filter.is_empty() { self.filter.clear(); self.arrange(true); } }
+            Act::Page(p) => self.go_page(p),
+            Act::Dev(i) => self.pick_dev(i),
+            Act::Filter => { self.go_page(Page::Processes); if !self.filter.is_empty() { self.filter.clear(); self.arrange(true); } }
             Act::Sort(c) => { if self.sort == c { self.desc = !self.desc } else { self.sort = c; self.desc = !matches!(c, Col::Name | Col::Pid); } self.arrange(true); }
             Act::Group(g) => { if !self.shut.remove(&g) { self.shut.insert(g); } self.arrange(true); }
             Act::Row(k) => self.select(k),
@@ -370,10 +390,11 @@ impl App {
     pub fn typed(&mut self, c: char) {
         if self.confirm.is_some() || self.menu { return; }
         match c {
-            '\u{8}' => { self.filter.pop(); }
-            ' ' if self.filter.is_empty() => { self.paused = !self.paused; return; }
+            '\u{8}' if self.page == Page::Processes => { self.filter.pop(); }
+            ' ' if self.filter.is_empty() || self.page != Page::Processes => { self.paused = !self.paused; return; }
             c if c.is_control() => return,
-            c => self.filter.push(c),
+            // Typing finds a process from any page, starting afresh.
+            c => { if self.page != Page::Processes { self.filter.clear(); self.go_page(Page::Processes); } self.filter.push(c) }
         }
         self.scroll[0] = (0.0, 0.0, self.scroll[0].2);
         self.arrange(true);
@@ -401,6 +422,10 @@ impl App {
         match vk {
             0x44 if ctrl => self.act(Act::Deep),
             0x54 if ctrl => self.act(Act::Themes),
+            0x09 if ctrl => self.go_page(if self.page == Page::Processes { Page::Performance } else { Page::Processes }),
+            0x74 if self.page != Page::Processes => self.tick(),
+            // Nothing below may reach the list while it is out of sight, End task least of all.
+            _ if self.page != Page::Processes => self.perf_key(vk),
             0x31..=0x35 if ctrl && self.deep => self.act(Act::Tab(TABS[vk as usize - 0x31].0)),
             0x1B => self.act(Act::Filter),
             0x74 => { self.tick(); self.arrange(true); self.inspect(); }
@@ -428,20 +453,28 @@ impl App {
         let p = move |v: f32| (v * k1).round() as i32;
         let (title, bar, head, status) = (p(TITLE), p(BAR), p(HEAD), p(STATUS));
         let insp = if self.deep { p(INSPECTOR).min(full.w / 2) } else { 0 };
-        let left = full.w - insp;
+        let (rail, left, list) = (p(RAIL), full.w - insp, self.page == Page::Processes);
+        let wide = left - rail;
         self.hits.clear();
-        self.table = R::new(0, title + bar + head, left, full.h - title - bar - head - status);
-        let tabs = title + p(96.0);
+        (self.cards, self.body) = (R::default(), R::default());
+        self.table = if list { R::new(rail, title + bar + head, wide, full.h - title - bar - head - status) } else { R::default() };
+        let tabs = title + p(if list { 96.0 } else { 54.0 });
         self.side = R::new(left + 1, tabs, (insp - 1).max(0), full.h - tabs - status);
         self.bound();
         self.cv.fill(full, t.bg);
-        self.cv.fill(R::new(0, title, left, full.h - title - status), t.surface);
-        self.draw_list();
-        self.draw_header(R::new(0, title + bar, left, head));
-        self.draw_bar(R::new(0, title, left, bar));
-        if insp > 0 { self.draw_inspector(R::new(left, title, insp, full.h - title - status)); }
+        self.cv.fill(R::new(rail, title, wide, full.h - title - status), t.surface);
+        if list {
+            self.draw_list();
+            self.draw_header(R::new(rail, title + bar, wide, head));
+        } else { self.draw_perf(R::new(rail, title + bar, wide, full.h - title - bar - status)); }
+        self.draw_bar(R::new(rail, title, wide, bar));
+        let rails = R::new(0, title, rail, full.h - title - status);
+        self.draw_rail(rails);
+        let panel = R::new(left, title, insp, full.h - title - status);
+        if insp > 0 { if list { self.draw_inspector(panel) } else { self.draw_more(panel) } }
         self.draw_status(R::new(0, full.h - status, full.w, status));
         self.draw_title(R::new(0, 0, full.w, title));
+        self.draw_rail_label(rails);
         if self.menu { self.draw_menu(); }
         if self.confirm.is_some() { self.draw_confirm(); }
         self.hot = self.at(self.mouse.0, self.mouse.1);
@@ -452,9 +485,10 @@ impl App {
         let k1 = self.cv.scale;
         let p = move |v: f32| (v * k1).round() as i32;
         let (p8, p14, p16, p46) = (p(8.0), p(14.0), p(16.0), p(46.0));
-        let w = p16 + self.cv.text(F::Logo, R::new(p16, 0, p(60.0), r.h), if self.focused { t.accent_ink } else { t.ink_muted }, "采配");
+        let rail = p(RAIL);
+        self.cv.text_c(F::Logo, R::new(0, 0, rail, r.h), if self.focused { t.accent_ink } else { t.ink_muted }, "采配");
         let caps = r.right() - 3 * p46;
-        let f = R::new(w + p(24.0), p(6.0), p(280.0).min(caps - w - p(48.0)), r.h - p(12.0));
+        let f = R::new(rail + p16, p(6.0), p(280.0).min(caps - rail - p16 - p(24.0)), r.h - p(12.0));
         self.hit(f, Act::Filter);
         let rad = self.rad(6.0);
         self.cv.boxed(f, rad, t.surface_sunken, if self.filter.is_empty() { t.line } else { t.accent });
@@ -494,7 +528,7 @@ impl App {
         let k1 = self.cv.scale;
         let p = move |v: f32| (v * k1).round() as i32;
         let (p4, p16, sw, sh) = (p(4.0), p(16.0), p(34.0), p(18.0));
-        self.cv.text(F::Title, R::new(p16, r.y, p(160.0), r.h), t.ink, "Processes");
+        self.cv.text(F::Title, R::new(r.x + p16, r.y, p(160.0), r.h), t.ink, if self.page == Page::Processes { "Processes" } else { "Performance" });
         let y = r.y + (r.h - p(30.0)) / 2;
         // The Deep switch sits at the end of the list's own bar, so it stays under the pointer when the window grows.
         let s = R::new(r.right() - p(12.0) - sw, r.y + (r.h - sh) / 2, sw, sh);
@@ -505,6 +539,7 @@ impl App {
         let k = sh - p(8.0);
         self.cv.round(R::new(if self.deep { s.right() - k - p4 } else { s.x + p4 }, s.y + p4, k, k), rad, if self.deep { t.on_accent } else { t.ink_muted });
         let x = self.button(x - p4, y, if self.paused { ic::PLAY } else { ic::PAUSE }, if self.paused { "Resume" } else { "Pause" }, if r.w > p(700.0) { "Space" } else { "" }, Act::Pause, true);
+        if self.page != Page::Processes { return; }
         let on = self.row().is_some();
         self.button(x - p4, y, ic::END, "End task", if r.w > p(700.0) { "Del" } else { "" }, Act::End, on);
     }
@@ -541,7 +576,7 @@ impl App {
             let ink = if on { t.accent_ink } else { t.ink_muted };
             let arrow = if self.desc { ic::DOWN } else { ic::UP };
             if matches!(c, Col::Name | Col::Status) {
-                let lo = if c == Col::Name { R::new(p16, lo.y, lo.w - p16, lo.h) } else { lo };
+                let lo = if c == Col::Name { R::new(cr.x + p16, lo.y, lo.w - p16, lo.h) } else { lo };
                 let w = self.cv.text(F::Small, lo, ink, name);
                 if on { self.cv.icon(arrow, lo.x + w + p8 / 2, lo.y + (lo.h - p12) / 2, p12, ink); }
             } else {
@@ -582,8 +617,8 @@ impl App {
         let hot = self.hit(clipped, Act::Group(g));
         let shut = self.shut.contains(&g) && self.filter.is_empty();
         let name = match g { Group::App => "Apps", Group::Background => "Background", Group::Windows => "Windows" };
-        let tr = R::new(p16, r.y + self.cv.px(4.0), r.w - p16 * 2, r.h - self.cv.px(4.0));
-        let w = self.cv.text(F::Bold, tr, t.accent_ink, name) + p16 + self.cv.px(8.0);
+        let tr = R::new(r.x + p16, r.y + self.cv.px(4.0), r.w - p16 * 2, r.h - self.cv.px(4.0));
+        let w = self.cv.text(F::Bold, tr, t.accent_ink, name) + tr.x + self.cv.px(8.0);
         let w = w + self.cv.text(F::Body, R::new(w, tr.y, p16 * 4, tr.h), t.ink_muted, &n.to_string());
         if hot || shut { self.cv.icon(if shut { ic::RIGHT } else { ic::DOWN }, w + self.cv.px(6.0), tr.y + (tr.h - p12) / 2, p12, t.ink_muted); }
     }
@@ -769,12 +804,12 @@ impl App {
             x += w + p20;
         }
         self.cv.fill(R::new(r.x, y + h, r.w, 1), t.line);
-        self.draw_items(k);
+        self.draw_items(self.items(k), Some(k));
         self.draw_scroll(1);
     }
 
-    fn draw_items(&mut self, k: Key) {
-        let items = self.items(k);
+    fn draw_items(&mut self, items: Vec<It>, k: Option<Key>) {
+        let k = k.unwrap_or_default();
         let t = self.th();
         let v = self.side;
         let k1 = self.cv.scale;
@@ -814,11 +849,12 @@ impl App {
                     let rad = self.rad(6.0);
                     self.cv.boxed(g, rad, t.graph_bg, t.line);
                     for i in 1..4 { self.cv.fill(R::new(g.x + 1, g.y + g.h * i / 4, g.w - 2, 1), t.graph_grid); }
-                    self.cv.graph(g.inset(p(1.0).max(1)), &hist, 60, max, t.cpu);
+                    self.cv.graph(g.inset(p(1.0).max(1)), &hist, 60, max, t.cpu, true);
                     self.cv.text(F::Small, R::new(g.x, g.bottom() + p(2.0), g.w, p(16.0)), t.ink_muted, "CPU, last minute");
                     self.cv.text_r(F::Small, R::new(g.x, g.bottom() + p(2.0), g.w, p(16.0)), t.ink_muted, &format!("top of graph: {max:.0}%"));
                     y += p(96.0);
                 }
+                It::Cores(c) => y += self.draw_cores(x, y, w, c) + p8,
                 It::Kv(l, s, code) => {
                     self.cv.text(F::Body, R::new(x, y, kv, lh), t.ink_muted, l);
                     let f = if *code { F::Code } else { F::Body };
@@ -978,6 +1014,25 @@ mod tests {
         assert_eq!(count(&a), all, "Deep keeps the list");
         a.key(0x27, false, false);
         assert!(count(&a) > all, "Right opens the row");
+    }
+    #[test]
+    fn performance_page_keeps_its_hands_off_the_list() {
+        let mut a = App::new(1.0);
+        a.cv.resize(948, 600);
+        crate::demo::fill(&mut a);
+        crate::demo::perf(&mut a);
+        a.key(0x23, false, false);
+        let (sel, n) = (a.sel, a.sys.procs.len());
+        a.key(0x09, true, false);
+        a.render();
+        assert!(a.page == Page::Performance);
+        a.key(0x2E, false, false);
+        a.key(0x2E, false, true);
+        assert!(a.confirm.is_none() && a.sel == sel && a.sys.procs.len() == n, "Del does nothing here");
+        a.key(0x28, false, false);
+        assert_eq!(a.dev, a.devs[1].id);
+        a.typed('n');
+        assert!(a.page == Page::Processes && a.filter == "n", "typing finds a process");
     }
     #[test]
     fn ending_windows_processes_asks_first_and_enter_means_cancel() {

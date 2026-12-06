@@ -146,12 +146,13 @@ pub enum Msg {
     /// Named objects, and how many had no name.
     Handles(Key, Option<(Vec<Obj>, usize)>),
     Network(Key, Vec<Conn>),
+    Perf(Vec<crate::perf::Dev>),
 }
 pub enum Ask { Names(Vec<(Key, String)>, i32), Detail(Key, Tab, Vec<u32>) }
 pub const WM_DATA: u32 = WM_APP + 1;
 
-/// Two workers: names and icons on one, Deep details on the other.
-pub struct Workers { names: mpsc::Sender<Ask>, detail: mpsc::Sender<Ask>, pub rx: mpsc::Receiver<Msg> }
+/// Three workers: names and icons, Deep details, and the Performance page's hardware.
+pub struct Workers { names: mpsc::Sender<Ask>, detail: mpsc::Sender<Ask>, perf: mpsc::Sender<crate::perf::Ask>, pub rx: mpsc::Receiver<Msg> }
 type Files = HashMap<String, (FileInfo, Option<Arc<Icon>>)>;
 
 impl Workers {
@@ -176,8 +177,11 @@ impl Workers {
             }).expect("worker thread");
             ask
         };
-        Workers { names: spawn(tx.clone()), detail: spawn(tx), rx }
+        let (own, to) = (tx.clone(), hwnd as usize);
+        let perf = crate::perf::start(move |d| { let _ = own.send(Msg::Perf(d)); unsafe { PostMessageW(to as HWND, WM_DATA, 0, 0); } });
+        Workers { names: spawn(tx.clone()), detail: spawn(tx), perf, rx }
     }
+    pub fn perf(&self, a: crate::perf::Ask) { let _ = self.perf.send(a); }
     pub fn ask(&self, a: Ask) { let _ = match a { Ask::Names(..) => self.names.send(a), _ => self.detail.send(a) }; }
 }
 

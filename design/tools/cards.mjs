@@ -347,16 +347,18 @@ Composed via \`Saihai.App\` with \`deep\`. The inspector follows the selection; 
 - Same rows, groups and order as Standard, plus PIDs and executable names. Row heights do not change.
 - The title bar shows Administrator when elevated; the status bar adds Commit, Threads and Handles.` },
   { name: 'PerformanceScreen', group: 'Screens', height: 660, page: true,
-    demo: `return h(S.App,{page:'performance',height:620});`,
+    demo: `return h(S.App,{page:'performance',deep:true,height:620});`,
     guide: `The Performance page: a card per device on the left, its graph and figures on the right.
 
-Composed via \`Saihai.App\` with \`page="performance"\`. Deep mode adds per-processor tiles, the kernel-time line and the dense figures.
+Composed via \`Saihai.App\` with \`page="performance"\`. Deep mode adds the kernel-time line, and opens the same right-hand panel as on Processes with the rest: per-processor tiles, memory modules, drives, addresses or GPU engines.
 
 - One headline figure in \`num-xl\`, top right of the graph.
+- The page itself does not move when Deep opens. Rows in the panel keep their order; never sort them by load.
+- A graph's second line uses \`graph-ink\` without an area, and its key sits on \`graph-bg\`.
 - Graph, cards and figures update together on the same tick.` },
 ];
 
-const html = (c) => `<!-- @dsCard group="${c.group}" height=${c.height}${c.page ? ' page width=' + (c.name === 'DeepScreen' ? 1340 : 1100) : ''} -->
+const html = (c) => `<!-- @dsCard group="${c.group}" height=${c.height}${c.page ? ' page width=' + (['DeepScreen', 'PerformanceScreen'].includes(c.name) ? 1340 : 1100) : ''} -->
 <!doctype html>
 <html lang="en">
 <head><meta charset="utf-8"><title>${c.name} — preview</title></head>

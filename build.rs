@@ -9,7 +9,7 @@ fn main() {
     println!("cargo:rustc-link-arg-bins=/MANIFESTUAC:NO");
     println!("cargo:rustc-link-arg-bins=/MANIFESTINPUT:{dir}\\saihai.manifest");
 
-    // Only Deep mode needs these, so do not load them at start.
+    // Opening the window needs none of these, so do not load them at start.
     println!("cargo:rustc-link-arg-bins=delayimp.lib");
     for d in ["wintrust", "crypt32", "version", "iphlpapi"] { println!("cargo:rustc-link-arg-bins=/DELAYLOAD:{d}.dll"); }
 

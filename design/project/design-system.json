@@ -24,5 +24,5 @@
   },
   "blobs": {},
   "docs": { "sections": [] },
-  "lastChange": { "by": "Claude", "at": "2026-12-06T21:00:00Z", "via": "Claude Code", "note": "Deep mode is now the same list with a plain-language inspector beside it. Title bar shows the kanji alone." }
+  "lastChange": { "by": "Claude", "at": "2026-12-06T22:00:00Z", "via": "Claude Code", "note": "Deep on the Performance page now opens the same right-hand panel as on Processes, as the app does." }
 }

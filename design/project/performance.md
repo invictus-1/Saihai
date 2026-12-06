@@ -24,7 +24,7 @@ Windows' own process query sets the floor for CPU at rest: it walks every thread
 - **Paint first, take focus second.** Focus loads the text input service, which takes about 40 ms.
 - **First paint needs no data it does not have.** The window draws its chrome and the last known column layout at once, then fills rows from the first sample. No splash, no skeletons.
 - **Fixed heights everywhere** (`row-h`, `header-h`, the chrome sizes), so every list draws only the rows on screen and nothing reflows when a number changes.
-- **Collect only what is on screen.** A hidden column, a closed tree, a tab that is not showing and a page that is not open cost nothing. Deep collects nothing until it is on.
+- **Collect only what is on screen.** A hidden column, a closed tree, a tab that is not showing and a page that is not open cost nothing. Deep collects nothing until it is on. The one exception is the Performance graphs' last minute, kept on its own thread for under 2 ms of each update, so the page opens with its graphs filled.
 - **One clock.** Table, graphs, cards and status bar update on the same tick (0.5, 1, 2 or 5 s; default 1 s). Nothing has a timer of its own.
 - **No continuous animation,** so an idle window draws nothing between ticks.
 - **One typeface pair and one icon set,** drawn by the app; no web view, no image assets at run time.
