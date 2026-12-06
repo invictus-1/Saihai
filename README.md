@@ -1,5 +1,16 @@
 # 采配 Saihai
 
+> [!CAUTION]
+> # ⚠️ NOT SIGNED YET: YOUR ANTIVIRUS MAY BLOCK SAIHAI
+>
+> **Saihai has no code signature yet.** Windows may warn you when you open it, and an antivirus may block or remove it.
+>
+> **This is most likely when you turn on "Replace Task Manager".** That switch changes which program Windows opens as Task Manager and adds a scheduled task. Malware does such things too, so an antivirus is right to be wary. The switch is off until you turn it on, and Saihai works without it.
+>
+> **If Saihai is removed while the switch is on,** Ctrl+Shift+Esc may do nothing for about five minutes, until the safety check gives Task Manager its place back. [How to undo it by hand](#replacing-task-manager).
+>
+> Do not turn your antivirus off for Saihai. If you are unsure, read the code and build it yourself, or wait for a signed release.
+
 A fast, light task manager for Windows 11, made to take the place of the built-in one.
 
 **Early build.** The process list, the Performance page, Deep mode and the themes work. It can take Task Manager's place. There is no installer yet.
