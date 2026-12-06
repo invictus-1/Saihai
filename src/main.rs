@@ -254,8 +254,9 @@ fn main() {
         app.smooth = anim != 0;
 
         let inst = GetModuleHandleW(null());
-        let wc = WNDCLASSW { style: CS_DBLCLKS, lpfnWndProc: Some(proc), hInstance: inst, hCursor: LoadCursorW(null_mut(), IDC_ARROW), lpszClassName: CLASS, ..std::mem::zeroed() };
-        RegisterClassW(&wc);
+        let icon = |w, h| LoadImageW(inst, 1 as *const u16, IMAGE_ICON, GetSystemMetrics(w), GetSystemMetrics(h), LR_SHARED);
+        let wc = WNDCLASSEXW { cbSize: size_of::<WNDCLASSEXW>() as u32, style: CS_DBLCLKS, lpfnWndProc: Some(proc), hInstance: inst, hIcon: icon(SM_CXICON, SM_CYICON), hIconSm: icon(SM_CXSMICON, SM_CYSMICON), hCursor: LoadCursorW(null_mut(), IDC_ARROW), lpszClassName: CLASS, ..std::mem::zeroed() };
+        RegisterClassExW(&wc);
         let s = app.cv.scale;
         let mut work: RECT = std::mem::zeroed();
         SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut work as *mut _ as *mut _, 0);

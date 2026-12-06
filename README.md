@@ -1,3 +1,5 @@
+<img src="docs/icon.png" width="96" alt="The Saihai icon: the character 采 on a gold tile">
+
 # 采配 Saihai
 
 > [!CAUTION]
@@ -90,7 +92,7 @@ Measured on one fast desktop PC with a 4K screen and about 570 processes. Yours 
 | Ready for typing after | about 100 ms |
 | CPU while open | about 2% of one core |
 | Memory | about 13 MB, 16 MB on the Performance page |
-| Program size | 0.9 MB, one file |
+| Program size | 1 MB, one file |
 
 It is written in Rust and draws its own window, without a browser engine or the GPU. `saihai.exe --bench` measures it on your PC.
 
