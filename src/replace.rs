@@ -35,7 +35,7 @@ fn read(key: PCWSTR, name: PCWSTR) -> Option<String> {
     (unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, key, name, RRF_RT_REG_SZ, null_mut(), b.as_mut_ptr() as *mut _, &mut n) } == 0).then(|| text(&b))
 }
 // Both folders are asked of Windows, not of the environment, which any program of the user's can change.
-fn system() -> PathBuf { let mut b = [0u16; 300]; unsafe { GetSystemDirectoryW(b.as_mut_ptr(), 300); } PathBuf::from(text(&b)) }
+pub fn system() -> PathBuf { let mut b = [0u16; 300]; unsafe { GetSystemDirectoryW(b.as_mut_ptr(), 300); } PathBuf::from(text(&b)) }
 fn installed() -> Option<PathBuf> { Some(PathBuf::from(read(w!("SOFTWARE\\Microsoft\\Windows\\CurrentVersion"), w!("ProgramFilesDir"))?).join("Saihai").join("saihai.exe")) }
 
 pub fn state() -> State {

@@ -7,6 +7,7 @@ mod info;
 mod perf;
 mod replace;
 mod sign;
+mod startup;
 mod sys;
 mod ui;
 include!(concat!(env!("OUT_DIR"), "/themes.rs"));
@@ -166,7 +167,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             return 0;
         }
         // From a second start. It may have fewer rights than this window, and then it cannot restore it itself.
-        WM_COME => { if IsIconic(h) != 0 { ShowWindow(h, SW_RESTORE); } SetForegroundWindow(h); return 0; }
+        WM_COME => { if wp == 1 { with(h, |a| a.go_page(Page::Startup)); redraw(h); } if IsIconic(h) != 0 { ShowWindow(h, SW_RESTORE); } SetForegroundWindow(h); return 0; }
         info::WM_DATA => { if with(h, |a| a.receive()) == Some(true) { redraw(h); } return 0; }
         WM_SIZE => {
             // Minimized: no timer, so no work at all.
@@ -219,9 +220,11 @@ fn main() {
     let has = |s: &str| args.iter().any(|a| a == s);
     if has(replace::PROVE) || has("--selftest") { std::process::exit(selftest(if has("--selftest") { 0 } else { replace::YES as i32 })); }
     if let Some(i) = args.iter().position(|a| a == "--replace") { std::process::exit(match args.get(i + 1).map(String::as_str) { Some("on") => replace::apply(true), Some("off") => replace::apply(false), _ => 1 } as i32); }
+    if let Some(i) = args.iter().position(|a| a == "--startup") { std::process::exit(!startup::from_args(&args[i + 1..]) as i32); }
     let bench = testing();
     // Windows passes the program we stand in for: "saihai.exe" "C:\Windows\System32\Taskmgr.exe" /4
     let instead = args.get(1).is_some_and(|a| a.to_lowercase().ends_with("taskmgr.exe"));
+    let page = args.iter().any(|a| a.eq_ignore_ascii_case("/startup")); // Windows' notices ask for this page
     if has(replace::ORIGINAL) { replace::task_manager(false); return; }
     if instead { if replace::second_hop() { return; } replace::net(); }
     let fail = |s: &str| args.windows(2).any(|a| a[0] == "--fail" && a[1] == s); // to test the net
@@ -239,7 +242,7 @@ fn main() {
             let mut pid = 0;
             GetWindowThreadProcessId(h, &mut pid);
             AllowSetForegroundWindow(pid);
-            PostMessageW(h, WM_COME, 0, 0);
+            PostMessageW(h, WM_COME, page as usize, 0);
             SetForegroundWindow(h);
             return;
         }
@@ -271,6 +274,7 @@ fn main() {
         let made = age();
         app.workers = Some(info::Workers::start(h));
         app.tick();
+        if page { app.go_page(Page::Startup); }
         let sampled = age();
         APP.with(|a| *a.borrow_mut() = Some(app));
         frame_colors(h);
@@ -420,8 +424,18 @@ fn shots(dir: PathBuf, fake: bool) {
         a.cv.resize(if deep { 1422 + 588 } else { 1422 }, 960);
         for i in 0..a.devs.len() { a.act(Act::Dev(i)); snap(&mut a, &format!("perf-{i}{}", if deep { "-deep" } else { "" })); }
     }
-    a.act(Act::Dev(0));
+    a.act(Act::Page(Page::Startup));
+    if fake { demo::startup(&mut a); } else { settle(&mut a); settle(&mut a); }
+    snap(&mut a, "startup");
     a.deep = true;
+    a.cv.resize(1422 + 588, 960);
+    for _ in 0..if fake { a.starts.list.len() } else { 1 } { a.key(0x28, false, false); }
+    if !fake { settle(&mut a); }
+    snap(&mut a, "startup-deep");
+    for i in 1..THEMES.len() { a.theme = i; snap(&mut a, &format!("startup-{}", THEMES[i].id)); }
+    a.theme = 0;
+    a.act(Act::Page(Page::Performance));
+    a.act(Act::Dev(0));
     a.cv.resize(1440, 960);
     snap(&mut a, "perf-narrow");
     for i in 1..THEMES.len() { a.theme = i; snap(&mut a, &format!("perf-theme-{}", THEMES[i].id)); }

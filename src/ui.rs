@@ -2,8 +2,10 @@
 //! Drawn in one pass per change; each thing that can be clicked records its rectangle as it is drawn.
 mod perf_page;
 mod settings_page;
+mod startup_page;
 pub use perf_page::Page;
 pub use settings_page::{Set, Settings};
+pub use startup_page::{Scol, Starts};
 
 use crate::{gfx::*, icons as ic, info::*, sign::Signed, sys::*, Theme, THEMES};
 use std::{
@@ -27,7 +29,7 @@ pub enum Col { Name, Pid, Status, Cpu, Mem, Io }
 pub const COLS: [Col; 6] = [Col::Name, Col::Pid, Col::Status, Col::Cpu, Col::Mem, Col::Io];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Act { Min, Max, Close, Deep, Pause, End, Themes, Theme(usize), Filter, Sort(Col), Group(Group), Row(Key), Twist(Key), Tab(Tab), Yes, No, Bar(usize), Shade, Page(Page), Dev(usize), Set(Set) }
+pub enum Act { Min, Max, Close, Deep, Pause, End, Themes, Theme(usize), Filter, Sort(Col), Group(Group), Row(Key), Twist(Key), Tab(Tab), Yes, No, Bar(usize), Shade, Page(Page), Dev(usize), Set(Set), Start(usize), StartSort(Scol), StartTurn(Option<usize>) }
 
 pub enum After { Quit, Grow(bool), Command(u32), Title }
 
@@ -36,7 +38,7 @@ pub struct Row { pub key: Key, depth: i32, kids: usize, open: bool, group: Group
 pub enum Line { Head(Group, usize), Proc(Row) }
 
 #[derive(Default)]
-pub struct Named { pub title: String, pub services: Vec<String>, pub icon: Option<Arc<Icon>> }
+pub struct Named { pub title: String, /** In small letters. */ pub path: String, pub services: Vec<String>, pub icon: Option<Arc<Icon>> }
 
 /// What the inspector knows about the selected process.
 #[derive(Default)]
@@ -59,6 +61,7 @@ enum It { Head(String), Say(Option<(&'static str, u32)>, String), Note(String), 
 pub struct App {
     pub page: Page,
     pub set: Settings,
+    pub starts: Starts,
     /// The Performance page's devices, and the id of the chosen one.
     pub devs: Vec<crate::perf::Dev>,
     dev: String,
@@ -89,8 +92,8 @@ pub struct App {
     moved: Option<Instant>,
     table: R,
     side: R,
-    /// Scroll position, where it is heading, and the content height: list, side panel, device cards, device.
-    scroll: [(f32, f32, i32); 4],
+    /// Scroll position, where it is heading, and the content height: list, side panel, device cards, device, startup apps.
+    scroll: [(f32, f32, i32); 5],
     drag: Option<(usize, i32, f32)>,
     pub smooth: bool,
     pub confirm: Option<Confirm>,
@@ -124,10 +127,10 @@ fn heat(v: f64, steps: [f64; 4]) -> usize { steps.iter().take_while(|s| v >= **s
 impl App {
     pub fn new(scale: f32) -> App {
         App {
-            page: Page::Processes, set: Settings::default(), devs: vec![], dev: String::new(), cards: R::default(), body: R::default(),
+            page: Page::Processes, set: Settings::default(), starts: Starts::default(), devs: vec![], dev: String::new(), cards: R::default(), body: R::default(),
             cv: Canvas::new(scale), sys: Sys::default(), names: HashMap::new(), workers: None, theme: 0, deep: false, paused: false, sort: Col::Mem, desc: true, sel: None, filter: String::new(),
             tab: Tab::Overview, det: Det::default(), open: HashSet::new(), shut: HashSet::new(), lines: vec![], tree: Tree { roots: vec![], kids: HashMap::new() }, order: HashMap::new(), hits: vec![],
-            mouse: (-1, -1), hot: None, press: None, moved: None, table: R::default(), side: R::default(), scroll: [(0.0, 0.0, 0); 4], drag: None, smooth: true, confirm: None, menu: false, toast: None,
+            mouse: (-1, -1), hot: None, press: None, moved: None, table: R::default(), side: R::default(), scroll: [(0.0, 0.0, 0); 5], drag: None, smooth: true, confirm: None, menu: false, toast: None,
             after: vec![], maximized: false, focused: true, me: std::process::id(),
         }
     }
@@ -186,6 +189,9 @@ impl App {
                 Msg::Perf(d) => { self.devs = d; perf = true; continue; }
                 Msg::Replaced(s) => { self.set.waiting = false; self.set.said = s; self.set.state = crate::replace::state(); list = true; continue; }
                 Msg::Restarted(ok) => { self.set.waiting = false; if ok { self.after.push(After::Quit) } list = true; continue; }
+                Msg::Startup(v, known) => { self.got_startup(v, known); list = true; continue; }
+                Msg::StartSigned(id, s) => { self.starts.signed = Some((id, s)); list = true; continue; }
+                Msg::Turned(why) => { self.turned(why); list = true; continue; }
                 _ => {}
             }
             list = true;
@@ -193,7 +199,7 @@ impl App {
             match m {
                 Msg::Names(v) => for n in v {
                     let Some(e) = self.names.get_mut(&n.key) else { continue };
-                    if !n.title.is_empty() { e.title = n.title; e.services = n.services; }
+                    if !n.title.is_empty() { e.title = n.title; e.path = n.path; e.services = n.services; }
                     if n.icon.is_some() { e.icon = n.icon; }
                 },
                 Msg::Facts(k, f) => if here(k) { self.det.facts = Some(f); },
@@ -271,9 +277,9 @@ impl App {
 
     // ---- scrolling ----
 
-    fn view(&self, i: usize) -> R { [self.table, self.side, self.cards, self.body][i] }
+    fn view(&self, i: usize) -> R { [self.table, self.side, self.cards, self.body, self.starts.view][i] }
     fn bound(&mut self) {
-        for i in 0..4 {
+        for i in 0..5 {
             let max = (self.scroll[i].2 - self.view(i).h).max(0) as f32;
             let s = &mut self.scroll[i];
             s.0 = s.0.clamp(0.0, max);
@@ -282,7 +288,7 @@ impl App {
     }
     pub fn wheel(&mut self, notches: f32) {
         if self.confirm.is_some() || self.menu { return; }
-        let i = if self.side.w > 0 && self.mouse.0 >= self.side.x { 1 } else if self.page == Page::Processes { 0 } else if self.mouse.0 < self.cards.right() { 2 } else { 3 };
+        let i = if self.side.w > 0 && self.mouse.0 >= self.side.x { 1 } else if self.page == Page::Processes { 0 } else if self.page == Page::Startup { 4 } else if self.mouse.0 < self.cards.right() { 2 } else { 3 };
         self.scroll[i].1 -= notches * self.cv.px(ROW * 3.0) as f32;
         if !self.smooth { self.scroll[i].0 = self.scroll[i].1; }
         self.bound();
@@ -352,7 +358,7 @@ impl App {
             Act::Min => self.after.push(After::Command(0xF020)),
             Act::Max => self.after.push(After::Command(if self.maximized { 0xF120 } else { 0xF030 })),
             Act::Close => self.after.push(After::Command(0xF060)),
-            Act::Deep => if self.page != Page::Settings { self.deep = !self.deep; self.after.push(After::Grow(self.deep)); if self.page == Page::Processes { self.inspect(); } }
+            Act::Deep => if self.page != Page::Settings { self.deep = !self.deep; self.after.push(After::Grow(self.deep)); match self.page { Page::Processes => self.inspect(), Page::Startup => self.look_startup(), _ => {} } }
             Act::Pause => self.paused = !self.paused,
             Act::End => self.end_task(false),
             Act::Themes => self.menu = !self.menu,
@@ -360,6 +366,9 @@ impl App {
             Act::Page(p) => self.go_page(p),
             Act::Dev(i) => self.pick_dev(i),
             Act::Set(s) => self.change(s),
+            Act::Start(i) => self.pick_startup(i),
+            Act::StartSort(c) => self.sort_startup_by(c),
+            Act::StartTurn(i) => self.turn_startup(i),
             Act::Filter => { self.go_page(Page::Processes); if !self.filter.is_empty() { self.filter.clear(); self.arrange(true); } }
             Act::Sort(c) => { if self.sort == c { self.desc = !self.desc } else { self.sort = c; self.desc = !matches!(c, Col::Name | Col::Pid); } self.arrange(true); }
             Act::Group(g) => { if !self.shut.remove(&g) { self.shut.insert(g); } self.arrange(true); }
@@ -391,7 +400,7 @@ impl App {
     pub fn mouse_down(&mut self, x: i32, y: i32, double: bool) {
         self.mouse = (x, y);
         match self.at(x, y) {
-            Some(a @ (Act::Set(_) | Act::End | Act::Yes | Act::No | Act::Min | Act::Max | Act::Close)) => self.press = Some(a),
+            Some(a @ (Act::Set(_) | Act::StartTurn(_) | Act::End | Act::Yes | Act::No | Act::Min | Act::Max | Act::Close)) => self.press = Some(a),
             Some(Act::Row(k)) if double => if self.row().is_some_and(|r| r.kids > 0) { self.twist(k) },
             Some(a) => self.act(a),
             None => {}
@@ -404,7 +413,7 @@ impl App {
     pub fn typed(&mut self, c: char) {
         if self.confirm.is_some() || self.menu { return; }
         match c {
-            ' ' if self.page == Page::Settings => return,
+            ' ' if matches!(self.page, Page::Settings | Page::Startup) => return,
             '\u{8}' if self.page == Page::Processes => { self.filter.pop(); }
             ' ' if self.filter.is_empty() || self.page != Page::Processes => { self.paused = !self.paused; return; }
             c if c.is_control() => return,
@@ -437,10 +446,11 @@ impl App {
         match vk {
             0x44 if ctrl => self.act(Act::Deep),
             0x54 if ctrl => self.act(Act::Themes),
-            0x09 if ctrl => self.go_page(if self.page == Page::Processes { Page::Performance } else { Page::Processes }),
+            0x09 if ctrl => self.next_page(shift),
             0xBC if ctrl => self.go_page(Page::Settings),
-            0x74 if self.page != Page::Processes => self.tick(),
+            0x74 if self.page != Page::Processes => { self.tick(); if self.page == Page::Startup { self.load_startup(); } }
             _ if self.page == Page::Settings => self.settings_key(vk),
+            _ if self.page == Page::Startup => self.startup_key(vk),
             // Nothing below may reach the list while it is out of sight, End task least of all.
             _ if self.page != Page::Processes => self.perf_key(vk),
             0x31..=0x35 if ctrl && self.deep => self.act(Act::Tab(TABS[vk as usize - 0x31].0)),
@@ -473,7 +483,7 @@ impl App {
         let (rail, left, list) = (p(RAIL), full.w - insp, self.page == Page::Processes);
         let wide = left - rail;
         self.hits.clear();
-        (self.cards, self.body) = (R::default(), R::default());
+        (self.cards, self.body, self.starts.view) = (R::default(), R::default(), R::default());
         self.table = if list { R::new(rail, title + bar + head, wide, full.h - title - bar - head - status) } else { R::default() };
         let tabs = title + p(if list { 96.0 } else { 54.0 });
         self.side = R::new(left + 1, tabs, (insp - 1).max(0), full.h - tabs - status);
@@ -485,13 +495,13 @@ impl App {
             self.draw_header(R::new(rail, title + bar, wide, head));
         } else {
             let r = R::new(rail, title + bar, wide, full.h - title - bar - status);
-            if self.page == Page::Settings { self.draw_settings(r) } else { self.draw_perf(r) }
+            match self.page { Page::Settings => self.draw_settings(r), Page::Startup => self.draw_startup(r), _ => self.draw_perf(r) }
         }
         self.draw_bar(R::new(rail, title, wide, bar));
         let rails = R::new(0, title, rail, full.h - title - status);
         self.draw_rail(rails);
         let panel = R::new(left, title, insp, full.h - title - status);
-        if insp > 0 { if list { self.draw_inspector(panel) } else { self.draw_more(panel) } }
+        if insp > 0 { match self.page { Page::Processes => self.draw_inspector(panel), Page::Startup => self.draw_started(panel), _ => self.draw_more(panel) } }
         self.draw_status(R::new(0, full.h - status, full.w, status));
         self.draw_title(R::new(0, 0, full.w, title));
         self.draw_rail_label(rails);
@@ -554,7 +564,7 @@ impl App {
         let k1 = self.cv.scale;
         let p = move |v: f32| (v * k1).round() as i32;
         let (p4, p16, sw, sh) = (p(4.0), p(16.0), p(34.0), p(18.0));
-        self.cv.text(F::Title, R::new(r.x + p16, r.y, p(160.0), r.h), t.ink, match self.page { Page::Processes => "Processes", Page::Performance => "Performance", Page::Settings => "Settings" });
+        self.cv.text(F::Title, R::new(r.x + p16, r.y, p(160.0), r.h), t.ink, perf_page::PAGES.iter().find(|p| p.0 == self.page).map_or("", |p| p.1));
         if self.page == Page::Settings { return; }
         let y = r.y + (r.h - p(30.0)) / 2;
         // The Deep switch sits at the end of the list's own bar, so it stays under the pointer when the window grows.
@@ -562,6 +572,11 @@ impl App {
         let x = self.button(s.x + p4, y, ic::DEEP, "Deep", "Ctrl+D", Act::Deep, true);
         self.hit(s, Act::Deep);
         self.draw_switch(s, self.deep);
+        if self.page == Page::Startup {
+            let on = self.turn_label();
+            self.button(x - p4, y, ic::STARTUP, if on == Some(false) { "Turn on" } else { "Turn off" }, "Enter", Act::StartTurn(None), on.is_some());
+            return;
+        }
         let x = self.button(x - p4, y, if self.paused { ic::PLAY } else { ic::PAUSE }, if self.paused { "Resume" } else { "Pause" }, if r.w > p(700.0) { "Space" } else { "" }, Act::Pause, true);
         if self.page != Page::Processes { return; }
         let on = self.row().is_some();
@@ -697,9 +712,12 @@ impl App {
     }
     /// The program's own icon, or its initial on a tile when it has none.
     fn draw_icon(&mut self, k: Key, x: i32, y: i32, s: i32) {
+        self.draw_tile(self.names.get(&k).and_then(|n| n.icon.clone()), &self.title(k), x, y, s);
+    }
+    fn draw_tile(&mut self, icon: Option<Arc<Icon>>, title: &str, x: i32, y: i32, s: i32) {
         let t = self.th();
-        if let Some(i) = self.names.get(&k).and_then(|n| n.icon.clone()) { return self.cv.image(&i, x + (s - i.size) / 2, y + (s - i.size) / 2); }
-        let c = self.title(k).trim_start_matches("Service Host: ").chars().next().unwrap_or(' ').to_uppercase().to_string();
+        if let Some(i) = icon { return self.cv.image(&i, x + (s - i.size) / 2, y + (s - i.size) / 2); }
+        let c = title.trim_start_matches("Service Host: ").chars().next().unwrap_or(' ').to_uppercase().to_string();
         let rad = self.rad(4.0);
         self.cv.boxed(R::new(x, y, s, s), rad, t.surface_raised, t.line);
         self.cv.text_c(F::Over, R::new(x, y, s, s), t.ink_muted, &c);
@@ -737,6 +755,7 @@ impl App {
                 let n = self.sys.procs.len().saturating_sub(1);
                 let mut s = plural(n, "process", "processes");
                 if self.deep { s += &format!(", {}", plural(threads as usize, "thread", "threads")); }
+                if self.page == Page::Startup && self.starts.blind() { s = "Impact is only shown to an administrator. Settings can restart Saihai as one.".into(); }
                 if self.paused { s += ". Paused: Space resumes."; }
                 self.cv.text(F::Small, l, t.ink_muted, &s);
             }
@@ -796,6 +815,24 @@ impl App {
 
     // ---- the inspector ----
 
+    /// What an empty side panel says.
+    fn draw_hint(&mut self, r: R, what: &str, why: &str) {
+        let t = self.th();
+        let (p16, p20, p22) = (self.cv.px(16.0), self.cv.px(20.0), self.cv.px(22.0));
+        for (i, (f, c, s)) in [(F::Bold, t.ink, what), (F::Body, t.ink_muted, why)].into_iter().enumerate() {
+            self.cv.text_c(f, R::new(r.x + p16, r.y + r.h / 3 + i as i32 * p22, r.w - p16 * 2, p20), c, s);
+        }
+    }
+    fn say_signed(&self, s: Option<&Signed>) -> It {
+        let t = self.th();
+        match s {
+            None => It::Say(Some((ic::SHIELD_CHECK, t.ink_faint)), "Checking the signature…".into()),
+            Some(Signed::By(n)) => It::Say(Some((ic::SHIELD_CHECK, t.ok)), format!("Signed by {n}.")),
+            Some(Signed::Bad(n)) => It::Say(Some((ic::WARN, t.danger)), format!("Claims to be signed by {n}, but the signature does not check out.")),
+            Some(Signed::No) => It::Say(Some((ic::WARN, t.warn)), "Not signed, so nothing proves who made it.".into()),
+            Some(Signed::Unknown) => It::Say(Some((ic::SHIELD_CHECK, t.ink_faint)), "The signature could not be checked.".into()),
+        }
+    }
     fn draw_inspector(&mut self, r: R) {
         let t = self.th();
         let k1 = self.cv.scale;
@@ -803,12 +840,7 @@ impl App {
         let (p16, p20) = (p(16.0), p(20.0));
         self.cv.fill(r, t.bg);
         self.cv.fill(R::new(r.x, r.y, 1, r.h), t.line);
-        let Some(k) = self.sel else {
-            for (i, s) in ["Pick a process on the left", "to see what it is, who made it and what it is using."].into_iter().enumerate() {
-                self.cv.text_c(if i == 0 { F::Bold } else { F::Body }, R::new(r.x + p16, r.y + r.h / 3 + i as i32 * p(22.0), r.w - p16 * 2, p(20.0)), if i == 0 { t.ink } else { t.ink_muted }, s);
-            }
-            return;
-        };
+        let Some(k) = self.sel else { return self.draw_hint(r, "Pick a process on the left", "to see what it is, who made it and what it is using.") };
         let tile = p(32.0);
         let rad = self.rad(8.0);
         self.cv.boxed(R::new(r.x + p16, r.y + p(10.0), tile, tile), rad, t.surface_raised, t.line);
@@ -921,13 +953,7 @@ impl App {
                 let rights = match f.elevated { Some(true) => ", with administrator rights", Some(false) => ", without administrator rights", None => "" };
                 let who = if f.user.is_empty() { "Windows only says who runs it to an administrator.".into() } else if f.user.eq_ignore_ascii_case(&std::env::var("USERNAME").unwrap_or_default()) { format!("Runs as you{rights}.") } else { format!("Runs as {}{rights}.", f.user) };
                 v.push(It::Say(None, who));
-                v.push(match &d.signed {
-                    None => It::Say(Some((ic::SHIELD_CHECK, t.ink_faint)), "Checking the signature…".into()),
-                    Some(Signed::By(n)) => It::Say(Some((ic::SHIELD_CHECK, t.ok)), format!("Signed by {n}.")),
-                    Some(Signed::Bad(n)) => It::Say(Some((ic::WARN, t.danger)), format!("Claims to be signed by {n}, but the signature does not check out.")),
-                    Some(Signed::No) => It::Say(Some((ic::WARN, t.warn)), "Not signed, so nothing proves who made it.".into()),
-                    Some(Signed::Unknown) => It::Say(Some((ic::SHIELD_CHECK, t.ink_faint)), "The signature could not be checked.".into()),
-                });
+                v.push(self.say_signed(d.signed.as_ref()));
                 match pr.status {
                     Status::Hung => v.push(It::Say(Some((ic::WARN, t.danger)), "Not responding: its window has stopped answering Windows.".into())),
                     Status::Suspended => v.push(It::Say(None, "Suspended: Windows has paused it to save power.".into())),
@@ -1057,6 +1083,31 @@ mod tests {
         assert_eq!(a.dev, a.devs[1].id);
         a.typed('n');
         assert!(a.page == Page::Processes && a.filter == "n", "typing finds a process");
+    }
+    #[test]
+    fn startup_page_turns_only_what_is_chosen() {
+        let mut a = App::new(1.0);
+        a.cv.resize(948, 600);
+        crate::demo::fill(&mut a);
+        crate::demo::startup(&mut a);
+        a.key(0x23, false, false);
+        let sel = a.sel;
+        a.key(0x09, true, true);
+        assert!(a.page == Page::Startup, "Ctrl+Shift+Tab goes back round");
+        a.render();
+        let on = |a: &App| a.starts.list.iter().map(|e| e.on).collect::<Vec<_>>();
+        let was = on(&a);
+        a.key(0x0D, false, false);
+        a.key(0x2E, false, false);
+        assert!(on(&a) == was && a.confirm.is_none() && a.sel == sel, "nothing chosen, nothing turned, nothing ended");
+        a.key(0x28, false, false);
+        a.key(0x20, false, false);
+        a.typed(' ');
+        assert!(on(&a)[0] != was[0] && on(&a)[1..] == was[1..] && !a.paused);
+        a.act(Act::StartSort(Scol::Now));
+        assert_eq!(a.starts.list[0].title, "Web Browser", "the one using most memory");
+        a.key(0x09, true, false);
+        assert!(a.page == Page::Processes);
     }
     #[test]
     fn ending_windows_processes_asks_first_and_enter_means_cancel() {

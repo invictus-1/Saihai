@@ -67,7 +67,7 @@ pub fn file_info(path: &str) -> FileInfo {
     }
 }
 
-fn file_icon(path: &str, size: i32) -> Option<Icon> {
+pub fn file_icon(path: &str, size: i32) -> Option<Icon> {
     unsafe {
         let mut f = [0u16; 260];
         let w = wide(path);
@@ -126,7 +126,7 @@ fn services() -> HashMap<u32, Vec<String>> {
 }
 
 /// A name message with an empty title only brings an icon.
-pub struct Name { pub key: Key, pub title: String, pub services: Vec<String>, pub icon: Option<Arc<Icon>> }
+pub struct Name { pub key: Key, pub title: String, pub path: String, pub services: Vec<String>, pub icon: Option<Arc<Icon>> }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum Tab { Overview, Threads, Modules, Handles, Network }
@@ -151,6 +151,11 @@ pub enum Msg {
     Replaced(&'static str),
     /// Whether Saihai was started again as administrator.
     Restarted(bool),
+    /// What starts at sign-in, and whether Windows' record of the last one could be read.
+    Startup(Vec<crate::startup::Entry>, bool),
+    StartSigned((crate::startup::Place, String), sign::Signed),
+    /// What went wrong when turning a startup app on or off, if anything.
+    Turned(&'static str),
 }
 pub enum Ask { Names(Vec<(Key, String)>, i32), Detail(Key, Tab, Vec<u32>) }
 pub const WM_DATA: u32 = WM_APP + 1;
@@ -209,14 +214,15 @@ fn names(v: Vec<(Key, String)>, size: i32, files: &mut Files, send: &dyn Fn(Msg)
             f.as_ref().map(|f| f.0.desc.clone()).filter(|d| !d.is_empty()).unwrap_or(stem)
         };
         let icon = f.and_then(|f| f.1).filter(|i| i.size == size);
+        let low = path.as_ref().map_or(String::new(), |p| p.to_lowercase());
         if let (None, Some(p)) = (&icon, path) { later.push((key, p)); }
-        Name { key, title, services, icon }
+        Name { key, title, path: low, services, icon }
     }).collect();
     send(Msg::Names(batch));
     let icons: Vec<Name> = later.into_iter().filter_map(|(key, p)| {
         let e = files.get_mut(&p)?;
         if e.1.as_ref().map_or(true, |i| i.size != size) { e.1 = file_icon(&p, size).map(Arc::new); }
-        Some(Name { key, title: String::new(), services: vec![], icon: Some(e.1.clone()?) })
+        Some(Name { key, title: String::new(), path: String::new(), services: vec![], icon: Some(e.1.clone()?) })
     }).collect();
     if !icons.is_empty() { send(Msg::Names(icons)); }
 }

@@ -14,7 +14,7 @@ fn main() {
 
     // Opening the window needs none of these, so do not load them at start.
     println!("cargo:rustc-link-arg-bins=delayimp.lib");
-    for d in ["wintrust", "crypt32", "version", "iphlpapi", "shell32"] { println!("cargo:rustc-link-arg-bins=/DELAYLOAD:{d}.dll"); }
+    for d in ["wintrust", "crypt32", "version", "iphlpapi", "shell32", "shlwapi"] { println!("cargo:rustc-link-arg-bins=/DELAYLOAD:{d}.dll"); }
 
     let json: serde_json::Value = serde_json::from_str(&fs::read_to_string("design/project/tokens.json").unwrap()).unwrap();
     let color = &json["color"];

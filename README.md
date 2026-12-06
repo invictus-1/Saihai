@@ -51,6 +51,16 @@ Deep mode works here too. It adds each processor's load, memory modules, drive d
 |---|---|
 | ![The CPU with each processor's load](docs/performance-deep.png) | ![The GPU with its engines, temperature, fan and power](docs/gpu.png) |
 
+### Says what starts with Windows
+
+The Startup apps page lists everything that starts when you sign in, who made it and how much memory it uses now. Each has a switch, and turning one off deletes nothing. Deep mode adds who signed it, the exact command and where it is set.
+
+![The Startup apps page, with a switch for each app](docs/startup.png)
+
+![Startup apps in Deep mode, with a panel about the chosen app](docs/startup-deep.png)
+
+Windows only shows the impact on your last sign-in to an administrator. Settings can restart Saihai as one.
+
 ### Takes Task Manager's place, if you want
 
 One switch makes Ctrl+Shift+Esc, Ctrl+Alt+Del and the taskbar menu open Saihai. Windows' own Task Manager stays on your PC and opens if Saihai fails. [How that works](#replacing-task-manager).
@@ -80,7 +90,7 @@ Measured on one fast desktop PC with a 4K screen and about 570 processes. Yours 
 | Ready for typing after | about 100 ms |
 | CPU while open | about 2% of one core |
 | Memory | about 13 MB, 16 MB on the Performance page |
-| Program size | 0.8 MB, one file |
+| Program size | 0.9 MB, one file |
 
 It is written in Rust and draws its own window, without a browser engine or the GPU. `saihai.exe --bench` measures it on your PC.
 
@@ -88,7 +98,7 @@ It is written in Rust and draws its own window, without a browser engine or the 
 
 **This is an early build.** Everything above works. These are still missing:
 
-- App history, Startup apps, Users, Details and Services pages. Until then, Settings has a button that opens Windows' Task Manager.
+- App history, Users, Details and Services pages. Until then, Settings has a button that opens Windows' Task Manager.
 - Network and GPU use per process
 - The installer
 - Screen reader support: the window is drawn by the app and does not describe itself to Windows yet
@@ -97,12 +107,13 @@ It is written in Rust and draws its own window, without a browser engine or the 
 
 | Keys | Action |
 |---|---|
-| Ctrl+Tab | Switch between Processes and Performance |
+| Ctrl+Tab, Ctrl+Shift+Tab | Next and previous page |
 | Ctrl+, | Settings |
 | Type | Filter the process list, from any page |
 | Esc | Clear the filter |
 | Space | Pause or resume |
 | Arrows, Page Up/Down, Home, End | Move; Right and Left open and close a row. On Performance, Up and Down pick a device |
+| Enter or Space | On Startup apps: turn the chosen one on or off |
 | Del | End task |
 | Shift+Del | End the whole tree |
 | Ctrl+D | Deep mode |

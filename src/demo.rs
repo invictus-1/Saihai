@@ -32,7 +32,7 @@ pub fn fill(a: &mut App) {
         let status = match pid { 2300 => Status::Hung, 2400 => Status::Suspended, _ => Status::None };
         a.sys.procs.insert(key, Proc { key, ppid, exe: exe.into(), cpu_time: 0, io: 0, cpu, mem: mem * MB, io_rate: io * MB as f64, threads, handles, status, hist });
         if window { a.sys.apps.insert(pid, status == Status::Hung); }
-        a.names.insert(key, Named { title: title.into(), services: if pid == 940 { vec!["DHCP Client".into(), "Event Log".into()] } else { vec![] }, icon: None });
+        a.names.insert(key, Named { title: title.into(), path: format!("c:\\program files\\{}\\{exe}", title.to_lowercase()), services: if pid == 940 { vec!["DHCP Client".into(), "Event Log".into()] } else { vec![] }, icon: None });
     }
     (a.sys.cpu, a.sys.mem, a.sys.samples) = (53.0, 41.0, 9);
     a.arrange(true);
@@ -62,6 +62,23 @@ pub fn inspect(a: &mut App) {
         network: Some(vec![conn(false, "192.0.2.10:50112", "198.51.100.7:443", "Connected"), conn(false, "192.0.2.10:50140", "203.0.113.25:443", "Connected"), conn(true, "0.0.0.0:5353", "", "Listening")]),
         ..Default::default()
     };
+}
+
+/// Invented startup apps. Some of them are the invented processes above.
+pub fn startup(a: &mut App) {
+    use crate::startup::{Entry, Impact::{self, *}, Place::{self, *}};
+    let e = |place: Place, title: &str, exe: &str, company: &str, on, impact: Option<Impact>| {
+        let path = format!("C:\\Program Files\\{title}\\{exe}");
+        Entry { place, name: title.replace(' ', ""), title: title.into(), file: FileInfo { desc: title.into(), company: company.into(), version: "3.2.1".into() }, cmd: format!("\"{path}\" --background"), path, on, locked: false, since: 0, gone: false, impact, icon: None }
+    };
+    let list = vec![
+        e(Run, "Chat", "chat.exe", "Example Software", true, Some(High)), e(Run, "Cloud Drive", "drive.exe", "Sample Cloud", false, None), e(RunAll, "File Sync", "sync.exe", "Sample Cloud", true, Some(Medium)),
+        Entry { since: now() - 12 * 86_400 * 10_000_000, ..e(Run, "Game Launcher", "launcher.exe", "Example Games", false, None) },
+        e(Run, "Music Player", "player.exe", "Example Audio", true, Some(Low)), Entry { gone: true, ..e(Folder, "Old Scanner", "scan.exe", "", true, None) },
+        e(RunAll, "Printer Helper", "printhelper.exe", "Example Printers", true, Some(Low)), e(Store, "Phone Link Helper", "phone.exe", "Example Software", false, None), e(Run32, "Updater", "updater.exe", "Example Software", true, Some(Low)), e(Run, "Web Browser", "browser.exe", "Example Software", true, Some(High)),
+    ];
+    a.starts.signed = Some(((Run, "WebBrowser".into()), Signed::By("Example Software".into())));
+    a.got_startup(list, true);
 }
 
 /// An invented PC for the Performance page.

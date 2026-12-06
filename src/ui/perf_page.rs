@@ -4,8 +4,8 @@ use super::*;
 use crate::perf::{Dev, Kind, More, Plot, SLOTS};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Page { Processes, Performance, Settings }
-const PAGES: [(Page, &str, &str); 3] = [(Page::Processes, "Processes", ic::PROCESSES), (Page::Performance, "Performance", ic::PERFORMANCE), (Page::Settings, "Settings", ic::SETTINGS)];
+pub enum Page { Processes, Performance, Startup, Settings }
+pub(super) const PAGES: [(Page, &str, &str); 4] = [(Page::Processes, "Processes", ic::PROCESSES), (Page::Performance, "Performance", ic::PERFORMANCE), (Page::Startup, "Startup apps", ic::STARTUP), (Page::Settings, "Settings", ic::SETTINGS)];
 
 const CARD: f32 = 56.0;
 
@@ -18,7 +18,13 @@ impl App {
         if self.page == p { return; }
         self.page = p;
         self.scroll[1] = (0.0, 0.0, 0);
-        match p { Page::Processes => { self.arrange(true); self.inspect(); } Page::Settings => self.open_settings(), _ => {} }
+        match p { Page::Processes => { self.arrange(true); self.inspect(); } Page::Settings => self.open_settings(), Page::Startup => self.open_startup(), _ => {} }
+    }
+    /// Ctrl+Tab goes round the pages, leaving out Settings.
+    pub(super) fn next_page(&mut self, back: bool) {
+        let n = PAGES.len() - 1;
+        let i = PAGES.iter().position(|p| p.0 == self.page).unwrap_or(0);
+        self.go_page(PAGES[if i == n { if back { n - 1 } else { 0 } } else { (i + if back { n - 1 } else { 1 }) % n }].0);
     }
     pub(super) fn ask_perf(&self) {
         let compressed = self.sys.procs.values().find(|p| p.exe == "Memory Compression").map_or(0, |p| p.mem);
