@@ -174,6 +174,8 @@ const GUARD: u32 = 4;
 const WRITE: u32 = 5;
 const REDIRECT: u32 = 6;
 const BACK: u32 = 7;
+const BLOCKED: u32 = 8;
+const LOST: u32 = 9;
 /// What to tell the person, for each way `apply` can end.
 pub fn explain(code: Option<u32>, on: bool) -> &'static str {
     match code {
@@ -181,7 +183,9 @@ pub fn explain(code: Option<u32>, on: bool) -> &'static str {
         Some(DONE) => "Done. Ctrl+Shift+Esc opens Windows' Task Manager again.",
         None => "Nothing changed: Windows did not get an administrator's OK.",
         Some(TAKEN) => "Nothing changed: another program already replaces Task Manager.",
-        Some(COPY) => "Nothing changed: Saihai could not be copied to Program Files, or the copy did not run.",
+        Some(COPY) => "Nothing changed: Saihai could not be copied to Program Files.",
+        Some(BLOCKED) => "Nothing changed: the copy in Program Files did not run. An antivirus may have stopped it.",
+        Some(LOST) => "Saihai's copy in Program Files was lost, so Windows' Task Manager has its place back.",
         Some(GUARD) => "Nothing changed: the safety check could not be set up.",
         Some(WRITE) => "Nothing changed: Windows or an antivirus refused the change.",
         Some(REDIRECT) => "Undone: Windows did not open Saihai in Task Manager's place.",
@@ -205,22 +209,31 @@ fn release() -> bool {
 }
 fn schtasks(args: &str) -> bool { run(&format!("\"{}\" {args}", system().join("schtasks.exe").display()), 30) == Some(0) }
 
+/// A scanner may hold a new file for a moment, so a refused change gets five seconds.
+fn patient(mut f: impl FnMut() -> std::io::Result<()>) -> bool {
+    for _ in 0..20 { if f().is_ok() { return true; } std::thread::sleep(Duration::from_millis(250)); }
+    false
+}
 /// Puts this build in Program Files, which only an administrator can change, and proves that it runs there.
-fn copy(to: &Path) -> Option<()> {
-    let me = std::env::current_exe().ok()?;
-    if same(&me, to) { return Some(()); }
-    let dir = to.parent()?;
-    std::fs::create_dir_all(dir).ok()?;
-    let new = dir.join("saihai.new.exe");
-    std::fs::copy(&me, &new).ok()?;
-    if run(&format!("\"{}\" {PROVE}", new.display()), 30) != Some(YES) { let _ = std::fs::remove_file(&new); return None; }
+/// It only ever runs under its final name, the one a person can allow in their antivirus.
+/// If it does not run, the copy that was there before comes back.
+fn copy(me: &Path, to: &Path, runs: impl Fn(&Path) -> bool) -> u32 {
+    if same(me, to) { return DONE; }
+    let (new, old) = (to.with_file_name("saihai.new.exe"), to.with_file_name(format!("saihai.old{}.exe", std::process::id())));
+    if to.parent().is_none_or(|d| std::fs::create_dir_all(d).is_err()) || !patient(|| std::fs::copy(me, &new).map(|_| ())) { return COPY; }
     // A running copy cannot be overwritten, but it can be renamed; Windows removes it at the next restart.
-    let old = dir.join(format!("saihai.old{}.exe", std::process::id()));
     let had = to.exists();
-    if had { std::fs::rename(to, &old).ok()?; }
-    if std::fs::rename(&new, to).is_err() { if had { let _ = std::fs::rename(&old, to); } return None; }
-    if had && std::fs::remove_file(&old).is_err() { unsafe { MoveFileExW(wide(&old.to_string_lossy()).as_ptr(), null(), MOVEFILE_DELAY_UNTIL_REBOOT); } }
-    Some(())
+    let moved = !had || patient(|| std::fs::rename(to, &old));
+    let placed = moved && patient(|| std::fs::rename(&new, to));
+    if placed && runs(to) {
+        if had && std::fs::remove_file(&old).is_err() { unsafe { MoveFileExW(wide(&old.to_string_lossy()).as_ptr(), null(), MOVEFILE_DELAY_UNTIL_REBOOT); } }
+        return DONE;
+    }
+    let cleared = !placed || !to.exists() || patient(|| std::fs::rename(to, &new));
+    let back = cleared && (!had || !moved || patient(|| std::fs::rename(&old, to)));
+    let _ = std::fs::remove_file(&new);
+    if !back && had { release(); return LOST; }
+    if placed { BLOCKED } else { COPY }
 }
 
 /// The registry value goes in last, after everything it relies on, and comes out again if either check fails.
@@ -229,7 +242,9 @@ pub fn apply(on: bool) -> u32 {
     if matches!(now, State::Other(_)) { return TAKEN; }
     if !on { let ok = release(); schtasks(&format!("/delete /tn \"{TASK}\" /f")); return if ok { DONE } else { WRITE }; }
     let Some(exe) = installed() else { return COPY };
-    if copy(&exe).is_none() { return COPY; }
+    let Ok(me) = std::env::current_exe() else { return COPY };
+    let done = copy(&me, &exe, |p| run(&format!("\"{}\" {PROVE}", p.display()), 30) == Some(YES));
+    if done != DONE { return done; }
     let (exe, xml) = (exe.to_string_lossy().to_string(), exe.with_file_name("task.xml"));
     let bytes: Vec<u8> = [0xFEFFu16].into_iter().chain(task(&exe).encode_utf16()).flat_map(|c| c.to_le_bytes()).collect();
     let made = std::fs::write(&xml, bytes).is_ok() && schtasks(&format!("/create /tn \"{TASK}\" /xml \"{}\" /f", xml.display()));
@@ -270,6 +285,29 @@ mod tests {
         assert!(leave_note());
         assert!(take_note());
         assert!(!take_note(), "a second start in a row is an ordinary one");
+    }
+
+    /// With plain files; nothing is started.
+    #[test]
+    fn a_copy_that_does_not_run_gives_way_to_the_old_one() {
+        let dir = std::env::temp_dir().join(format!("saihai copy {}", std::process::id()));
+        let (me, to) = (dir.join("build.txt"), dir.join("in").join("saihai.exe"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let is = |s: &str| std::fs::read_to_string(&to).ok().as_deref() == Some(s);
+        let alone = || std::fs::read_dir(dir.join("in")).unwrap().count();
+        std::fs::write(&me, "one").unwrap();
+        assert_eq!(copy(&me, &to, |_| false), BLOCKED);
+        assert_eq!(alone(), 0, "nothing left behind");
+        assert_eq!(copy(&me, &to, |p| p == to), DONE);
+        assert!(is("one"));
+        std::fs::write(&me, "two").unwrap();
+        assert_eq!(copy(&me, &to, |_| false), BLOCKED);
+        assert!(is("one") && alone() == 1, "the old copy is back");
+        assert_eq!(copy(&me, &to, |p| { let _ = std::fs::remove_file(p); false }), BLOCKED);
+        assert!(is("one") && alone() == 1, "also when the new one was taken away");
+        assert_eq!(copy(&me, &to, |_| true), DONE);
+        assert!(is("two") && alone() == 1);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// The safety check, aimed at a harmless key. Set SAIHAI_EXE to a built saihai.exe to test the good case too.
