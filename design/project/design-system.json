@@ -24,5 +24,5 @@
   },
   "blobs": {},
   "docs": { "sections": [] },
-  "lastChange": { "by": "Claude", "at": "2026-12-06T22:30:00Z", "via": "Claude Code", "note": "Replacing Task Manager: the ways back to the original, as built." }
+  "lastChange": { "by": "Claude", "at": "2026-12-06T22:30:00Z", "via": "Claude Code", "note": "Replacing Task Manager: the safety check now looks every five minutes." }
 }

@@ -43,7 +43,7 @@ You always have a way back to the original:
 
 - If Saihai crashes, or has no window after five seconds, Windows' Task Manager opens.
 - If Saihai is open but frozen, the next Ctrl+Shift+Esc opens Windows' Task Manager.
-- If Saihai's file is missing or damaged, a scheduled task at the next sign-in removes the value.
+- If Saihai's file is missing or damaged, a scheduled task that looks every five minutes removes the value.
 - By hand, in a terminal opened as administrator:
 
 ```powershell

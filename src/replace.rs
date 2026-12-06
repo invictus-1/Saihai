@@ -148,17 +148,21 @@ pub fn net() {
     let _ = std::thread::Builder::new().spawn(|| { std::thread::sleep(Duration::from_secs(5)); if !SHOWN.load(SeqCst) { rescue(); } });
 }
 
-/// What the task at sign-in runs: if Saihai is missing, damaged or broken, Task Manager gets its place back.
-/// Nothing but Windows' own programs is needed for that.
-fn safety(exe: &str, key: &str) -> String { format!("/d /s /c \"\"{exe}\" --selftest || \"{}\" delete \"{key}\" /v Debugger /f\"", system().join("reg.exe").display()) }
+/// What the task runs every five minutes: if Saihai is missing, damaged or broken, twice in a row, Task Manager
+/// gets its place back and the task removes itself. Nothing but Windows' own programs is needed for that.
+/// An antivirus may take the file away at any moment, so a check at sign-in alone is not enough.
+fn safety(exe: &str, key: &str, task: &str) -> String {
+    let sys = system();
+    format!("/d /s /c \"\"{exe}\" --selftest || \"{exe}\" --selftest || (\"{0}\\reg.exe\" delete \"{key}\" /v Debugger /f & \"{0}\\schtasks.exe\" /delete /tn \"{task}\" /f)\"", sys.display())
+}
 fn task(exe: &str) -> String {
     let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;");
     format!("<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\
 <RegistrationInfo><Description>Gives Ctrl+Shift+Esc back to Windows' Task Manager if Saihai is missing or broken.</Description></RegistrationInfo>\
-<Triggers><LogonTrigger><Enabled>true</Enabled><Delay>PT30S</Delay></LogonTrigger></Triggers>\
+<Triggers><TimeTrigger><Repetition><Interval>PT5M</Interval></Repetition><StartBoundary>2020-01-01T00:00:00</StartBoundary><Enabled>true</Enabled></TimeTrigger><LogonTrigger><Enabled>true</Enabled><Delay>PT30S</Delay></LogonTrigger></Triggers>\
 <Principals><Principal id=\"Author\"><UserId>S-1-5-18</UserId><RunLevel>HighestAvailable</RunLevel></Principal></Principals>\
 <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><ExecutionTimeLimit>PT5M</ExecutionTimeLimit></Settings>\
-<Actions Context=\"Author\"><Exec><Command>{}</Command><Arguments>{}</Arguments></Exec></Actions></Task>", esc(&system().join("cmd.exe").to_string_lossy()), esc(&safety(exe, KEY_TEXT)))
+<Actions Context=\"Author\"><Exec><Command>{}</Command><Arguments>{}</Arguments></Exec></Actions></Task>", esc(&system().join("cmd.exe").to_string_lossy()), esc(&safety(exe, KEY_TEXT, TASK)))
 }
 
 // ---- turning it on and off, as administrator ----
@@ -268,7 +272,7 @@ mod tests {
         assert!(!take_note(), "a second start in a row is an ordinary one");
     }
 
-    /// The sign-in check, aimed at a harmless key. Set SAIHAI_EXE to a built saihai.exe to test the good case too.
+    /// The safety check, aimed at a harmless key. Set SAIHAI_EXE to a built saihai.exe to test the good case too.
     #[test]
     fn a_missing_or_damaged_saihai_gives_the_place_back() {
         let key = format!("Software\\SaihaiTest{}", std::process::id());
@@ -276,7 +280,7 @@ mod tests {
         let survives = |exe: &str| unsafe {
             let v = wide("x");
             assert_eq!(RegSetKeyValueW(HKEY_CURRENT_USER, k.as_ptr(), w!("Debugger"), REG_SZ, v.as_ptr() as *const _, 4), 0);
-            run(&format!("\"{}\" {}", system().join("cmd.exe").display(), safety(exe, &format!("HKCU\\{key}"))), 60);
+            run(&format!("\"{}\" {}", system().join("cmd.exe").display(), safety(exe, &format!("HKCU\\{key}"), "Saihai test, no such task")), 60);
             RegGetValueW(HKEY_CURRENT_USER, k.as_ptr(), w!("Debugger"), RRF_RT_REG_SZ, null_mut(), null_mut(), null_mut()) == 0
         };
         let bad = std::env::temp_dir().join(format!("saihai test {}.exe", std::process::id()));

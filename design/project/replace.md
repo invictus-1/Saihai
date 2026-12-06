@@ -13,7 +13,7 @@ Saihai can stand in for Task Manager so that every way of opening it opens Saiha
 
 - **Install to Program Files, never to a user-writable folder.** Windows starts whatever file is registered in Task Manager's place, so only an administrator may be able to change that file.
 - **Always reversible, in one click, from inside Saihai.** The uninstaller reverses it too, before it removes anything else.
-- **Never lock anyone out.** If Saihai crashes or has no window after five seconds, the original Task Manager opens. If Saihai is open but frozen, the next Ctrl+Shift+Esc opens the original. If its file is missing or damaged, a task at sign-in gives the place back, using only Windows' own programs. Settings also has a button that opens the original.
+- **Never lock anyone out.** If Saihai crashes or has no window after five seconds, the original Task Manager opens. If Saihai is open but frozen, the next Ctrl+Shift+Esc opens the original. If its file is missing or damaged, a task that looks every five minutes gives the place back, using only Windows' own programs. An antivirus can take the file away at any moment. Settings also has a button that opens the original.
 - **Prove it before saying it is on.** Turning it on checks that Windows really opens Saihai and that the way back works, and undoes everything if either fails.
 - **The original restarts itself to get administrator rights,** and that start comes back to Saihai. Saihai leaves itself a note that counts once, for ten seconds, and hands over.
 - **A second Ctrl+Shift+Esc brings the existing window forward;** it never opens a second one.
