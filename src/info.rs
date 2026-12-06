@@ -147,12 +147,16 @@ pub enum Msg {
     Handles(Key, Option<(Vec<Obj>, usize)>),
     Network(Key, Vec<Conn>),
     Perf(Vec<crate::perf::Dev>),
+    /// What came of turning the Task Manager switch.
+    Replaced(&'static str),
+    /// Whether Saihai was started again as administrator.
+    Restarted(bool),
 }
 pub enum Ask { Names(Vec<(Key, String)>, i32), Detail(Key, Tab, Vec<u32>) }
 pub const WM_DATA: u32 = WM_APP + 1;
 
 /// Three workers: names and icons, Deep details, and the Performance page's hardware.
-pub struct Workers { names: mpsc::Sender<Ask>, detail: mpsc::Sender<Ask>, perf: mpsc::Sender<crate::perf::Ask>, pub rx: mpsc::Receiver<Msg> }
+pub struct Workers { names: mpsc::Sender<Ask>, detail: mpsc::Sender<Ask>, perf: mpsc::Sender<crate::perf::Ask>, tx: mpsc::Sender<Msg>, hwnd: usize, pub rx: mpsc::Receiver<Msg> }
 type Files = HashMap<String, (FileInfo, Option<Arc<Icon>>)>;
 
 impl Workers {
@@ -179,7 +183,12 @@ impl Workers {
         };
         let (own, to) = (tx.clone(), hwnd as usize);
         let perf = crate::perf::start(move |d| { let _ = own.send(Msg::Perf(d)); unsafe { PostMessageW(to as HWND, WM_DATA, 0, 0); } });
-        Workers { names: spawn(tx.clone()), detail: spawn(tx), perf, rx }
+        Workers { names: spawn(tx.clone()), detail: spawn(tx.clone()), perf, tx, hwnd: to, rx }
+    }
+    /// Runs something slow once, on a thread of its own.
+    pub fn later(&self, f: impl FnOnce() -> Msg + Send + 'static) {
+        let (tx, hwnd) = (self.tx.clone(), self.hwnd);
+        let _ = std::thread::Builder::new().spawn(move || { let _ = tx.send(f()); unsafe { PostMessageW(hwnd as HWND, WM_DATA, 0, 0); } });
     }
     pub fn perf(&self, a: crate::perf::Ask) { let _ = self.perf.send(a); }
     pub fn ask(&self, a: Ask) { let _ = match a { Ask::Names(..) => self.names.send(a), _ => self.detail.send(a) }; }
@@ -444,12 +453,13 @@ fn network(pid: u32) -> Vec<Conn> {
     out
 }
 
+pub const DENIED: &str = "Windows did not allow it. Administrator rights may be needed.";
 /// Ends the given processes. Returns how many ended, and why the first failure failed.
 pub fn end(keys: &[Key]) -> (usize, Option<&'static str>) {
     let (mut n, mut why) = (0, None);
     for k in keys {
         let r = match open(*k, PROCESS_TERMINATE) {
-            None => Err("Windows did not allow it. Administrator rights may be needed."),
+            None => Err(DENIED),
             Some(h) => unsafe {
                 let mut critical = 0;
                 IsProcessCritical(h.0, &mut critical);

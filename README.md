@@ -2,7 +2,7 @@
 
 A fast, light task manager for Windows 11, made to take the place of the built-in one.
 
-**Early build.** The process list, the Performance page, Deep mode and the themes work. It does not replace Task Manager yet, and there is no installer yet.
+**Early build.** The process list, the Performance page, Deep mode and the themes work. It can take Task Manager's place. There is no installer yet.
 
 ![The process list with the Deep inspector open, showing invented processes](docs/deep.png)
 
@@ -13,13 +13,15 @@ A fast, light task manager for Windows 11, made to take the place of the built-i
 - **The process list:** apps, background and Windows processes, grouped like Task Manager, with CPU, memory and I/O.
 - **Performance:** CPU, memory, and every disk, network adapter and GPU, each with its last minute, figures and hardware facts.
 - **Deep mode (Ctrl+D):** the same page, with a panel beside it. On Performance it adds each processor's load, memory modules, drives, addresses and GPU engines. On the process list it is an inspector. It says who started a process, who it runs as and who signed it, and lists its threads, modules, handles and connections.
+- **Replacing Task Manager:** a switch in Settings makes Ctrl+Shift+Esc, Ctrl+Alt+Del and the taskbar menu open Saihai. See below.
 - **Eight themes,** from the status bar or Ctrl+T.
 
 ## Keys
 
 | Keys | Action |
 |---|---|
-| Ctrl+Tab | Next page |
+| Ctrl+Tab | Switch between Processes and Performance |
+| Ctrl+, | Settings |
 | Type | Filter the process list, from any page |
 | Esc | Clear the filter |
 | Space | Pause or resume |
@@ -32,6 +34,21 @@ A fast, light task manager for Windows 11, made to take the place of the built-i
 | F5 | Refresh now |
 
 Ending part of Windows, or more than one program at once, asks first.
+
+## Replacing Task Manager
+
+Turning the switch on asks for an administrator once. It copies Saihai to Program Files and sets the `Debugger` value for `taskmgr.exe` under Image File Execution Options, as Process Explorer does. It then checks that Windows opens Saihai and that the original can still be opened, and undoes everything if not. Turning it off removes the value.
+
+You always have a way back to the original:
+
+- If Saihai crashes, or has no window after five seconds, Windows' Task Manager opens.
+- If Saihai is open but frozen, the next Ctrl+Shift+Esc opens Windows' Task Manager.
+- If Saihai's file is missing or damaged, a scheduled task at the next sign-in removes the value.
+- By hand, in a terminal opened as administrator:
+
+```powershell
+reg delete "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\taskmgr.exe" /v Debugger /f
+```
 
 ## Build
 
@@ -48,7 +65,7 @@ cargo build --release
 
 - App history, Startup apps, Users, Details and Services pages
 - Network and GPU use per process
-- Replacing Task Manager, and the installer
+- The installer
 - Screen reader support: the window is drawn by the app and does not describe itself to Windows yet
 
 ## Design

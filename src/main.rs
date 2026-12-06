@@ -5,6 +5,7 @@ mod gfx;
 mod icons;
 mod info;
 mod perf;
+mod replace;
 mod sign;
 mod sys;
 mod ui;
@@ -37,6 +38,7 @@ fn with<T>(h: HWND, f: impl FnOnce(&mut App) -> T) -> Option<T> {
             match a {
                 After::Command(c) => { PostMessageW(h, WM_SYSCOMMAND, c as usize, 0); }
                 After::Title => frame_colors(h),
+                After::Quit => { PostMessageW(h, WM_CLOSE, 0, 0); }
                 After::Grow(wider) => grow(h, wider),
             }
         }
@@ -109,6 +111,7 @@ unsafe fn frame(h: HWND) -> i32 { let d = GetDpiForWindow(h); GetSystemMetricsFo
 fn xy(l: LPARAM) -> (i32, i32) { (l as i16 as i32, (l >> 16) as i16 as i32) }
 unsafe fn client(h: HWND, l: LPARAM) -> (i32, i32) { let (x, y) = xy(l); let mut p = POINT { x, y }; ScreenToClient(h, &mut p); (p.x, p.y) }
 const TICK: usize = 1;
+const WM_COME: u32 = WM_APP + 2;
 
 unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let down = |k: u16| GetKeyState(k as i32) < 0;
@@ -157,11 +160,13 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         WM_ACTIVATE => { with(h, |a| a.focused = wp & 0xffff != 0); redraw(h); }
         WM_TIMER if wp == TICK => {
             // The Performance page is redrawn when its figures arrive, a moment later.
-            let list = with(h, |a| { if !a.paused { a.tick() } a.page == Page::Processes || a.paused });
+            let list = with(h, |a| { if !a.paused { a.tick() } a.page != Page::Performance || a.paused });
             SetCoalescableTimer(h, TICK, 1000, None, 32);
             if list != Some(false) { redraw(h); }
             return 0;
         }
+        // From a second start. It may have fewer rights than this window, and then it cannot restore it itself.
+        WM_COME => { if IsIconic(h) != 0 { ShowWindow(h, SW_RESTORE); } SetForegroundWindow(h); return 0; }
         info::WM_DATA => { if with(h, |a| a.receive()) == Some(true) { redraw(h); } return 0; }
         WM_SIZE => {
             // Minimized: no timer, so no work at all.
@@ -211,15 +216,32 @@ fn age() -> f64 {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if let Some(i) = args.iter().position(|a| a == "--shot") { return shots(PathBuf::from(args.get(i + 1).map_or("shots", |s| s)), args.iter().any(|a| a == "--demo")); }
+    let has = |s: &str| args.iter().any(|a| a == s);
+    if has(replace::PROVE) || has("--selftest") { std::process::exit(selftest(if has("--selftest") { 0 } else { replace::YES as i32 })); }
+    if let Some(i) = args.iter().position(|a| a == "--replace") { std::process::exit(match args.get(i + 1).map(String::as_str) { Some("on") => replace::apply(true), Some("off") => replace::apply(false), _ => 1 } as i32); }
     let bench = testing();
+    // Windows passes the program we stand in for: "saihai.exe" "C:\Windows\System32\Taskmgr.exe" /4
+    let instead = args.get(1).is_some_and(|a| a.to_lowercase().ends_with("taskmgr.exe"));
+    if has(replace::ORIGINAL) { replace::task_manager(false); return; }
+    if instead { if replace::second_hop() { return; } replace::net(); }
+    let fail = |s: &str| args.windows(2).any(|a| a[0] == "--fail" && a[1] == s); // to test the net
     unsafe {
-        if !bench {
-            let h = FindWindowW(CLASS, null());
-            if !h.is_null() {
-                if IsIconic(h) != 0 { ShowWindow(h, SW_RESTORE); }
-                SetForegroundWindow(h);
-                return;
-            }
+        // As Task Manager does, so that it still answers when something else has the CPU.
+        SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS);
+        if fail("crash") { std::ptr::write_volatile(8 as *mut u8, 0); }
+        if fail("panic") { panic!("asked to"); }
+        if fail("hang") { Sleep(8000); return; }
+        let mut h = FindWindowW(CLASS, null());
+        // Restarting as administrator: wait for the first window to close.
+        for _ in 0..100 { if h.is_null() || !has("--again") { break; } Sleep(50); h = FindWindowW(CLASS, null()); }
+        if !bench && !h.is_null() {
+            if IsHungAppWindow(h) != 0 { replace::task_manager(false); return; }
+            let mut pid = 0;
+            GetWindowThreadProcessId(h, &mut pid);
+            AllowSetForegroundWindow(pid);
+            PostMessageW(h, WM_COME, 0, 0);
+            SetForegroundWindow(h);
+            return;
         }
         let begun = age();
         let mut app = App::new(GetDpiForSystem() as f32 / 96.0);
@@ -239,7 +261,8 @@ fn main() {
         let r = rect.filter(|r| { let q = RECT { left: r.x, top: r.y, right: r.right(), bottom: r.bottom() }; !MonitorFromRect(&q, MONITOR_DEFAULTTONULL).is_null() })
             .unwrap_or(R::new(work.left + (ww - dw) / 2, work.top + (wh - dh) / 2, dw, dh));
         let h = CreateWindowExW(0, CLASS, w!("Saihai"), WS_OVERLAPPEDWINDOW | if max { WS_MAXIMIZE } else { 0 }, r.x, r.y, r.w, r.h, null_mut(), null_mut(), inst, null());
-        if h.is_null() { return; }
+        if h.is_null() { if instead { replace::task_manager(false); } return; }
+        ChangeWindowMessageFilterEx(h, WM_COME, MSGFLT_ALLOW, null_mut());
         let scale = GetDpiForWindow(h) as f32 / 96.0;
         if scale != app.cv.scale { app.cv.set_scale(scale); }
         let mut c: RECT = std::mem::zeroed();
@@ -257,6 +280,9 @@ fn main() {
         // Paint before taking focus: focus loads the text input service, which takes ~40 ms.
         ShowWindow(h, SW_SHOWNA);
         UpdateWindow(h);
+        replace::shown();
+        if fail("later") { std::ptr::write_volatile(8 as *mut u8, 0); }
+        if fail("freeze") { Sleep(20000); return; }
         if bench {
             let drawn = age();
             DwmFlush();
@@ -331,6 +357,16 @@ impl Bench {
     }
 }
 
+/// Everything opening needs, short of the window: read the processes, draw a frame. Gives up after a minute.
+fn selftest(ok: i32) -> i32 {
+    let _ = std::thread::Builder::new().spawn(|| { std::thread::sleep(std::time::Duration::from_secs(60)); std::process::exit(1) });
+    let mut a = App::new(1.0);
+    a.cv.resize(948, 640);
+    a.tick();
+    a.render();
+    if a.lines.is_empty() || a.cv.pixels().iter().all(|p| *p == 0) { 1 } else { ok }
+}
+
 /// `--shot <folder> [--demo]`: draws the main views to PNG files without opening a window.
 fn shots(dir: PathBuf, fake: bool) {
     let _ = std::fs::create_dir_all(&dir);
@@ -363,6 +399,9 @@ fn shots(dir: PathBuf, fake: bool) {
     a.act(Act::Tab(info::Tab::Overview));
     for i in 1..THEMES.len() { a.theme = i; snap(&mut a, &format!("theme-{}", THEMES[i].id)); }
     a.theme = 0;
+    a.act(Act::Page(Page::Settings));
+    snap(&mut a, "settings");
+    a.act(Act::Page(Page::Processes));
     a.menu = true;
     snap(&mut a, "menu");
     a.menu = false;

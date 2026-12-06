@@ -4,8 +4,9 @@ use super::*;
 use crate::perf::{Dev, Kind, More, Plot, SLOTS};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Page { Processes, Performance }
-const PAGES: [(Page, &str, &str); 2] = [(Page::Processes, "Processes", ic::PROCESSES), (Page::Performance, "Performance", ic::PERFORMANCE)];
+pub enum Page { Processes, Performance, Settings }
+const PAGES: [(Page, &str, &str); 3] = [(Page::Processes, "Processes", ic::PROCESSES), (Page::Performance, "Performance", ic::PERFORMANCE), (Page::Settings, "Settings", ic::SETTINGS)];
+
 const CARD: f32 = 56.0;
 
 impl App {
@@ -17,7 +18,7 @@ impl App {
         if self.page == p { return; }
         self.page = p;
         self.scroll[1] = (0.0, 0.0, 0);
-        if p == Page::Processes { self.arrange(true); self.inspect(); }
+        match p { Page::Processes => { self.arrange(true); self.inspect(); } Page::Settings => self.open_settings(), _ => {} }
     }
     pub(super) fn ask_perf(&self) {
         let compressed = self.sys.procs.values().find(|p| p.exe == "Memory Compression").map_or(0, |p| p.mem);
@@ -43,12 +44,17 @@ impl App {
         }
     }
 
+    /// Pages from the top; Settings at the bottom.
+    fn rail_item(&self, r: R, i: usize) -> R {
+        let (p4, h) = (self.cv.px(4.0), self.cv.px(36.0));
+        R::new(r.x + p4, if i + 1 == PAGES.len() { r.bottom() - p4 - h } else { r.y + p4 + i as i32 * (h + p4) }, r.w - p4 * 2, h)
+    }
     pub(super) fn draw_rail(&mut self, r: R) {
         let t = self.th();
-        let (p3, p4, p9, s, h) = (self.cv.px(3.0), self.cv.px(4.0), self.cv.px(9.0), self.cv.px(18.0), self.cv.px(36.0));
+        let (p3, p9, s) = (self.cv.px(3.0), self.cv.px(9.0), self.cv.px(18.0));
         let rad = self.rad(6.0);
         for (i, (page, _, icon)) in PAGES.into_iter().enumerate() {
-            let b = R::new(r.x + p4, r.y + p4 + i as i32 * (h + p4), r.w - p4 * 2, h);
+            let b = self.rail_item(r, i);
             let hot = self.hit(b, Act::Page(page));
             let on = self.page == page;
             if on { self.cv.round(b, rad, t.accent_soft); self.cv.fill(R::new(b.x, b.y + p9, p3, b.h - p9 * 2), t.accent); } else if hot { self.cv.round(b, rad, t.surface_raised); }
@@ -57,11 +63,11 @@ impl App {
     }
     /// The name of the page under the pointer, drawn over whatever is beside the rail.
     pub(super) fn draw_rail_label(&mut self, r: R) {
-        let Some((i, name)) = PAGES.iter().enumerate().find(|(_, p)| self.hot == Some(Act::Page(p.0))).map(|(i, p)| (i as i32, p.1)) else { return };
+        let Some((i, name)) = PAGES.iter().enumerate().find(|(_, p)| self.hot == Some(Act::Page(p.0))).map(|(i, p)| (i, p.1)) else { return };
         let t = self.th();
-        let (p4, p10, h) = (self.cv.px(4.0), self.cv.px(10.0), self.cv.px(36.0));
+        let (p4, p10, b) = (self.cv.px(4.0), self.cv.px(10.0), self.rail_item(r, i));
         let w = self.cv.width(F::Body, name) + p10 * 2;
-        let b = R::new(r.right() + p4, r.y + p4 + i * (h + p4) + p4, w, h - p4 * 2);
+        let b = R::new(r.right() + p4, b.y + p4, w, b.h - p4 * 2);
         let rad = self.rad(6.0);
         self.cv.boxed(b, rad, t.surface_raised, t.line_strong);
         self.cv.text_c(F::Body, b, t.ink, name);

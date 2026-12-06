@@ -9,9 +9,12 @@ fn main() {
     println!("cargo:rustc-link-arg-bins=/MANIFESTUAC:NO");
     println!("cargo:rustc-link-arg-bins=/MANIFESTINPUT:{dir}\\saihai.manifest");
 
+    // Look for DLLs in System32 only, never beside the exe, which may sit in a downloads folder and run as administrator.
+    println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
+
     // Opening the window needs none of these, so do not load them at start.
     println!("cargo:rustc-link-arg-bins=delayimp.lib");
-    for d in ["wintrust", "crypt32", "version", "iphlpapi"] { println!("cargo:rustc-link-arg-bins=/DELAYLOAD:{d}.dll"); }
+    for d in ["wintrust", "crypt32", "version", "iphlpapi", "shell32"] { println!("cargo:rustc-link-arg-bins=/DELAYLOAD:{d}.dll"); }
 
     let json: serde_json::Value = serde_json::from_str(&fs::read_to_string("design/project/tokens.json").unwrap()).unwrap();
     let color = &json["color"];

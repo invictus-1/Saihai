@@ -1,0 +1,104 @@
+//! The Settings page: taking Task Manager's place, opening the original, administrator rights, theme.
+use super::*;
+use crate::replace::{self, State};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Set { Replace, Original, Admin, Theme }
+const ROWS: [Set; 4] = [Set::Replace, Set::Original, Set::Admin, Set::Theme];
+enum Control { Switch(bool), Button(&'static str), None }
+
+#[derive(Default)]
+pub struct Settings {
+    pub state: State,
+    pub admin: bool,
+    /// Windows is asking for an administrator.
+    pub waiting: bool,
+    pub said: &'static str,
+    at: usize,
+}
+
+impl App {
+    pub(super) fn open_settings(&mut self) {
+        self.set.said = "";
+        // Invented data must not depend on the PC that draws it.
+        if self.workers.is_some() { (self.set.state, self.set.admin) = (replace::state(), replace::elevated()); }
+    }
+    pub(super) fn settings_key(&mut self, vk: u32) {
+        match vk {
+            0x26 => self.set.at = self.set.at.saturating_sub(1),
+            0x28 => self.set.at = (self.set.at + 1).min(ROWS.len() - 1),
+            0x0D | 0x20 => self.change(ROWS[self.set.at]),
+            _ => {}
+        }
+    }
+    pub(super) fn change(&mut self, s: Set) {
+        self.set.at = ROWS.iter().position(|r| *r == s).unwrap_or(0);
+        if self.set.waiting { return; }
+        match s {
+            Set::Replace => {
+                let on = match self.set.state { State::Off | State::Older => true, State::On => false, State::Other(_) => return };
+                let Some(w) = &self.workers else { return };
+                self.set.waiting = true;
+                w.later(move || Msg::Replaced(replace::explain(replace::as_admin(if on { "--replace on" } else { "--replace off" }, true), on)));
+            }
+            Set::Original => if self.workers.is_some() && !replace::task_manager(false) { self.set.said = "Windows' Task Manager did not start."; },
+            Set::Admin => self.restart_as_admin(),
+            Set::Theme => self.act(Act::Themes),
+        }
+    }
+    pub(super) fn restart_as_admin(&mut self) {
+        if self.set.admin || self.set.waiting { return; }
+        let Some(w) = &self.workers else { return };
+        self.set.waiting = true;
+        w.later(|| Msg::Restarted(replace::as_admin("--again", false).is_some()));
+    }
+
+    pub(super) fn draw_settings(&mut self, r: R) {
+        let t = self.th();
+        let k1 = self.cv.scale;
+        let p = move |v: f32| (v * k1).round() as i32;
+        let (p4, p16, lh) = (p(4.0), p(16.0), p(19.0));
+        self.cv.fill(R::new(r.x, r.y, r.w, 1), t.line);
+        let (x, w) = (r.x + p16, (r.w - p16 * 2).min(p(680.0)));
+        let mut y = r.y + p(12.0);
+        let rad = self.rad(6.0);
+        let old = self.cv.clip(r);
+        for (i, s) in ROWS.into_iter().enumerate() {
+            let wait = self.set.waiting;
+            let (name, about, control) = match s {
+                Set::Replace => match &self.set.state {
+                    State::Off | State::On => ("Replace Task Manager", "Ctrl+Shift+Esc, Ctrl+Alt+Del and the taskbar menu open Saihai. Windows asks for an administrator once. If Saihai ever fails, Windows' Task Manager opens instead.".to_string(), Control::Switch(self.set.state == State::On)),
+                    State::Older => ("Replace Task Manager", "On, but Ctrl+Shift+Esc opens a different build of Saihai than this one.".into(), Control::Button("Use this one")),
+                    State::Other(v) => ("Replace Task Manager", format!("Another program already does this: {v}. Turn it off there first."), Control::None),
+                },
+                Set::Original => ("Windows' Task Manager", "Opens the original, whenever you want it.".into(), Control::Button("Open")),
+                Set::Admin if self.set.admin => ("Administrator rights", "Saihai has them now, until you close it.".into(), Control::None),
+                Set::Admin => ("Administrator rights", "Needed to end or look inside programs that run as administrator.".into(), Control::Button("Restart with them")),
+                Set::Theme => ("Theme", t.name.to_string(), Control::Button("Change")),
+            };
+            let side = match &control { Control::Switch(_) => p(34.0), Control::Button(b) => self.cv.width(F::Body, b) + p(28.0), Control::None => 0 };
+            let about = self.cv.wrap(F::Body, &about, w - side - p16 * 3, 4);
+            let said = if s == Set::Replace { if wait { "Waiting for Windows to ask you…" } else { self.set.said } } else { "" };
+            let h = p(12.0) * 2 + lh * (1 + about.len() as i32 + !said.is_empty() as i32) + p4;
+            let b = R::new(x, y, w, h);
+            let hot = self.hit(b, Act::Set(s)) && !matches!(control, Control::None);
+            self.cv.boxed(b, rad, if hot { t.surface_raised } else { t.bg }, if i == self.set.at { t.focus } else { t.line });
+            let mut ty = y + p(12.0);
+            self.cv.text(F::Bold, R::new(x + p16, ty, w - side - p16 * 3, lh), t.ink, name);
+            ty += lh + p4;
+            for l in &about { self.cv.text(F::Body, R::new(x + p16, ty, w - side - p16 * 3, lh), t.ink_muted, l); ty += lh; }
+            self.cv.text(F::Body, R::new(x + p16, ty, w - side - p16 * 3, lh), t.accent_ink, said);
+            match control {
+                Control::Switch(on) => self.draw_switch(R::new(b.right() - p16 - side, y + p(14.0), side, p(18.0)), on),
+                Control::Button(label) => {
+                    let c = R::new(b.right() - p16 - side, y + (h - p(30.0)) / 2, side, p(30.0));
+                    self.cv.boxed(c, rad, t.surface_raised, t.line_strong);
+                    self.cv.text_c(F::Body, c, t.ink, label);
+                }
+                Control::None => {}
+            }
+            y += h + p(8.0);
+        }
+        self.cv.unclip(old);
+    }
+}
