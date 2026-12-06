@@ -11,21 +11,87 @@
 >
 > Do not turn your antivirus off for Saihai. If you are unsure, read the code and build it yourself, or wait for a signed release.
 
-A fast, light task manager for Windows 11, made to take the place of the built-in one.
+**Saihai is a task manager for Windows 11, made to replace the one that comes with Windows.** It opens almost at once, stays light while it runs, and can tell you far more about a program when you ask it to.
 
-**Early build.** The process list, the Performance page, Deep mode and the themes work. It can take Task Manager's place. There is no installer yet.
+![The process list: apps, background and Windows processes, with heavy use of CPU, memory and I/O highlighted](docs/processes.png)
 
-![The process list with the Deep inspector open, showing invented processes](docs/deep.png)
+## Why
 
-![The Performance page with the Deep panel open, showing an invented PC](docs/performance.png)
+Pressing Ctrl+Shift+Esc usually means something is wrong and you want an answer now. Windows' Task Manager can take a while to open, and it hides much of what Windows knows. Process Explorer shows nearly everything, but it is hard to read.
 
-## What works now
+Saihai tries to be both: a simple list when you want to end something, and the full story one key away.
 
-- **The process list:** apps, background and Windows processes, grouped like Task Manager, with CPU, memory and I/O.
-- **Performance:** CPU, memory, and every disk, network adapter and GPU, each with its last minute, figures and hardware facts.
-- **Deep mode (Ctrl+D):** the same page, with a panel beside it. On Performance it adds each processor's load, memory modules, drives, addresses and GPU engines. On the process list it is an inspector. It says who started a process, who it runs as and who signed it, and lists its threads, modules, handles and connections.
-- **Replacing Task Manager:** a switch in Settings makes Ctrl+Shift+Esc, Ctrl+Alt+Del and the taskbar menu open Saihai. See below.
-- **Eight themes,** from the status bar or Ctrl+T.
+A *saihai* (采配) is the baton a Japanese commander used to direct troops.
+
+## What it does
+
+### Shows what is slowing your PC down
+
+Apps, background and Windows processes are grouped, and the cells that use the most light up. Type to filter, press Del to end a task. Saihai asks first before it ends part of Windows or more than one program at once.
+
+### Goes deep when you ask
+
+Ctrl+D turns on **Deep mode**. The list stays as it was, and a panel opens beside it. It tells you in plain words who started a program, who it runs as and who signed it, then lists its threads, modules, handles and connections.
+
+![Deep mode: the process list with a panel about the selected program](docs/deep.png)
+
+| Threads | Handles |
+|---|---|
+| ![What each thread of a program is doing](docs/threads.png) | ![The files, registry keys and pipes a program has open](docs/handles.png) |
+
+### Watches your hardware
+
+The Performance page shows the last minute of your CPU, memory, and every disk, network adapter and GPU.
+
+![The Performance page showing the CPU](docs/performance.png)
+
+Deep mode works here too. It adds each processor's load, memory modules, drive details, network addresses and GPU engines.
+
+| CPU | GPU |
+|---|---|
+| ![The CPU with each processor's load](docs/performance-deep.png) | ![The GPU with its engines, temperature, fan and power](docs/gpu.png) |
+
+### Takes Task Manager's place, if you want
+
+One switch makes Ctrl+Shift+Esc, Ctrl+Alt+Del and the taskbar menu open Saihai. Windows' own Task Manager stays on your PC and opens if Saihai fails. [How that works](#replacing-task-manager).
+
+![Settings, with the Replace Task Manager switch](docs/settings.png)
+
+### Comes in eight themes
+
+Pick one from the status bar or with Ctrl+T.
+
+| | |
+|---|---|
+| **Jin**<br>![Jin theme](docs/themes/jin.png) | **Washi**<br>![Washi theme](docs/themes/washi.png) |
+| **Graphite**<br>![Graphite theme](docs/themes/graphite.png) | **High contrast**<br>![High contrast theme](docs/themes/contrast.png) |
+| **Netrunner**<br>![Netrunner theme](docs/themes/netrunner.png) | **Synthwave**<br>![Synthwave theme](docs/themes/synthwave.png) |
+| **Phosphor**<br>![Phosphor theme](docs/themes/phosphor.png) | **Beige box**<br>![Beige box theme](docs/themes/beige.png) |
+
+All screenshots show invented programs and hardware.
+
+## How light it is
+
+Measured on one fast desktop PC with a 4K screen and about 570 processes. Yours will differ.
+
+| | |
+|---|---|
+| On screen after | about 60 ms |
+| Ready for typing after | about 100 ms |
+| CPU while open | about 2% of one core |
+| Memory | about 13 MB, 16 MB on the Performance page |
+| Program size | 0.8 MB, one file |
+
+It is written in Rust and draws its own window, without a browser engine or the GPU. `saihai.exe --bench` measures it on your PC.
+
+## Where it stands
+
+**This is an early build.** Everything above works. These are still missing:
+
+- App history, Startup apps, Users, Details and Services pages. Until then, Settings has a button that opens Windows' Task Manager.
+- Network and GPU use per process
+- The installer
+- Screen reader support: the window is drawn by the app and does not describe itself to Windows yet
 
 ## Keys
 
@@ -43,8 +109,6 @@ A fast, light task manager for Windows 11, made to take the place of the built-i
 | Ctrl+1 to Ctrl+5 | Inspector tabs |
 | Ctrl+T | Themes |
 | F5 | Refresh now |
-
-Ending part of Windows, or more than one program at once, asks first.
 
 ## Replacing Task Manager
 
@@ -71,13 +135,6 @@ cargo build --release
 
 - `saihai.exe --bench [--deep] [--perf]` opens a window, prints how long that took, then measures drawing and idle cost. `--perf` measures the Performance page.
 - `saihai.exe --shot <folder> --demo` draws every view to PNG files with invented data. Without `--demo` it uses your real processes, so do not share those.
-
-## Not done yet
-
-- App history, Startup apps, Users, Details and Services pages
-- Network and GPU use per process
-- The installer
-- Screen reader support: the window is drawn by the app and does not describe itself to Windows yet
 
 ## Design
 
