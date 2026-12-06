@@ -1,0 +1,13 @@
+<!-- @dsCard group="Data" height=260 -->
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Graph — preview</title></head>
+<body>
+<div id="root" class="sh-root sh-pad"></div>
+<script>
+var S = window.Saihai, h = React.createElement, useState = React.useState;
+function Demo(){ return h(S.Graph,{label:'CPU use over 60 seconds',caption:'% Utilization',height:220,series:[{tone:'cpu',data:S.demo.history(1,60,38,22)},{tone:'cpu',data:S.demo.history(6,60,12,6),lineOnly:true,dashed:true}]}); }
+ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

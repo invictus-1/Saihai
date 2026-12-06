@@ -1,0 +1,13 @@
+<!-- @dsCard group="Data" height=170 -->
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>StatGrid — preview</title></head>
+<body>
+<div id="root" class="sh-root sh-pad"></div>
+<script>
+var S = window.Saihai, h = React.createElement, useState = React.useState;
+function Demo(){ return h('div',{className:'sh-stack',style:{alignItems:'stretch'}}, h(S.StatGrid,{columns:4,items:[{label:'Utilization',value:'37',unit:'%'},{label:'Speed',value:'4.21',unit:'GHz'},{label:'Processes',value:'183'},{label:'Up time',value:'2:14:07:55'}]}), h(S.StatGrid,{dense:true,columns:3,items:[{label:'Threads',value:'3,412'},{label:'Handles',value:'118,204'},{label:'Context switches / s',value:'48,210'},{label:'Kernel time',value:'4.2',unit:'%'},{label:'DPC time',value:'0.3',unit:'%'},{label:'Virtualization',value:'Enabled'}]})); }
+ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

@@ -1,0 +1,13 @@
+<!-- @dsCard group="Data" height=90 -->
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>HeatCell — preview</title></head>
+<body>
+<div id="root" class="sh-root sh-pad"></div>
+<script>
+var S = window.Saihai, h = React.createElement, useState = React.useState;
+function Demo(){ return h('div',{style:{display:'grid',gridTemplateColumns:'repeat(6, 92px)',gap:2,height:28}}, [[0,0],[2.1,2],[14.6,15],[38.2,38],[61.4,61],[97.3,97]].map(function(v,i){ return h(S.HeatCell,{key:i,value:v[0],share:v[1],unit:'%'}); })); }
+ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

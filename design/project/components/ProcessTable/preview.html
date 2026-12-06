@@ -1,0 +1,13 @@
+<!-- @dsCard group="Tables" height=420 -->
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>ProcessTable — preview</title></head>
+<body>
+<div id="root" class="sh-root sh-pad"></div>
+<script>
+var S = window.Saihai, h = React.createElement, useState = React.useState;
+function Demo(){ var sel=useState('kit'), sort=useState({col:'cpu',dir:'desc'}); return h('div',{className:'sh-panel',style:{height:380,display:'flex',overflow:'hidden'}}, h(S.ProcessTable,{rows:S.demo.processes,grouped:true,totals:{cpu:71,mem:62,disk:12,net:18,gpu:86},sort:sort[0],onSort:sort[1],selected:sel[0],onSelect:sel[1],units:false})); }
+ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

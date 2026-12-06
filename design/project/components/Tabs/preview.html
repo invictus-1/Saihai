@@ -1,0 +1,13 @@
+<!-- @dsCard group="Controls" height=70 -->
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Tabs — preview</title></head>
+<body>
+<div id="root" class="sh-root sh-pad"></div>
+<script>
+var S = window.Saihai, h = React.createElement, useState = React.useState;
+function Demo(){ var s=useState('threads'); return h(S.Tabs,{label:'Detail',value:s[0],onChange:s[1],tabs:S.detailTabs.map(function(t,i){ return Object.assign({},t,{count:[null,34,410,212,2,null,null][i]}); })}); }
+ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

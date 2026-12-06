@@ -1,0 +1,13 @@
+<!-- @dsCard group="Tables" height=200 -->
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>PropertyList — preview</title></head>
+<body>
+<div id="root" class="sh-root sh-pad"></div>
+<script>
+var S = window.Saihai, h = React.createElement, useState = React.useState;
+function Demo(){ return h('div',{className:'sh-panel'}, h(S.PropertyList,{items:[{label:'Path',value:'C:\\Users\\user\\.rustup\\toolchains\\stable\\bin\\rustc.exe',code:true,copy:true},{label:'Command line',value:'rustc --crate-name saihai --edition=2024 crates\\saihai\\src\\main.rs -C opt-level=3',code:true,copy:true},{label:'Signer',value:'The Rust Project',tag:'unsigned'},{label:'Parent',value:'cargo.exe (15532)'},{label:'Started',value:'Today 14:02:11'}]})); }
+ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

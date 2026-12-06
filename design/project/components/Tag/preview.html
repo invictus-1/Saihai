@@ -1,0 +1,13 @@
+<!-- @dsCard group="Data" height=100 -->
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Tag — preview</title></head>
+<body>
+<div id="root" class="sh-root sh-pad"></div>
+<script>
+var S = window.Saihai, h = React.createElement, useState = React.useState;
+function Demo(){ return h('div',{className:'sh-stack'}, h('div',{className:'sh-row'}, ['eco','suspended','hung','elevated','signed','unsigned','running','stopped','enabled','disabled','danger'].map(function(k){ return h(S.Tag,{key:k,kind:k}); })), h('div',{className:'sh-row'}, ['system','service','packaged','managed'].map(function(k){ return h(S.Tag,{key:k,kind:k}); }), h('span',{className:'caption sh-muted'},'Deep mode kinds'))); }
+ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

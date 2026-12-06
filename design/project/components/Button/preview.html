@@ -1,0 +1,13 @@
+<!-- @dsCard group="Controls" height=110 -->
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Button — preview</title></head>
+<body>
+<div id="root" class="sh-root sh-pad"></div>
+<script>
+var S = window.Saihai, h = React.createElement, useState = React.useState;
+function Demo(){ return h('div',{className:'sh-stack'}, h('div',{className:'sh-row'}, h(S.Button,{variant:'primary',icon:'run'},'Run new task'), h(S.Button,{icon:'end',kbd:'Del'},'End task'), h(S.Button,{variant:'ghost',icon:'eco'},'Efficiency mode'), h(S.Button,{variant:'danger',icon:'end'},'End process tree'), h(S.Button,{disabled:true},'Disabled')), h('div',{className:'sh-row'}, h(S.Button,{size:'sm',icon:'run',kbd:'Alt+N'},'Run new task'), h(S.Button,{size:'sm',icon:'dump'},'Create dump file'), h(S.Button,{size:'sm',variant:'ghost',icon:'open'},'Open file location'))); }
+ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

@@ -1,0 +1,13 @@
+<!-- @dsCard group="Tables" height=560 -->
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>DetailPane — preview</title></head>
+<body>
+<div id="root" class="sh-root sh-pad"></div>
+<script>
+var S = window.Saihai, h = React.createElement, useState = React.useState;
+function Demo(){ var t=useState('overview'); var cur=S.demo.processes[0]; return h('div',{className:'sh-panel',style:{overflow:'hidden',width:394}}, h(S.DetailPane,{title:cur.name,subtitle:cur.exe+' \u00b7 PID '+cur.pid,tab:t[0],onTab:t[1],height:520}, S.detail(cur,t[0]))); }
+ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

@@ -1,0 +1,10 @@
+/target/
+**/target/
+design/.harness/
+.claude/
+design/.claude/
+/shots/
+/dist/
+/to delete/
+*.log
+*.tmp

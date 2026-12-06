@@ -1,0 +1,13 @@
+<!-- @dsCard group="Screens" height=760 page width=1340 -->
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>DeepScreen — preview</title></head>
+<body>
+<div id="root" class="sh-root sh-pad"></div>
+<script>
+var S = window.Saihai, h = React.createElement, useState = React.useState;
+function Demo(){ return h(S.App,{page:'processes',deep:true,height:720}); }
+ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

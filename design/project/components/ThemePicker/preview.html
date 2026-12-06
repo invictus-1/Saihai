@@ -1,0 +1,13 @@
+<!-- @dsCard group="Overlays" height=180 -->
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>ThemePicker — preview</title></head>
+<body>
+<div id="root" class="sh-root sh-pad"></div>
+<script>
+var S = window.Saihai, h = React.createElement, useState = React.useState;
+function Demo(){ var s=useState(document.documentElement.getAttribute('data-theme')||'jin'); return h(S.ThemePicker,{value:s[0],onChange:function(t){ s[1](t); document.documentElement.setAttribute('data-theme',t); }}); }
+ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

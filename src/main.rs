@@ -1,0 +1,369 @@
+//! Saihai: a fast, light task manager. This file is the window; ui.rs is what is in it.
+#![cfg_attr(not(test), windows_subsystem = "windows")]
+mod demo;
+mod gfx;
+mod icons;
+mod info;
+mod sign;
+mod sys;
+mod ui;
+include!(concat!(env!("OUT_DIR"), "/themes.rs"));
+
+use gfx::R;
+use std::{cell::RefCell, path::PathBuf, ptr::{null, null_mut}, time::Instant};
+use ui::{Act, After, App, Col, COLS};
+use windows_sys::{
+    w,
+    Win32::{
+        Foundation::*,
+        Graphics::{Dwm::*, Gdi::*},
+        System::{LibraryLoader::*, ProcessStatus::*, Threading::*, WindowsProgramming::QueryProcessCycleTime},
+        UI::{Controls::WM_MOUSELEAVE, HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+    },
+};
+
+pub fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain([0]).collect() }
+
+const CLASS: *const u16 = w!("SaihaiWindow");
+thread_local! { static APP: RefCell<Option<App>> = const { RefCell::new(None) }; }
+
+/// Runs `f` on the app, then does whatever it asked of the window. Window calls wait until the app
+/// is released, because Windows answers them by calling `proc` again.
+fn with<T>(h: HWND, f: impl FnOnce(&mut App) -> T) -> Option<T> {
+    let (out, after) = APP.with(|a| a.try_borrow_mut().ok().and_then(|mut a| a.as_mut().map(|a| { let o = f(a); (o, std::mem::take(&mut a.after)) })))?;
+    for a in after {
+        unsafe {
+            match a {
+                After::Command(c) => { PostMessageW(h, WM_SYSCOMMAND, c as usize, 0); }
+                After::Title => frame_colors(h),
+                After::Grow(wider) => grow(h, wider),
+            }
+        }
+    }
+    Some(out)
+}
+fn redraw(h: HWND) { unsafe { InvalidateRect(h, null(), 0); } }
+
+/// The window border follows the theme.
+fn frame_colors(h: HWND) {
+    let c = APP.with(|a| a.try_borrow().ok().and_then(|a| a.as_ref().map(|a| THEMES[a.theme].line))).unwrap_or(0);
+    let c = (c >> 16 & 255) | (c & 0xff00) | (c & 255) << 16;
+    unsafe { DwmSetWindowAttribute(h, DWMWA_BORDER_COLOR as u32, &c as *const _ as *const _, 4); }
+}
+
+/// Deep mode widens the window to make room for the inspector, so the list itself does not move.
+unsafe fn grow(h: HWND, wider: bool) {
+    if IsZoomed(h) != 0 { return; }
+    let (mut r, mut m): (RECT, MONITORINFO) = std::mem::zeroed();
+    GetWindowRect(h, &mut r);
+    m.cbSize = size_of::<MONITORINFO>() as u32;
+    GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut m);
+    let scale = GetDpiForWindow(h) as f32 / 96.0;
+    let by = (ui::INSPECTOR * scale) as i32;
+    let (room, min) = (m.rcWork.right - m.rcWork.left, (MIN_W * scale) as i32);
+    let w = (r.right - r.left + if wider { by } else { -by }).min(room).max(min);
+    let x = if wider { r.left.min(m.rcWork.right - w).max(m.rcWork.left.min(r.left)) } else { r.left };
+    SetWindowPos(h, null_mut(), x, r.top, w, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+const MIN_W: f32 = 640.0;
+
+fn settings_file() -> Option<PathBuf> { Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Saihai").join("settings.txt")) }
+/// Returns the saved window rectangle and whether it was maximized.
+fn load(a: &mut App) -> (Option<R>, bool) {
+    let (mut rect, mut max) = (None, false);
+    let text = settings_file().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+    for (k, v) in text.lines().filter_map(|l| l.split_once('=')) {
+        match k {
+            "theme" => a.theme = THEMES.iter().position(|t| t.id == v).unwrap_or(0),
+            "deep" => a.deep = v == "1",
+            "sort" => a.sort = v.parse().ok().and_then(|i: usize| COLS.get(i).copied()).unwrap_or(Col::Mem),
+            "desc" => a.desc = v == "1",
+            "max" => max = v == "1",
+            "rect" => { let n: Vec<i32> = v.split(',').filter_map(|n| n.parse().ok()).collect(); if n.len() == 4 { rect = Some(R::new(n[0], n[1], n[2], n[3])); } }
+            _ => {}
+        }
+    }
+    (rect, max)
+}
+unsafe fn save(h: HWND) {
+    let mut p: WINDOWPLACEMENT = std::mem::zeroed();
+    p.length = size_of::<WINDOWPLACEMENT>() as u32;
+    GetWindowPlacement(h, &mut p);
+    let r = p.rcNormalPosition;
+    // Placement is measured from the work area; the window is created in screen coordinates.
+    let mut m: MONITORINFO = std::mem::zeroed();
+    m.cbSize = size_of::<MONITORINFO>() as u32;
+    GetMonitorInfoW(MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST), &mut m);
+    let (dx, dy) = (m.rcWork.left - m.rcMonitor.left, m.rcWork.top - m.rcMonitor.top);
+    let max = (p.showCmd == SW_SHOWMAXIMIZED as u32 || p.flags & WPF_RESTORETOMAXIMIZED != 0) as u8;
+    let text = with(h, |a| format!("theme={}\ndeep={}\nsort={}\ndesc={}\nmax={max}\nrect={},{},{},{}\n", THEMES[a.theme].id, a.deep as u8, a.sort as u8, a.desc as u8, r.left + dx, r.top + dy, r.right - r.left, r.bottom - r.top));
+    if let (Some(f), Some(t)) = (settings_file(), text) {
+        let _ = f.parent().map(std::fs::create_dir_all);
+        let _ = std::fs::write(f, t);
+    }
+}
+
+unsafe fn frame(h: HWND) -> i32 { let d = GetDpiForWindow(h); GetSystemMetricsForDpi(SM_CYSIZEFRAME, d) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, d) }
+fn xy(l: LPARAM) -> (i32, i32) { (l as i16 as i32, (l >> 16) as i16 as i32) }
+unsafe fn client(h: HWND, l: LPARAM) -> (i32, i32) { let (x, y) = xy(l); let mut p = POINT { x, y }; ScreenToClient(h, &mut p); (p.x, p.y) }
+const TICK: usize = 1;
+
+unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let down = |k: u16| GetKeyState(k as i32) < 0;
+    match m {
+        // Keep Windows' own side and bottom borders (resizing, shadow, snapping); take over the top.
+        WM_NCCALCSIZE => { // either way lp starts with the window rectangle
+            let r = lp as *mut RECT;
+            let top = (*r).top;
+            DefWindowProcW(h, m, wp, lp);
+            (*r).top = top + if IsZoomed(h) != 0 { frame(h) } else { 0 };
+            return 0;
+        }
+        WM_NCHITTEST => {
+            let d = DefWindowProcW(h, m, wp, lp);
+            if d != HTCLIENT as isize { return d; }
+            let (x, y) = client(h, lp);
+            let mut c: RECT = std::mem::zeroed();
+            GetClientRect(h, &mut c);
+            let f = frame(h);
+            if IsZoomed(h) == 0 && y < f { return if x < f { HTTOPLEFT } else if x >= c.right - f { HTTOPRIGHT } else { HTTOP } as isize; }
+            let hit = with(h, |a| (a.at(x, y), y < a.cv.px(40.0) && a.confirm.is_none() && !a.menu));
+            return match hit { Some((Some(Act::Max), _)) => HTMAXBUTTON, Some((None, true)) => HTCAPTION, _ => HTCLIENT } as isize;
+        }
+        WM_NCMOUSEMOVE => {
+            let (x, y) = client(h, lp);
+            if with(h, |a| a.mouse_move(x, y)) == Some(true) { redraw(h); }
+            let mut t = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE | TME_NONCLIENT, hwndTrack: h, dwHoverTime: 0 };
+            TrackMouseEvent(&mut t);
+        }
+        // Windows 11 shows its snap menu over the maximize button, so clicks on it arrive here.
+        WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK if wp == HTMAXBUTTON as usize => { with(h, |a| a.press = Some(Act::Max)); return 0; }
+        WM_NCLBUTTONUP if wp == HTMAXBUTTON as usize => { with(h, |a| if a.press.take() == Some(Act::Max) { a.act(Act::Max) }); return 0; }
+        WM_NCMOUSELEAVE | WM_MOUSELEAVE => { if with(h, |a| a.mouse_move(-1, -1)) == Some(true) { redraw(h); } return 0; }
+        WM_MOUSEMOVE => {
+            let (x, y) = xy(lp);
+            if with(h, |a| a.mouse_move(x, y)) == Some(true) { redraw(h); }
+            let mut t = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
+            TrackMouseEvent(&mut t);
+            return 0;
+        }
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => { SetCapture(h); let (x, y) = xy(lp); with(h, |a| a.mouse_down(x, y, m == WM_LBUTTONDBLCLK)); redraw(h); return 0; }
+        WM_LBUTTONUP => { ReleaseCapture(); let (x, y) = xy(lp); with(h, |a| a.mouse_up(x, y)); redraw(h); return 0; }
+        WM_MOUSEWHEEL => { with(h, |a| a.wheel((wp >> 16) as i16 as f32 / 120.0)); redraw(h); return 0; }
+        WM_KEYDOWN => { with(h, |a| a.key(wp as u32, down(VK_CONTROL), down(VK_SHIFT))); redraw(h); return 0; }
+        WM_CHAR => { if let Some(c) = char::from_u32(wp as u32) { with(h, |a| a.typed(c)); redraw(h); } return 0; }
+        WM_ACTIVATE => { with(h, |a| a.focused = wp & 0xffff != 0); redraw(h); }
+        WM_TIMER if wp == TICK => {
+            with(h, |a| if !a.paused { a.tick() });
+            SetCoalescableTimer(h, TICK, 1000, None, 32);
+            redraw(h);
+            return 0;
+        }
+        info::WM_DATA => { with(h, |a| a.receive()); redraw(h); return 0; }
+        WM_SIZE => {
+            // Minimized: no timer, so no work at all.
+            if wp == SIZE_MINIMIZED as usize { KillTimer(h, TICK); return 0; }
+            SetTimer(h, TICK, 250, None);
+            with(h, |a| { a.maximized = wp == SIZE_MAXIMIZED as usize; a.cv.resize(lp as i32 & 0xffff, (lp >> 16) as i32 & 0xffff); });
+            redraw(h);
+            return 0;
+        }
+        WM_DPICHANGED => {
+            with(h, |a| a.new_scale((wp & 0xffff) as f32 / 96.0));
+            let r = &*(lp as *const RECT);
+            SetWindowPos(h, null_mut(), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+            return 0;
+        }
+        WM_GETMINMAXINFO => {
+            let s = GetDpiForWindow(h) as f32 / 96.0;
+            (*(lp as *mut MINMAXINFO)).ptMinTrackSize = POINT { x: (MIN_W * s) as i32, y: (360.0 * s) as i32 };
+            return 0;
+        }
+        WM_ERASEBKGND => return 1,
+        WM_PAINT => {
+            let mut ps: PAINTSTRUCT = std::mem::zeroed();
+            let dc = BeginPaint(h, &mut ps);
+            with(h, |a| { a.render(); BitBlt(dc, 0, 0, a.cv.w, a.cv.h, a.cv.dc, 0, 0, SRCCOPY); });
+            EndPaint(h, &ps);
+            return 0;
+        }
+        WM_DESTROY => { if !testing() { save(h); } PostQuitMessage(0); return 0; }
+        _ => {}
+    }
+    DefWindowProcW(h, m, wp, lp)
+}
+
+fn testing() -> bool { std::env::args().any(|a| a == "--bench") }
+fn ticks(f: FILETIME) -> i64 { (f.dwHighDateTime as i64) << 32 | f.dwLowDateTime as i64 }
+/// Milliseconds since Windows created this process.
+fn age() -> f64 {
+    unsafe {
+        let (mut c, mut a, mut b, mut d): (FILETIME, FILETIME, FILETIME, FILETIME) = std::mem::zeroed();
+        GetProcessTimes(GetCurrentProcess(), &mut c, &mut a, &mut b, &mut d);
+        (sys::now() - ticks(c)) as f64 / 1e4
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(i) = args.iter().position(|a| a == "--shot") { return shots(PathBuf::from(args.get(i + 1).map_or("shots", |s| s)), args.iter().any(|a| a == "--demo")); }
+    let bench = testing();
+    unsafe {
+        if !bench {
+            let h = FindWindowW(CLASS, null());
+            if !h.is_null() {
+                if IsIconic(h) != 0 { ShowWindow(h, SW_RESTORE); }
+                SetForegroundWindow(h);
+                return;
+            }
+        }
+        let begun = age();
+        let mut app = App::new(GetDpiForSystem() as f32 / 96.0);
+        let (rect, max) = if bench { app.deep = args.iter().any(|a| a == "--deep"); (None, false) } else { load(&mut app) };
+        let mut anim = 1;
+        SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &mut anim as *mut _ as *mut _, 0);
+        app.smooth = anim != 0;
+
+        let inst = GetModuleHandleW(null());
+        let wc = WNDCLASSW { style: CS_DBLCLKS, lpfnWndProc: Some(proc), hInstance: inst, hCursor: LoadCursorW(null_mut(), IDC_ARROW), lpszClassName: CLASS, ..std::mem::zeroed() };
+        RegisterClassW(&wc);
+        let s = app.cv.scale;
+        let mut work: RECT = std::mem::zeroed();
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut work as *mut _ as *mut _, 0);
+        let (ww, wh) = (work.right - work.left, work.bottom - work.top);
+        let (dw, dh) = ((((if app.deep { 900.0 + ui::INSPECTOR } else { 900.0 }) * s) as i32).min(ww), ((640.0 * s) as i32).min(wh));
+        let r = rect.filter(|r| { let q = RECT { left: r.x, top: r.y, right: r.right(), bottom: r.bottom() }; !MonitorFromRect(&q, MONITOR_DEFAULTTONULL).is_null() })
+            .unwrap_or(R::new(work.left + (ww - dw) / 2, work.top + (wh - dh) / 2, dw, dh));
+        let h = CreateWindowExW(0, CLASS, w!("Saihai"), WS_OVERLAPPEDWINDOW | if max { WS_MAXIMIZE } else { 0 }, r.x, r.y, r.w, r.h, null_mut(), null_mut(), inst, null());
+        if h.is_null() { return; }
+        let scale = GetDpiForWindow(h) as f32 / 96.0;
+        if scale != app.cv.scale { app.cv.set_scale(scale); }
+        let mut c: RECT = std::mem::zeroed();
+        GetClientRect(h, &mut c);
+        app.cv.resize(c.right, c.bottom);
+        let made = age();
+        app.workers = Some(info::Workers::start(h));
+        app.tick();
+        let sampled = age();
+        APP.with(|a| *a.borrow_mut() = Some(app));
+        frame_colors(h);
+        // Windows fades new windows in; skip that so the first frame is simply there.
+        let off = 1;
+        DwmSetWindowAttribute(h, DWMWA_TRANSITIONS_FORCEDISABLED as u32, &off as *const _ as *const _, 4);
+        // Paint before taking focus: focus loads the text input service, which takes ~40 ms.
+        ShowWindow(h, SW_SHOWNA);
+        UpdateWindow(h);
+        if bench {
+            let drawn = age();
+            DwmFlush();
+            println!("start of main {begun:.1} ms, window {made:.1} ms, processes read {sampled:.1} ms, drawn {drawn:.1} ms, on screen {:.1} ms", age());
+        }
+        SetForegroundWindow(h);
+        if bench { println!("ready for typing {:.1} ms", age()); }
+        let on = 0;
+        DwmSetWindowAttribute(h, DWMWA_TRANSITIONS_FORCEDISABLED as u32, &on as *const _ as *const _, 4);
+        let mut b = Bench::new(bench);
+        let mut msg: MSG = std::mem::zeroed();
+        let mut last = Instant::now();
+        loop {
+            // Idle: sleep until a message. Scrolling: one frame per screen refresh.
+            if with(h, |a| a.moving()) == Some(true) && IsIconic(h) == 0 {
+                while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                    if msg.message == WM_QUIT { return; }
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+                let dt = last.elapsed().as_secs_f32().min(0.05);
+                last = Instant::now();
+                with(h, |a| a.step(dt));
+                redraw(h);
+                UpdateWindow(h);
+                b.frame(last.elapsed().as_secs_f64() * 1000.0);
+                DwmFlush();
+                continue;
+            }
+            if GetMessageW(&mut msg, null_mut(), 0, 0) <= 0 { return; }
+            last = Instant::now() - std::time::Duration::from_millis(8);
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+            if bench { b.turn(h); }
+        }
+    }
+}
+
+/// `--bench [--deep]`: how long opening took, then scrolling cost, then six idle seconds.
+struct Bench { on: bool, t: Instant, stage: u8, frames: Vec<f64>, cycles: u64, tsc: u64 }
+impl Bench {
+    fn new(on: bool) -> Bench { Bench { on, t: Instant::now(), stage: 0, frames: vec![], cycles: 0, tsc: 0 } }
+    fn frame(&mut self, ms: f64) { if self.on { self.frames.push(ms); } }
+    unsafe fn turn(&mut self, h: HWND) {
+        let used = || { let mut c = 0; QueryProcessCycleTime(GetCurrentProcess(), &mut c); c };
+        let tsc = || std::arch::x86_64::_rdtsc();
+        match (self.stage, self.t.elapsed().as_millis()) {
+            (0, 0..) if with(h, |a| a.names.values().all(|n| !n.title.is_empty())) == Some(true) => {
+                println!("every name known {:.1} ms", age());
+                self.stage = 1;
+            }
+            (1, 1500..) => {
+                with(h, |a| { if a.deep { a.key(VK_DOWN as u32, false, false); } a.wheel(-12.0) });
+                self.stage = 2;
+            }
+            (2, 2500..) => {
+                let worst = self.frames.iter().copied().fold(0.0, f64::max);
+                println!("scrolling: {} frames, average {:.2} ms, worst {worst:.2} ms", self.frames.len(), self.frames.iter().sum::<f64>() / self.frames.len().max(1) as f64);
+                (self.cycles, self.tsc, self.stage) = (used(), tsc(), 3);
+            }
+            (3, 8500..) => {
+                let mut m: PROCESS_MEMORY_COUNTERS_EX = std::mem::zeroed();
+                K32GetProcessMemoryInfo(GetCurrentProcess(), &mut m as *mut _ as *mut _, size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32);
+                println!("idle: {:.2}% of one core, private memory {:.1} MB, working set {:.1} MB", (used() - self.cycles) as f64 * 100.0 / (tsc() - self.tsc) as f64, m.PrivateUsage as f64 / 1048576.0, m.WorkingSetSize as f64 / 1048576.0);
+                self.stage = 4;
+                DestroyWindow(h);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// `--shot <folder> [--demo]`: draws the main views to PNG files without opening a window.
+fn shots(dir: PathBuf, fake: bool) {
+    let _ = std::fs::create_dir_all(&dir);
+    let mut a = App::new(1.5);
+    a.cv.resize(1350, 960);
+    let settle = |a: &mut App| for _ in 0..12 { std::thread::sleep(std::time::Duration::from_millis(100)); a.receive(); };
+    if fake { demo::fill(&mut a); } else {
+        a.workers = Some(info::Workers::start(null_mut()));
+        a.tick();
+        settle(&mut a);
+        a.tick();
+        settle(&mut a);
+        a.tick();
+    }
+    let snap = |a: &mut App, name: &str| { a.render(); a.render(); a.cv.png(&dir.join(format!("{name}.png"))); };
+    snap(&mut a, "standard");
+    a.deep = true;
+    a.cv.resize(1350 + 588, 960);
+    snap(&mut a, "deep-empty");
+    if fake { demo::inspect(&mut a); } else {
+        let first = a.lines.iter().find_map(|l| match l { ui::Line::Proc(r) => Some(r.key), _ => None });
+        if let Some(k) = first { a.select(k); }
+        settle(&mut a);
+    }
+    for (t, n) in [(info::Tab::Overview, "overview"), (info::Tab::Threads, "threads"), (info::Tab::Modules, "modules"), (info::Tab::Handles, "handles"), (info::Tab::Network, "network")] {
+        a.act(Act::Tab(t));
+        if !fake { settle(&mut a); a.tick(); }
+        snap(&mut a, &format!("deep-{n}"));
+    }
+    a.act(Act::Tab(info::Tab::Overview));
+    for i in 1..THEMES.len() { a.theme = i; snap(&mut a, &format!("theme-{}", THEMES[i].id)); }
+    a.theme = 0;
+    a.menu = true;
+    snap(&mut a, "menu");
+    a.menu = false;
+    if fake {
+        let k = a.sys.by_pid()[&2100];
+        a.select(k);
+        a.act(Act::End);
+        snap(&mut a, "confirm");
+    }
+}

@@ -1,0 +1,13 @@
+<!-- @dsCard group="Brand" height=230 -->
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Icon — preview</title></head>
+<body>
+<div id="root" class="sh-root sh-pad"></div>
+<script>
+var S = window.Saihai, h = React.createElement, useState = React.useState;
+function Demo(){ return h('div',{style:{display:'grid',gridTemplateColumns:'repeat(auto-fill, minmax(104px, 1fr))',gap:10}}, S.icons.map(function(n){ return h('span',{key:n,className:'sh-row',style:{gap:6,flexWrap:'nowrap'}}, h(S.Icon,{name:n,size:16}), h('span',{className:'caption sh-muted'},n)); })); }
+ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

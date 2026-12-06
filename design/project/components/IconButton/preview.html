@@ -1,0 +1,13 @@
+<!-- @dsCard group="Controls" height=80 -->
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>IconButton — preview</title></head>
+<body>
+<div id="root" class="sh-root sh-pad"></div>
+<script>
+var S = window.Saihai, h = React.createElement, useState = React.useState;
+function Demo(){ var s=useState(false); return h('div',{className:'sh-row'}, h(S.IconButton,{icon:'pause',label:'Pause updates (Space)',active:s[0],onClick:function(){s[1](!s[0]);}}), h(S.IconButton,{icon:'target',label:'Find the process that owns a window'}), h(S.IconButton,{icon:'handle',label:'Find a handle or DLL'}), h(S.IconButton,{icon:'refresh',label:'Refresh now (F5)'}), h(S.IconButton,{icon:'end',label:'End task',tone:'danger'}), h(S.IconButton,{icon:'copy',label:'Copy',size:'sm'}), h(S.IconButton,{icon:'more',label:'More',disabled:true})); }
+ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

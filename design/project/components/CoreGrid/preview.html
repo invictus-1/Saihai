@@ -1,0 +1,13 @@
+<!-- @dsCard group="Data" height=130 -->
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>CoreGrid — preview</title></head>
+<body>
+<div id="root" class="sh-root sh-pad"></div>
+<script>
+var S = window.Saihai, h = React.createElement, useState = React.useState;
+function Demo(){ return h(S.CoreGrid,{columns:16,values:Array.from({length:32},function(_,i){ return [12,8,64,97,33,5,18,41,72,9,3,26,88,14,7,51][i%16] * (i<16?1:0.6); })}); }
+ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

@@ -1,0 +1,13 @@
+<!-- @dsCard group="Data" height=150 -->
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>PerfCard — preview</title></head>
+<body>
+<div id="root" class="sh-root sh-pad"></div>
+<script>
+var S = window.Saihai, h = React.createElement, useState = React.useState;
+function Demo(){ var s=useState('cpu'); var R=[['cpu','CPU','37%  4.21 GHz'],['mem','Memory','39.7 / 64.0 GB'],['net','Ethernet','S 1.4  R 16.2 Mbps']]; return h('div',{style:{width:236}}, R.map(function(r,i){ return h(S.PerfCard,{key:r[0],name:r[1],value:r[2],tone:r[0],data:S.demo.history(i+1,40,40,20),active:s[0]===r[0],onClick:function(){s[1](r[0]);}}); })); }
+ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

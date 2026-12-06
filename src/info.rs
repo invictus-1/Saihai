@@ -1,0 +1,497 @@
+//! Facts that need a handle or a file: names, icons, and everything Deep mode shows.
+//! All of it runs on worker threads, so a slow file or a stuck handle never stalls the window.
+use crate::{gfx::Icon, sign, sys::*, wide};
+use std::{
+    collections::{BTreeMap, HashMap},
+    ffi::c_void,
+    ptr::{null, null_mut},
+    sync::{mpsc, Arc},
+    time::Duration,
+};
+use windows_sys::Win32::{
+    Foundation::*,
+    Graphics::Gdi::*,
+    NetworkManagement::IpHelper::*,
+    Security::*,
+    Storage::FileSystem::*,
+    System::{ProcessStatus::*, Services::*, SystemInformation::*, Threading::*},
+    UI::WindowsAndMessaging::*,
+};
+
+pub struct Handle(pub HANDLE);
+// A process handle may be used from any thread.
+unsafe impl Send for Handle {}
+unsafe impl Sync for Handle {}
+impl Drop for Handle {
+    fn drop(&mut self) { unsafe { CloseHandle(self.0); } }
+}
+fn utf(u: &[u16]) -> String { String::from_utf16_lossy(&u[..u.iter().position(|c| *c == 0).unwrap_or(u.len())]) }
+
+/// Opens a process only if it is still the one we mean, not a newer one with its PID.
+pub fn open(k: Key, access: u32) -> Option<Handle> {
+    unsafe {
+        let h = OpenProcess(access | PROCESS_QUERY_LIMITED_INFORMATION, 0, k.0);
+        if h.is_null() { return None; }
+        let h = Handle(h);
+        let (mut c, mut a, mut b, mut d): (FILETIME, FILETIME, FILETIME, FILETIME) = std::mem::zeroed();
+        GetProcessTimes(h.0, &mut c, &mut a, &mut b, &mut d);
+        ((c.dwHighDateTime as i64) << 32 | c.dwLowDateTime as i64 == k.1).then_some(h)
+    }
+}
+fn image_path(k: Key) -> Option<String> {
+    let h = open(k, 0)?;
+    let (mut b, mut n) = ([0u16; 1024], 1024);
+    (unsafe { QueryFullProcessImageNameW(h.0, 0, b.as_mut_ptr(), &mut n) } != 0).then(|| utf(&b[..n as usize]))
+}
+
+#[derive(Default, Clone)]
+pub struct FileInfo { pub desc: String, pub company: String, pub version: String }
+
+pub fn file_info(path: &str) -> FileInfo {
+    unsafe {
+        let p = wide(path);
+        let n = GetFileVersionInfoSizeW(p.as_ptr(), null_mut());
+        if n == 0 { return FileInfo::default(); }
+        let mut b = vec![0u64; n as usize / 8 + 1];
+        if GetFileVersionInfoW(p.as_ptr(), 0, n, b.as_mut_ptr() as *mut _) == 0 { return FileInfo::default(); }
+        let q = |s: &str| -> Option<(*const c_void, u32)> {
+            let (mut v, mut l) = (null_mut(), 0);
+            (VerQueryValueW(b.as_ptr() as *const _, wide(s).as_ptr(), &mut v, &mut l) != 0 && l > 0).then_some((v as *const _, l))
+        };
+        let lang = q("\\VarFileInfo\\Translation").filter(|t| t.1 >= 4).map_or(0x0409_04b0, |t| {
+            let a = t.0 as *const u16;
+            (a.read_unaligned() as u32) << 16 | a.add(1).read_unaligned() as u32
+        });
+        let get = |k: &str| q(&format!("\\StringFileInfo\\{lang:08x}\\{k}")).map_or(String::new(), |(v, l)| utf(std::slice::from_raw_parts(v as *const u16, l as usize)).trim().to_string());
+        FileInfo { desc: get("FileDescription"), company: get("CompanyName"), version: get("ProductVersion") }
+    }
+}
+
+fn file_icon(path: &str, size: i32) -> Option<Icon> {
+    unsafe {
+        let mut f = [0u16; 260];
+        let w = wide(path);
+        if w.len() > 260 { return None; }
+        f[..w.len()].copy_from_slice(&w);
+        let (mut ic, mut id) = (null_mut(), 0);
+        let n = PrivateExtractIconsW(f.as_ptr(), 0, size, size, &mut ic, &mut id, 1, 0);
+        if n == 0 || n == u32::MAX || ic.is_null() { return None; }
+        let mut ii: ICONINFO = std::mem::zeroed();
+        let ok = GetIconInfo(ic, &mut ii);
+        DestroyIcon(ic);
+        if ok == 0 { return None; }
+        let dc = CreateCompatibleDC(null_mut());
+        let grab = |b: HBITMAP| {
+            let mut px = vec![0u32; (size * size) as usize];
+            let mut bi: BITMAPINFO = std::mem::zeroed();
+            bi.bmiHeader = BITMAPINFOHEADER { biSize: 40, biWidth: size, biHeight: -size, biPlanes: 1, biBitCount: 32, ..std::mem::zeroed() };
+            GetDIBits(dc, b, 0, size as u32, px.as_mut_ptr() as *mut _, &mut bi, DIB_RGB_COLORS);
+            px
+        };
+        let out = (!ii.hbmColor.is_null()).then(|| {
+            let mut px = grab(ii.hbmColor);
+            // Old icons have no alpha channel; their mask says what is solid.
+            if px.iter().all(|p| p >> 24 == 0) { for (p, m) in px.iter_mut().zip(grab(ii.hbmMask)) { if m & 0xffffff == 0 { *p |= 0xff000000; } } }
+            Icon { size, px }
+        });
+        DeleteDC(dc);
+        DeleteObject(ii.hbmColor);
+        DeleteObject(ii.hbmMask);
+        out
+    }
+}
+
+/// Which services live in which process.
+fn services() -> HashMap<u32, Vec<String>> {
+    let mut out: HashMap<u32, Vec<String>> = HashMap::new();
+    unsafe {
+        let m = OpenSCManagerW(null(), null(), SC_MANAGER_ENUMERATE_SERVICE);
+        if m.is_null() { return out; }
+        let (mut need, mut n, mut resume) = (0, 0, 0);
+        let mut b = vec![0u64; 32 << 10]; // 256 KB, the most one call may return
+        loop {
+            let ok = EnumServicesStatusExW(m, SC_ENUM_PROCESS_INFO, SERVICE_WIN32, SERVICE_ACTIVE, b.as_mut_ptr() as *mut _, (b.len() * 8) as u32, &mut need, &mut n, &mut resume, null());
+            let more = ok == 0 && GetLastError() == ERROR_MORE_DATA && n > 0;
+            if ok == 0 && !more { break; }
+            for s in std::slice::from_raw_parts(b.as_ptr() as *const ENUM_SERVICE_STATUS_PROCESSW, n as usize) {
+                let mut l = 0;
+                while *s.lpDisplayName.add(l) != 0 { l += 1; }
+                out.entry(s.ServiceStatusProcess.dwProcessId).or_default().push(String::from_utf16_lossy(std::slice::from_raw_parts(s.lpDisplayName, l)));
+            }
+            if !more { break; }
+        }
+        CloseServiceHandle(m);
+    }
+    out
+}
+
+/// A name message with an empty title only brings an icon.
+pub struct Name { pub key: Key, pub title: String, pub services: Vec<String>, pub icon: Option<Arc<Icon>> }
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum Tab { Overview, Threads, Modules, Handles, Network }
+#[derive(Default, Clone)]
+pub struct Facts { pub path: String, pub cmd: String, pub file: FileInfo, pub user: String, pub integrity: &'static str, pub elevated: Option<bool>, pub arch: &'static str }
+pub struct Module { pub name: String, pub dir: String, pub size: u32, pub windows: bool }
+pub struct Obj { pub kind: &'static str, pub name: String, pub dir: String }
+pub struct Conn { pub udp: bool, pub local: String, pub remote: String, pub state: &'static str }
+
+pub enum Msg {
+    Names(Vec<Name>),
+    Facts(Key, Box<Facts>),
+    Signed(Key, sign::Signed),
+    /// Thread ID to (its own name, the module it started in).
+    Threads(Key, HashMap<u32, (String, String)>),
+    Modules(Key, Option<Vec<Module>>),
+    /// Named objects, and how many had no name.
+    Handles(Key, Option<(Vec<Obj>, usize)>),
+    Network(Key, Vec<Conn>),
+}
+pub enum Ask { Names(Vec<(Key, String)>, i32), Detail(Key, Tab, Vec<u32>) }
+pub const WM_DATA: u32 = WM_APP + 1;
+
+/// Two workers: names and icons on one, Deep details on the other.
+pub struct Workers { names: mpsc::Sender<Ask>, detail: mpsc::Sender<Ask>, pub rx: mpsc::Receiver<Msg> }
+type Files = HashMap<String, (FileInfo, Option<Arc<Icon>>)>;
+
+impl Workers {
+    pub fn start(hwnd: HWND) -> Workers {
+        let (tx, rx) = mpsc::channel();
+        let spawn = |tx: mpsc::Sender<Msg>| {
+            let (ask, inbox) = mpsc::channel::<Ask>();
+            let hwnd = hwnd as usize;
+            std::thread::Builder::new().spawn(move || {
+                let mut files = Files::new();
+                let send = |m| {
+                    let _ = tx.send(m);
+                    unsafe { PostMessageW(hwnd as HWND, WM_DATA, 0, 0); }
+                };
+                while let Ok(mut a) = inbox.recv() {
+                    if let Ask::Detail(..) = a { while let Ok(n) = inbox.try_recv() { a = n; } } // only the latest question matters
+                    match a {
+                        Ask::Names(v, size) => names(v, size, &mut files, &send),
+                        Ask::Detail(k, t, tids) => detail(k, t, &tids, &send),
+                    }
+                }
+            }).expect("worker thread");
+            ask
+        };
+        Workers { names: spawn(tx.clone()), detail: spawn(tx), rx }
+    }
+    pub fn ask(&self, a: Ask) { let _ = match a { Ask::Names(..) => self.names.send(a), _ => self.detail.send(a) }; }
+}
+
+fn names(v: Vec<(Key, String)>, size: i32, files: &mut Files, send: &dyn Fn(Msg)) {
+    let mut svc = if v.iter().any(|x| x.1.eq_ignore_ascii_case("svchost.exe")) { services() } else { HashMap::new() };
+    // Names first in one batch, then icons, which read far more from disk.
+    let mut later = vec![];
+    let batch = v.into_iter().map(|(key, exe)| {
+        let path = image_path(key);
+        let f = path.as_ref().map(|p| files.entry(p.clone()).or_insert_with(|| (file_info(p), None)).clone());
+        let services = svc.remove(&key.0).unwrap_or_default();
+        let stem = if exe.to_lowercase().ends_with(".exe") { exe[..exe.len() - 4].to_string() } else { exe.clone() };
+        let title = if exe.eq_ignore_ascii_case("svchost.exe") {
+            match services.len() { 0 => "Service Host".into(), 1 => format!("Service Host: {}", services[0]), n => format!("Service Host: {} +{}", services[0], n - 1) }
+        } else {
+            f.as_ref().map(|f| f.0.desc.clone()).filter(|d| !d.is_empty()).unwrap_or(stem)
+        };
+        let icon = f.and_then(|f| f.1).filter(|i| i.size == size);
+        if let (None, Some(p)) = (&icon, path) { later.push((key, p)); }
+        Name { key, title, services, icon }
+    }).collect();
+    send(Msg::Names(batch));
+    let icons: Vec<Name> = later.into_iter().filter_map(|(key, p)| {
+        let e = files.get_mut(&p)?;
+        if e.1.as_ref().map_or(true, |i| i.size != size) { e.1 = file_icon(&p, size).map(Arc::new); }
+        Some(Name { key, title: String::new(), services: vec![], icon: Some(e.1.clone()?) })
+    }).collect();
+    if !icons.is_empty() { send(Msg::Names(icons)); }
+}
+
+fn detail(k: Key, tab: Tab, tids: &[u32], send: &dyn Fn(Msg)) {
+    match tab {
+        Tab::Overview => {
+            let f = facts(k);
+            let p = f.path.clone();
+            send(Msg::Facts(k, Box::new(f)));
+            send(Msg::Signed(k, sign::check(&p)));
+        }
+        Tab::Threads => send(Msg::Threads(k, threads(k, tids))),
+        Tab::Modules => {
+            let win = win_dir();
+            send(Msg::Modules(k, modules(k).map(|v| {
+                let mut v: Vec<Module> = v.into_iter().map(|(p, _, size)| { let (dir, name) = split(&p); Module { windows: p.to_lowercase().starts_with(&win), name, dir, size } }).collect();
+                v.sort_by_key(|m| (m.windows, m.name.to_lowercase()));
+                v
+            })));
+        }
+        Tab::Handles => send(Msg::Handles(k, handles(k))),
+        Tab::Network => send(Msg::Network(k, network(k.0))),
+    }
+}
+
+/// Splits a path into (folder, file name).
+pub fn split(p: &str) -> (String, String) {
+    match p.trim_end_matches('\\').rfind('\\') { Some(i) => (p[..i].to_string(), p[i + 1..].to_string()), None => (String::new(), p.to_string()) }
+}
+fn win_dir() -> String {
+    let mut b = [0u16; 260];
+    unsafe { GetWindowsDirectoryW(b.as_mut_ptr(), 260); }
+    utf(&b).to_lowercase() + "\\"
+}
+/// Reads a UNICODE_STRING.
+unsafe fn ustr(p: *const u8) -> String {
+    let n = *(p as *const u16) as usize / 2;
+    let s = *(p.add(8) as *const *const u16);
+    if s.is_null() || n == 0 { String::new() } else { String::from_utf16_lossy(std::slice::from_raw_parts(s, n)) }
+}
+
+fn facts(k: Key) -> Facts {
+    let mut f = Facts { path: image_path(k).unwrap_or_default(), ..Default::default() };
+    if !f.path.is_empty() { f.file = file_info(&f.path); }
+    let Some(h) = open(k, 0) else { return f };
+    unsafe {
+        let mut b = vec![0u64; 9 << 10];
+        if NtQueryInformationProcess(h.0, 60, b.as_mut_ptr() as *mut _, (b.len() * 8) as u32, null_mut()) >= 0 { f.cmd = ustr(b.as_ptr() as *const u8); }
+        let (mut pm, mut nm) = (0, 0);
+        if IsWow64Process2(h.0, &mut pm, &mut nm) != 0 { f.arch = if pm == 0x14c { "32-bit" } else { "64-bit" }; }
+        let mut t = null_mut();
+        if OpenProcessToken(h.0, TOKEN_QUERY, &mut t) == 0 { return f; }
+        let t = Handle(t);
+        let mut b = [0u64; 64];
+        let q = |c, b: &mut [u64; 64]| { let mut n = 0; GetTokenInformation(t.0, c, b.as_mut_ptr() as *mut _, if c == TokenElevation { 4 } else { 512 }, &mut n) != 0 };
+        if q(TokenElevation, &mut b) { f.elevated = Some(b[0] as u32 != 0); }
+        if q(TokenIntegrityLevel, &mut b) {
+            let sid = (*(b.as_ptr() as *const TOKEN_MANDATORY_LABEL)).Label.Sid;
+            let rid = *GetSidSubAuthority(sid, (*GetSidSubAuthorityCount(sid)) as u32 - 1);
+            f.integrity = match rid { 0..=0xfff => "Untrusted", 0x1000..=0x1fff => "Low (sandboxed)", 0x2000..=0x2fff => "Medium (normal)", 0x3000..=0x3fff => "High (administrator)", _ => "System" };
+        }
+        if q(TokenUser, &mut b) {
+            let (mut nm, mut dm, mut a, mut d, mut u) = ([0u16; 128], [0u16; 128], 128, 128, 0);
+            if LookupAccountSidW(null(), (*(b.as_ptr() as *const TOKEN_USER)).User.Sid, nm.as_mut_ptr(), &mut a, dm.as_mut_ptr(), &mut d, &mut u) != 0 { f.user = utf(&nm); }
+        }
+    }
+    f
+}
+
+/// Each module's path, base address and size.
+fn modules(k: Key) -> Option<Vec<(String, usize, u32)>> {
+    let h = open(k, PROCESS_QUERY_INFORMATION | PROCESS_VM_READ)?;
+    unsafe {
+        let mut m: Vec<HMODULE> = vec![null_mut(); 4096];
+        let mut n = 0;
+        if K32EnumProcessModulesEx(h.0, m.as_mut_ptr(), (m.len() * 8) as u32, &mut n, LIST_MODULES_ALL) == 0 { return None; }
+        m.truncate(n as usize / 8);
+        Some(m.into_iter().filter_map(|m| {
+            let mut b = [0u16; 1024];
+            let mut i: MODULEINFO = std::mem::zeroed();
+            if K32GetModuleFileNameExW(h.0, m, b.as_mut_ptr(), 1024) == 0 { return None; }
+            K32GetModuleInformation(h.0, m, &mut i, size_of::<MODULEINFO>() as u32);
+            Some((utf(&b), m as usize, i.SizeOfImage))
+        }).collect())
+    }
+}
+
+fn threads(k: Key, tids: &[u32]) -> HashMap<u32, (String, String)> {
+    let mods = modules(k).unwrap_or_default();
+    tids.iter().map(|&tid| unsafe {
+        let (mut title, mut start) = (String::new(), String::new());
+        let h = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, 0, tid);
+        if !h.is_null() {
+            let h = Handle(h);
+            let mut b = [0u64; 512]; // ThreadNameInformation
+            if NtQueryInformationThread(h.0, 38, b.as_mut_ptr() as *mut _, 4096, null_mut()) >= 0 { title = ustr(b.as_ptr() as *const u8); }
+        }
+        let h = OpenThread(THREAD_QUERY_INFORMATION, 0, tid);
+        if !h.is_null() {
+            let h = Handle(h);
+            let mut a = 0usize; // ThreadQuerySetWin32StartAddress
+            if NtQueryInformationThread(h.0, 9, &mut a as *mut _ as *mut _, 8, null_mut()) >= 0 && a != 0 {
+                if let Some(m) = mods.iter().find(|m| a >= m.1 && a < m.1 + m.2 as usize) { start = split(&m.0).1; }
+            }
+        }
+        (tid, (title, start))
+    }).collect()
+}
+
+fn drives() -> Vec<(String, String)> {
+    (b'A'..=b'Z').filter_map(|c| {
+        let d = format!("{}:", c as char);
+        let mut b = [0u16; 512];
+        (unsafe { QueryDosDeviceW(wide(&d).as_ptr(), b.as_mut_ptr(), 512) } != 0).then(|| (utf(&b) + "\\", d + "\\"))
+    }).collect()
+}
+
+#[derive(Clone, Copy)]
+struct Raw { value: usize, access: u32, ty: u32 }
+unsafe fn query(h: HANDLE, class: i32) -> Option<String> {
+    let mut b = vec![0u64; 1024];
+    (NtQueryObject(h, class, b.as_mut_ptr() as *mut _, 8192, null_mut()) >= 0).then(|| ustr(b.as_ptr() as *const u8))
+}
+
+fn handles(k: Key) -> Option<(Vec<Obj>, usize)> {
+    let h = open(k, PROCESS_QUERY_INFORMATION | PROCESS_DUP_HANDLE)?;
+    let mut list = vec![];
+    unsafe {
+        let mut b = vec![0u64; 8 << 10];
+        loop {
+            let mut need = 0;
+            let st = NtQueryInformationProcess(h.0, 51, b.as_mut_ptr() as *mut _, (b.len() * 8) as u32, &mut need);
+            if st == STATUS_INFO_LENGTH_MISMATCH { b = vec![0; (need as usize / 8 * 5 / 4).max(b.len() * 2)]; continue; }
+            if st < 0 { return None; }
+            break;
+        }
+        for i in 0..b[0] as usize {
+            let e = &b[2 + i * 5..7 + i * 5];
+            list.push(Raw { value: e[0] as usize, access: e[3] as u32, ty: (e[3] >> 32) as u32 });
+        }
+    }
+    // Asking for the name of some pipes blocks for ever. A helper thread asks; if it goes quiet
+    // it is abandoned and another carries on after that handle.
+    let list = Arc::new(list);
+    let h = Arc::new((h.0 as usize, h));
+    let (mut at, mut stuck) = (0, 0);
+    let mut got: BTreeMap<usize, (String, String)> = BTreeMap::new();
+    while at < list.len() && stuck < 4 {
+        let (tx, rx) = mpsc::channel();
+        let (l, h) = (list.clone(), h.clone());
+        let _ = std::thread::Builder::new().stack_size(128 << 10).spawn(move || unsafe {
+            let h = h; // keeps the process handle open for as long as this thread lives
+            let mut types: HashMap<u32, String> = HashMap::new();
+            for (i, r) in l.iter().enumerate().skip(at) {
+                let mut d = null_mut();
+                let mut out = (String::new(), String::new());
+                if DuplicateHandle(h.0 as HANDLE, r.value as HANDLE, GetCurrentProcess(), &mut d, 0, 0, 0) != 0 {
+                    let d = Handle(d);
+                    let ty = types.entry(r.ty).or_insert_with(|| query(d.0, 2).unwrap_or_default()).clone();
+                    let risky = ty == "File" && matches!(r.access, 0x0012019f | 0x001a019f | 0x00120189 | 0x00100000);
+                    let name = if risky { String::new() } else { query(d.0, 1).unwrap_or_default() };
+                    out = (ty, name);
+                }
+                if tx.send((i, out)).is_err() { return; }
+            }
+        });
+        loop {
+            match rx.recv_timeout(Duration::from_millis(250)) {
+                Ok((i, o)) => { at = i + 1; got.insert(i, o); if at == list.len() { break; } }
+                Err(mpsc::RecvTimeoutError::Timeout) => { at += 1; stuck += 1; break; }
+                Err(_) => { at = list.len(); break; }
+            }
+        }
+    }
+    let drives = drives();
+    let mut out: Vec<Obj> = got.into_values().filter(|o| !o.1.is_empty()).map(|(ty, name)| describe(&ty, name, &drives)).collect();
+    let unnamed = list.len() - out.len();
+    let rank = |k: &str| KINDS.iter().position(|x| *x == k).unwrap_or(9);
+    out.sort_by(|a, b| rank(a.kind).cmp(&rank(b.kind)).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())).then_with(|| a.dir.cmp(&b.dir)));
+    Some((out, unnamed))
+}
+
+pub const KINDS: &[&str] = &["Files and folders", "Registry keys", "Pipes and devices", "Shared objects"];
+fn describe(ty: &str, name: String, drives: &[(String, String)]) -> Obj {
+    let cut = |kind, p: &str| { let (dir, n) = split(p); Obj { kind, name: if n.is_empty() { p.to_string() } else { n }, dir } };
+    match ty {
+        "File" => match drives.iter().find(|d| name.starts_with(&d.0)) {
+            Some((d, l)) => cut(KINDS[0], &(l.clone() + &name[d.len()..])),
+            None => cut(KINDS[2], &name),
+        },
+        "Key" => cut(KINDS[1], &name.replacen("\\REGISTRY\\MACHINE", "HKLM", 1).replacen("\\REGISTRY\\USER", "HKU", 1)),
+        _ => {
+            let word = match ty { "Mutant" => "Lock (mutex)", "Section" => "Shared memory", "Directory" => "Object folder", "ALPC Port" => "Message port", t => t };
+            Obj { kind: KINDS[3], name: split(&name).1, dir: word.to_string() }
+        }
+    }
+}
+
+fn network(pid: u32) -> Vec<Conn> {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+    let show = |a: IpAddr, p: u32| SocketAddr::new(a, (p as u16).swap_bytes()).to_string();
+    let state = |s: u32| match s { 2 => "Listening", 5 => "Connected", 3 | 4 => "Connecting", _ => "Closing" };
+    let v4 = |a: u32| IpAddr::V4(Ipv4Addr::from(a.to_ne_bytes()));
+    let v6 = |a: [u8; 16]| IpAddr::V6(Ipv6Addr::from(a));
+    let table = |tcp: bool, af: u32| -> Vec<u32> {
+        let mut b: Vec<u32> = vec![0; 8 << 10];
+        for _ in 0..4 {
+            let mut n = (b.len() * 4) as u32;
+            let p = b.as_mut_ptr() as *mut _;
+            let e = unsafe { if tcp { GetExtendedTcpTable(p, &mut n, 0, af, TCP_TABLE_OWNER_PID_ALL, 0) } else { GetExtendedUdpTable(p, &mut n, 0, af, UDP_TABLE_OWNER_PID, 0) } };
+            if e == 0 { return b; }
+            b = vec![0; n as usize / 4 + 1024];
+        }
+        vec![0]
+    };
+    /// The tables are a row count followed by the rows.
+    unsafe fn rows<T>(b: &[u32]) -> &[T] { std::slice::from_raw_parts(b.as_ptr().add(1) as *const T, b[0] as usize) }
+    let tcp = |local, remote, s| Conn { udp: false, local, remote: if s == 2 { String::new() } else { remote }, state: state(s) };
+    let udp = |local| Conn { udp: true, local, remote: String::new(), state: "Listening" };
+    let mut out = vec![];
+    unsafe {
+        let b = table(true, 2);
+        out.extend(rows::<MIB_TCPROW_OWNER_PID>(&b).iter().filter(|r| r.dwOwningPid == pid).map(|r| tcp(show(v4(r.dwLocalAddr), r.dwLocalPort), show(v4(r.dwRemoteAddr), r.dwRemotePort), r.dwState)));
+        let b = table(true, 23);
+        out.extend(rows::<MIB_TCP6ROW_OWNER_PID>(&b).iter().filter(|r| r.dwOwningPid == pid).map(|r| tcp(show(v6(r.ucLocalAddr), r.dwLocalPort), show(v6(r.ucRemoteAddr), r.dwRemotePort), r.dwState)));
+        let b = table(false, 2);
+        out.extend(rows::<MIB_UDPROW_OWNER_PID>(&b).iter().filter(|r| r.dwOwningPid == pid).map(|r| udp(show(v4(r.dwLocalAddr), r.dwLocalPort))));
+        let b = table(false, 23);
+        out.extend(rows::<MIB_UDP6ROW_OWNER_PID>(&b).iter().filter(|r| r.dwOwningPid == pid).map(|r| udp(show(v6(r.ucLocalAddr), r.dwLocalPort))));
+    }
+    let rank = |c: &Conn| match c.state { "Connected" => 0, "Connecting" => 1, "Closing" => 2, _ => 3 };
+    out.sort_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| a.remote.cmp(&b.remote)).then_with(|| a.local.cmp(&b.local)));
+    out
+}
+
+/// Ends the given processes. Returns how many ended, and why the first failure failed.
+pub fn end(keys: &[Key]) -> (usize, Option<&'static str>) {
+    let (mut n, mut why) = (0, None);
+    for k in keys {
+        let r = match open(*k, PROCESS_TERMINATE) {
+            None => Err("Windows did not allow it. Administrator rights may be needed."),
+            Some(h) => unsafe {
+                let mut critical = 0;
+                IsProcessCritical(h.0, &mut critical);
+                if critical != 0 { Err("Windows would crash without it.") } else if TerminateProcess(h.0, 1) == 0 { Err("Windows did not allow it.") } else { Ok(()) }
+            },
+        };
+        match r { Ok(()) => n += 1, Err(e) => { why.get_or_insert(e); } }
+    }
+    (n, why)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn find(pid: u32) -> Key {
+        let mut s = Sys::default();
+        s.refresh(None);
+        s.by_pid()[&pid]
+    }
+    #[test]
+    fn own_details() {
+        let k = find(std::process::id());
+        let f = facts(k);
+        assert!(f.path.to_lowercase().ends_with(".exe") && !f.cmd.is_empty() && !f.user.is_empty() && !f.integrity.is_empty() && f.elevated.is_some());
+        assert!(modules(k).unwrap().iter().any(|m| m.0.to_lowercase().ends_with("ntdll.dll")));
+    }
+    #[test]
+    fn finds_an_open_file_and_a_listening_port() {
+        let _f = std::fs::File::create(std::env::temp_dir().join("saihai-handle-test.tmp")).unwrap();
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let k = find(std::process::id());
+        let (h, _) = handles(k).unwrap();
+        assert!(h.iter().any(|o| o.kind == KINDS[0] && o.name == "saihai-handle-test.tmp"));
+        let want = l.local_addr().unwrap().to_string();
+        assert!(network(k.0).iter().any(|c| c.local == want && c.state == "Listening"));
+    }
+    #[test]
+    fn a_reused_pid_is_refused() {
+        let k = find(std::process::id());
+        assert!(open(k, 0).is_some());
+        assert!(open((k.0, k.1 + 1), 0).is_none());
+    }
+    #[test]
+    fn ends_a_child() {
+        let mut c = std::process::Command::new("ping").args(["-n", "30", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+        assert_eq!(end(&[find(c.id())]).0, 1);
+        assert_eq!(c.wait().unwrap().code(), Some(1));
+    }
+}

@@ -1,0 +1,13 @@
+<!-- @dsCard group="Data" height=130 -->
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Meter — preview</title></head>
+<body>
+<div id="root" class="sh-root sh-pad"></div>
+<script>
+var S = window.Saihai, h = React.createElement, useState = React.useState;
+function Demo(){ return h('div',{className:'sh-stack',style:{maxWidth:420,alignItems:'stretch'}}, h(S.Meter,{label:'CPU',tone:'cpu',value:37}), h(S.Meter,{label:'Memory',tone:'mem',value:62,text:'39.7 GB'}), h(S.Meter,{label:'Disk 0',tone:'disk',value:8}), h(S.Meter,{label:'GPU 0',tone:'gpu',value:91})); }
+ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

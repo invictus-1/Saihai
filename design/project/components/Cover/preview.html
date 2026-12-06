@@ -1,0 +1,41 @@
+<!-- @dsCard height=288 -->
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Cover</title>
+</head>
+<body>
+<style>
+  html, body { margin: 0; }
+  .cv { position: relative; width: 960px; height: 288px; overflow: hidden; background: var(--bg); }
+  .cv svg { position: absolute; inset: 0; display: block; }
+  .cv .gold { fill: var(--accent); } .cv .hot { fill: var(--heat-4); } .cv .deep { fill: var(--ink); } .cv .edge { fill: var(--line-strong); } .cv .soft { fill: var(--accent-soft); }
+  .cv .strip { rx: var(--radius-sm); } .cv .tile { rx: var(--radius-xs); }
+  .cv .text { position: absolute; left: 32px; bottom: 28px; width: 440px; }
+  .cv .name { margin: 0; font-family: var(--font-display); font-weight: 800; font-size: 72px; line-height: 0.95; color: var(--ink); white-space: nowrap; }
+  .cv .tag { margin: 12px 0 0; font-family: var(--font-sans); font-size: 14px; line-height: 20px; color: var(--ink-muted); }
+</style>
+<div class="cv">
+  <!--
+    blocks: accent 64x208, heat-4 64x136, ink 64x240, line-strong 64x96 (sides are space-6 x2 wide; lengths in space-2 steps), accent-soft tiles for relief
+    arrangement: four unequal strips hanging from the top edge and bleeding off it, the way the baton's paper tassel hangs; a tile field to their right
+    pattern: geometric, modular, dense UI -> tiles cut by radius-xs: "a number in a table cell whose ground warms with load", so a 4x6 field of cells with a few hot ones
+    scales: strips 64 wide on a 72 pitch (space-2 gap), radius-sm ends; tiles 28 on a 36 pitch (space-2 gap), radius-xs
+  -->
+  <svg viewBox="0 0 960 288" width="960" height="288" aria-hidden="true">
+    <rect class="gold strip" x="496" y="-8" width="64" height="216"/>
+    <rect class="hot strip" x="568" y="-8" width="64" height="144"/>
+    <rect class="deep strip" x="640" y="-8" width="64" height="248"/>
+    <rect class="edge strip" x="712" y="-8" width="64" height="104"/>
+    <g>
+      <rect class="soft tile" x="800" y="40" width="28" height="28"/><rect class="soft tile" x="836" y="40" width="28" height="28"/><rect class="gold tile" x="872" y="40" width="28" height="28"/><rect class="soft tile" x="908" y="40" width="28" height="28"/>
+      <rect class="soft tile" x="800" y="76" width="28" height="28"/><rect class="hot tile" x="836" y="76" width="28" height="28"/><rect class="soft tile" x="872" y="76" width="28" height="28"/><rect class="soft tile" x="908" y="76" width="28" height="28"/>
+      <rect class="soft tile" x="800" y="112" width="28" height="28"/><rect class="soft tile" x="836" y="112" width="28" height="28"/><rect class="soft tile" x="872" y="112" width="28" height="28"/><rect class="gold tile" x="908" y="112" width="28" height="28"/>
+      <rect class="gold tile" x="800" y="148" width="28" height="28"/><rect class="soft tile" x="836" y="148" width="28" height="28"/><rect class="soft tile" x="872" y="148" width="28" height="28"/><rect class="soft tile" x="908" y="148" width="28" height="28"/>
+      <rect class="soft tile" x="800" y="184" width="28" height="28"/><rect class="soft tile" x="836" y="184" width="28" height="28"/><rect class="hot tile" x="872" y="184" width="28" height="28"/><rect class="soft tile" x="908" y="184" width="28" height="28"/>
+      <rect class="soft tile" x="800" y="220" width="28" height="28"/><rect class="gold tile" x="836" y="220" width="28" height="28"/><rect class="soft tile" x="872" y="220" width="28" height="28"/><rect class="soft tile" x="908" y="220" width="28" height="28"/>
+    </g>
+  </svg>
+  <div class="text"><p class="name">采配 Saihai</p><p class="tag">The task manager that takes command.</p></div>
+</div>
+</body>
+</html>

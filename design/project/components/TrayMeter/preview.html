@@ -1,0 +1,13 @@
+<!-- @dsCard group="Overlays" height=90 -->
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>TrayMeter — preview</title></head>
+<body>
+<div id="root" class="sh-root sh-pad"></div>
+<script>
+var S = window.Saihai, h = React.createElement, useState = React.useState;
+function Demo(){ return h('div',{className:'sh-row',style:{gap:20}}, [16,24,32].map(function(s){ return h('span',{key:s,className:'sh-row',style:{gap:6}}, h(S.TrayMeter,{value:37,size:s}), h(S.TrayMeter,{value:86,size:s,tone:'mem'}), h(S.TrayMeter,{variant:'graph',size:s,data:S.demo.history(1,16,40,30)}), h(S.TrayMeter,{variant:'digits',value:37,size:s})); })); }
+ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

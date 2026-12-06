@@ -1,0 +1,13 @@
+<!-- @dsCard group="Controls" height=130 -->
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Toggle — preview</title></head>
+<body>
+<div id="root" class="sh-root sh-pad"></div>
+<script>
+var S = window.Saihai, h = React.createElement, useState = React.useState;
+function Demo(){ var a=useState(true), b=useState(false); return h('div',{className:'sh-stack',style:{maxWidth:520}}, h(S.Toggle,{label:'Replace Task Manager',description:'Ctrl+Shift+Esc opens Saihai. Asks for administrator once.',checked:a[0],onChange:a[1]}), h(S.Toggle,{label:'Always on top',checked:b[0],onChange:b[1]}), h(S.Toggle,{label:'Show kernel times',description:'Needs Deep mode.',checked:false,disabled:true})); }
+ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

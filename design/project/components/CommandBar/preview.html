@@ -1,0 +1,13 @@
+<!-- @dsCard group="Window" height=80 -->
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>CommandBar — preview</title></head>
+<body>
+<div id="root" class="sh-root sh-pad"></div>
+<script>
+var S = window.Saihai, h = React.createElement, useState = React.useState;
+function Demo(){ var d=useState(false); return h('div',{className:'sh-panel'}, h(S.CommandBar,{title:'Processes',deep:d[0],onDeep:d[1]}, h(S.Button,{icon:'run',size:'sm',kbd:'Alt+N'},'Run new task'), h(S.Button,{icon:'end',size:'sm',kbd:'Del'},'End task'), h(S.Button,{icon:'eco',size:'sm',variant:'ghost'},'Efficiency mode'), h(S.IconButton,{icon:'pause',label:'Pause updates (Space)',size:'sm'}))); }
+ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

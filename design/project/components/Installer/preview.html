@@ -1,0 +1,13 @@
+<!-- @dsCard group="Screens" height=440 -->
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Installer — preview</title></head>
+<body>
+<div id="root" class="sh-root sh-pad"></div>
+<script>
+var S = window.Saihai, h = React.createElement, useState = React.useState;
+function Demo(){ var k=useState(0); return h('div',{className:'sh-stack'}, h(S.Installer,{key:k[0]}), h(S.Button,{size:'sm',variant:'ghost',icon:'refresh',onClick:function(){k[1](k[0]+1);}},'Replay')); }
+ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

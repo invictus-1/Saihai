@@ -1,0 +1,13 @@
+<!-- @dsCard group="Data" height=80 -->
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Sparkline — preview</title></head>
+<body>
+<div id="root" class="sh-root sh-pad"></div>
+<script>
+var S = window.Saihai, h = React.createElement, useState = React.useState;
+function Demo(){ return h('div',{className:'sh-row'}, ['cpu','mem','disk','net','gpu'].map(function(t,i){ return h('span',{key:t,style:{background:'var(--graph-bg)',border:'1px solid var(--line)',padding:1}}, h(S.Sparkline,{tone:t,data:S.demo.history(i+1,40,40,24),width:96,height:32})); })); }
+ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

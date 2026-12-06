@@ -1,0 +1,13 @@
+<!-- @dsCard group="Overlays" height=380 -->
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Menu — preview</title></head>
+<body>
+<div id="root" class="sh-root sh-pad"></div>
+<script>
+var S = window.Saihai, h = React.createElement, useState = React.useState;
+function Demo(){ return h('div',{className:'sh-row',style:{alignItems:'flex-start'}}, h(S.Menu,{label:'Process',items:[{label:'End task',icon:'end',kbd:'Del'},{label:'End process tree',icon:'tree',kbd:'Shift+Del',danger:true},{label:'Efficiency mode',icon:'eco',checked:false},{separator:true},{label:'Set priority',submenu:true},{label:'Set affinity'},{separator:true},{label:'Open file location',icon:'folder'},{label:'Search online',icon:'globe',kbd:'Ctrl+M'},{label:'Properties',icon:'info',kbd:'Alt+Enter'}]}), h(S.Menu,{label:'Deep',items:[{label:'Suspend',icon:'suspend'},{label:'Restart',icon:'refresh'},{label:'Create dump file',icon:'dump',submenu:true},{label:'Check signature',icon:'shield-check'},{separator:true},{label:'Copy command line',icon:'copy'},{label:'Debug',disabled:true}]})); }
+ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

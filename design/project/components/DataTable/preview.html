@@ -1,0 +1,13 @@
+<!-- @dsCard group="Tables" height=200 -->
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>DataTable — preview</title></head>
+<body>
+<div id="root" class="sh-root sh-pad"></div>
+<script>
+var S = window.Saihai, h = React.createElement, useState = React.useState;
+function Demo(){ return h('div',{className:'sh-panel',style:{overflow:'hidden'}}, h(S.DataTable,{label:'Services',columns:[{key:'name',title:'Name',w:'minmax(120px,1fr)'},{key:'pid',title:'PID',w:'64px',num:true,raw:true},{key:'desc',title:'Description',w:'minmax(140px,1.4fr)',muted:true},{key:'status',title:'Status',w:'110px',tag:true},{key:'start',title:'Start type',w:'170px'}],rows:S.demo.services})); }
+ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

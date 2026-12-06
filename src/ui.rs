@@ -1,0 +1,994 @@
+//! Everything on screen: the list, the Deep inspector, and what clicks and keys do to them.
+//! Drawn in one pass per change; each thing that can be clicked records its rectangle as it is drawn.
+use crate::{gfx::*, icons as ic, info::*, sign::Signed, sys::*, Theme, THEMES};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+    time::Instant,
+};
+
+const TITLE: f32 = 40.0;
+const BAR: f32 = 44.0;
+const HEAD: f32 = 44.0;
+const ROW: f32 = 28.0;
+const GROUP: f32 = 34.0;
+const STATUS: f32 = 28.0;
+pub const INSPECTOR: f32 = 392.0;
+const TABS: [(Tab, &str); 5] = [(Tab::Overview, "Overview"), (Tab::Threads, "Threads"), (Tab::Modules, "Modules"), (Tab::Handles, "Handles"), (Tab::Network, "Network")];
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Col { Name, Pid, Status, Cpu, Mem, Io }
+pub const COLS: [Col; 6] = [Col::Name, Col::Pid, Col::Status, Col::Cpu, Col::Mem, Col::Io];
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Act { Min, Max, Close, Deep, Pause, End, Themes, Theme(usize), Filter, Sort(Col), Group(Group), Row(Key), Twist(Key), Tab(Tab), Yes, No, Bar(usize), Shade }
+
+pub enum After { Grow(bool), Command(u32), Title }
+
+#[derive(Clone)]
+pub struct Row { pub key: Key, depth: i32, kids: usize, open: bool, group: Group, cpu: f32, mem: u64, io: f64, status: Status }
+pub enum Line { Head(Group, usize), Proc(Row) }
+
+#[derive(Default)]
+pub struct Named { pub title: String, pub services: Vec<String>, pub icon: Option<Arc<Icon>> }
+
+/// What the inspector knows about the selected process.
+#[derive(Default)]
+pub struct Det {
+    pub key: Key,
+    pub facts: Option<Box<Facts>>,
+    pub signed: Option<Signed>,
+    pub threads: Option<HashMap<u32, (String, String)>>,
+    pub modules: Option<Option<Vec<Module>>>,
+    pub handles: Option<Option<(Vec<Obj>, usize)>>,
+    pub network: Option<Vec<Conn>>,
+    pub pending: bool,
+}
+pub struct Confirm { title: String, body: String, keys: Vec<Key>, yes: bool }
+
+/// One entry in the inspector.
+enum It { Head(String), Say(Option<(&'static str, u32)>, String), Note(String), Figures, Graph, Kv(&'static str, String, bool), Two(String, String, String) }
+
+pub struct App {
+    pub cv: Canvas,
+    pub sys: Sys,
+    pub names: HashMap<Key, Named>,
+    pub workers: Option<Workers>,
+    pub theme: usize,
+    pub deep: bool,
+    pub paused: bool,
+    pub sort: Col,
+    pub desc: bool,
+    pub sel: Option<Key>,
+    pub filter: String,
+    pub tab: Tab,
+    pub det: Det,
+    pub open: HashSet<Key>,
+    shut: HashSet<Group>,
+    pub lines: Vec<Line>,
+    tree: Tree,
+    order: HashMap<Key, usize>,
+    hits: Vec<(R, Act)>,
+    pub mouse: (i32, i32),
+    hot: Option<Act>,
+    pub press: Option<Act>,
+    moved: Option<Instant>,
+    table: R,
+    side: R,
+    /// Scroll position, where it is heading, and the content height: list, then inspector.
+    scroll: [(f32, f32, i32); 2],
+    drag: Option<(usize, i32, f32)>,
+    pub smooth: bool,
+    pub confirm: Option<Confirm>,
+    pub menu: bool,
+    toast: Option<(String, Instant)>,
+    pub after: Vec<After>,
+    pub maximized: bool,
+    pub focused: bool,
+    pub me: u32,
+}
+
+pub fn commas(n: u64) -> String {
+    let s = n.to_string();
+    let mut o = String::new();
+    for (i, c) in s.chars().enumerate() { if i > 0 && (s.len() - i) % 3 == 0 { o.push(','); } o.push(c); }
+    o
+}
+pub fn size(b: u64) -> String {
+    let m = b as f64 / 1048576.0;
+    if m >= 99.95 { format!("{} MB", commas(m.round() as u64)) } else { format!("{m:.1} MB") }
+}
+fn pct(c: f32) -> String { if c < 0.05 { "0%".into() } else { format!("{c:.1}%") } }
+fn rate(b: f64) -> String { let m = b / 1048576.0; if m < 0.05 { "0 MB/s".into() } else { format!("{m:.1} MB/s") } }
+fn plural(n: usize, one: &str, many: &str) -> String { format!("{} {}", commas(n as u64), if n == 1 { one } else { many }) }
+pub fn ago(secs: i64) -> String {
+    let (n, u) = match secs { i64::MIN..=9 => return "just now".into(), 10..=59 => (secs, "second"), 60..=3599 => (secs / 60, "minute"), 3600..=86399 => (secs / 3600, "hour"), _ => (secs / 86400, "day") };
+    format!("{n} {u}{} ago", if n == 1 { "" } else { "s" })
+}
+fn heat(v: f64, steps: [f64; 4]) -> usize { steps.iter().take_while(|s| v >= **s).count() }
+
+impl App {
+    pub fn new(scale: f32) -> App {
+        App {
+            cv: Canvas::new(scale), sys: Sys::default(), names: HashMap::new(), workers: None, theme: 0, deep: false, paused: false, sort: Col::Mem, desc: true, sel: None, filter: String::new(),
+            tab: Tab::Overview, det: Det::default(), open: HashSet::new(), shut: HashSet::new(), lines: vec![], tree: Tree { roots: vec![], kids: HashMap::new() }, order: HashMap::new(), hits: vec![],
+            mouse: (-1, -1), hot: None, press: None, moved: None, table: R::default(), side: R::default(), scroll: [(0.0, 0.0, 0); 2], drag: None, smooth: true, confirm: None, menu: false, toast: None,
+            after: vec![], maximized: false, focused: true, me: std::process::id(),
+        }
+    }
+    fn th(&self) -> &'static Theme { &THEMES[self.theme] }
+    fn rad(&self, r: f32) -> i32 { if matches!(self.th().id, "netrunner" | "phosphor" | "beige") { 0 } else { self.cv.px(r) } }
+    fn icon_px(&self) -> i32 { self.cv.px(16.0) }
+
+    // ---- data ----
+
+    pub fn tick(&mut self) {
+        self.sys.refresh(self.sel.filter(|_| self.deep && self.tab == Tab::Threads));
+        self.names.retain(|k, _| self.sys.procs.contains_key(k));
+        let new: Vec<(Key, String)> = self.sys.procs.values().filter(|p| p.key.0 != 0 && !self.names.contains_key(&p.key)).map(|p| (p.key, p.exe.clone())).collect();
+        for (k, _) in &new { self.names.insert(*k, Named::default()); }
+        if let (Some(w), false) = (&self.workers, new.is_empty()) { w.ask(Ask::Names(new, self.icon_px())); }
+        if let Some(k) = self.sel {
+            if !self.sys.procs.contains_key(&k) { self.sel = None; self.say("The selected process has ended.".into()); }
+        }
+        if self.toast.as_ref().is_some_and(|t| t.1.elapsed().as_secs() >= 5) { self.toast = None; }
+        let fresh = match self.tab {
+            Tab::Network => true,
+            Tab::Threads => self.det.threads.as_ref().is_some_and(|n| self.sys.threads.iter().any(|t| !n.contains_key(&t.tid))),
+            _ => false,
+        };
+        if fresh && !self.det.pending { self.ask(); }
+        self.arrange(false);
+    }
+    pub fn new_scale(&mut self, s: f32) {
+        self.cv.set_scale(s);
+        let all = self.sys.procs.values().filter(|p| p.key.0 != 0).map(|p| (p.key, p.exe.clone())).collect();
+        if let Some(w) = &self.workers { w.ask(Ask::Names(all, self.icon_px())); }
+    }
+    /// Asks the worker for whatever the open tab shows.
+    fn ask(&mut self) {
+        let (true, Some(k)) = (self.deep, self.sel) else { return };
+        if self.det.key != k { self.det = Det { key: k, ..Default::default() }; self.scroll[1] = (0.0, 0.0, 0); }
+        if let Some(w) = &self.workers {
+            self.det.pending = true;
+            w.ask(Ask::Detail(k, self.tab, self.sys.threads.iter().map(|t| t.tid).collect()));
+        }
+    }
+    /// The Threads tab needs a sample that includes this process's threads before it can ask for names.
+    fn inspect(&mut self) {
+        if self.deep && self.tab == Tab::Threads && self.workers.is_some() { self.sys.refresh(self.sel); }
+        self.ask();
+    }
+    /// Takes in what the workers have found.
+    pub fn receive(&mut self) {
+        let Some(w) = &self.workers else { return };
+        let got: Vec<Msg> = w.rx.try_iter().collect();
+        for m in got {
+            let here = |k: Key| k == self.det.key;
+            match m {
+                Msg::Names(v) => for n in v {
+                    let Some(e) = self.names.get_mut(&n.key) else { continue };
+                    if !n.title.is_empty() { e.title = n.title; e.services = n.services; }
+                    if n.icon.is_some() { e.icon = n.icon; }
+                },
+                Msg::Facts(k, f) => if here(k) { self.det.facts = Some(f); },
+                Msg::Signed(k, s) => if here(k) { self.det.signed = Some(s); self.det.pending = false; },
+                Msg::Threads(k, t) => if here(k) { self.det.threads = Some(t); self.det.pending = false; },
+                Msg::Modules(k, t) => if here(k) { self.det.modules = Some(t); self.det.pending = false; },
+                Msg::Handles(k, t) => if here(k) { self.det.handles = Some(t); self.det.pending = false; },
+                Msg::Network(k, t) => if here(k) { self.det.network = Some(t); self.det.pending = false; },
+            }
+        }
+        self.arrange(false);
+    }
+    fn title(&self, k: Key) -> String {
+        match self.names.get(&k) {
+            Some(n) if !n.title.is_empty() => n.title.clone(),
+            _ => self.sys.procs.get(&k).map_or(String::new(), |p| p.exe.trim_end_matches(".exe").to_string()),
+        }
+    }
+    /// Rebuilds the visible rows. While the pointer is busy over the list the order holds still,
+    /// so a row never slides away from under a click.
+    pub fn arrange(&mut self, force: bool) {
+        self.tree = tree(&self.sys);
+        let hold = !force && self.table.has(self.mouse.0, self.mouse.1) && self.moved.is_some_and(|m| m.elapsed().as_secs() < 3);
+        let want = self.filter.to_lowercase();
+        let hit = |k: Key| want.is_empty() || self.title(k).to_lowercase().contains(&want) || self.sys.procs[&k].exe.to_lowercase().contains(&want) || k.0.to_string() == want;
+        let total = |k: Key, group: Group, depth: i32| {
+            let all = self.tree.all(k);
+            let open = self.open.contains(&k) || (!want.is_empty() && !hit(k));
+            let mut r = Row { key: k, depth, kids: all.len() - 1, open, group, cpu: 0.0, mem: 0, io: 0.0, status: self.sys.procs[&k].status };
+            for p in all.iter().filter_map(|k| self.sys.procs.get(k)) { r.cpu += p.cpu; r.mem += p.mem; r.io += p.io_rate; if p.status == Status::Hung { r.status = Status::Hung; } }
+            r
+        };
+        let sorted = |mut v: Vec<Row>| {
+            v.sort_by(|a, b| {
+                if hold { if let (Some(x), Some(y)) = (self.order.get(&a.key), self.order.get(&b.key)) { return x.cmp(y); } return self.order.contains_key(&b.key).cmp(&self.order.contains_key(&a.key)).then(a.key.cmp(&b.key)); }
+                let o = match self.sort {
+                    Col::Name => self.title(a.key).to_lowercase().cmp(&self.title(b.key).to_lowercase()),
+                    Col::Pid => a.key.0.cmp(&b.key.0),
+                    Col::Status => (a.status as u8).cmp(&(b.status as u8)),
+                    Col::Cpu => a.cpu.total_cmp(&b.cpu),
+                    Col::Mem => a.mem.cmp(&b.mem),
+                    Col::Io => a.io.total_cmp(&b.io),
+                };
+                (if self.desc { o.reverse() } else { o }).then(b.mem.cmp(&a.mem)).then(a.key.cmp(&b.key))
+            });
+            v
+        };
+        let any = |k: Key| want.is_empty() || self.tree.all(k).into_iter().any(&hit);
+        let mut lines = vec![];
+        for g in [Group::App, Group::Background, Group::Windows] {
+            let roots = sorted(self.tree.roots.iter().filter(|r| r.1 == g && any(r.0)).map(|r| total(r.0, g, 0)).collect());
+            if roots.is_empty() { continue; }
+            lines.push(Line::Head(g, roots.len()));
+            if self.shut.contains(&g) && want.is_empty() { continue; }
+            let mut stack: Vec<Row> = roots.into_iter().rev().collect();
+            while let Some(mut r) = stack.pop() {
+                if r.kids > 0 && r.open {
+                    let own = hit(r.key);
+                    let kids = self.tree.kids.get(&r.key).into_iter().flatten().filter(|k| own || any(**k)).map(|k| total(*k, g, r.depth + 1)).collect();
+                    stack.extend(sorted(kids).into_iter().rev());
+                    let p = &self.sys.procs[&r.key];
+                    (r.cpu, r.mem, r.io, r.status) = (p.cpu, p.mem, p.io_rate, p.status);
+                }
+                lines.push(Line::Proc(r));
+            }
+        }
+        self.order = lines.iter().enumerate().filter_map(|(i, l)| match l { Line::Proc(r) => Some((r.key, i)), _ => None }).collect();
+        self.lines = lines;
+        self.scroll[0].2 = self.lines.iter().map(|l| self.line_h(l)).sum::<i32>() + self.cv.px(8.0);
+        self.bound();
+    }
+    fn line_h(&self, l: &Line) -> i32 { self.cv.px(if matches!(l, Line::Head(..)) { GROUP } else { ROW }) }
+
+    // ---- scrolling ----
+
+    fn view(&self, i: usize) -> R { if i == 0 { self.table } else { self.side } }
+    fn bound(&mut self) {
+        for i in 0..2 {
+            let max = (self.scroll[i].2 - self.view(i).h).max(0) as f32;
+            let s = &mut self.scroll[i];
+            s.0 = s.0.clamp(0.0, max);
+            s.1 = s.1.clamp(0.0, max);
+        }
+    }
+    pub fn wheel(&mut self, notches: f32) {
+        if self.confirm.is_some() || self.menu { return; }
+        let i = (self.side.w > 0 && self.mouse.0 >= self.side.x) as usize;
+        self.scroll[i].1 -= notches * self.cv.px(ROW * 3.0) as f32;
+        if !self.smooth { self.scroll[i].0 = self.scroll[i].1; }
+        self.bound();
+    }
+    pub fn moving(&self) -> bool { self.scroll.iter().any(|s| s.0 != s.1) }
+    pub fn step(&mut self, dt: f32) {
+        for s in &mut self.scroll {
+            s.0 += (s.1 - s.0) * (1.0 - (-dt * 20.0).exp());
+            if (s.1 - s.0).abs() < 0.5 { s.0 = s.1; }
+        }
+    }
+    fn reveal(&mut self) {
+        let mut y = 0;
+        for l in &self.lines {
+            let h = self.line_h(l);
+            if matches!(l, Line::Proc(r) if Some(r.key) == self.sel) {
+                let s = &mut self.scroll[0];
+                if (y as f32) < s.1 { s.1 = (y - h) as f32 } else if (y + h) as f32 > s.1 + self.table.h as f32 { s.1 = (y + h - self.table.h) as f32 }
+                if !self.smooth { s.0 = s.1; }
+                break;
+            }
+            y += h;
+        }
+        self.bound();
+    }
+
+    // ---- actions ----
+
+    fn say(&mut self, s: String) { self.toast = Some((s, Instant::now())); }
+    pub fn select(&mut self, k: Key) { if self.sel != Some(k) { self.sel = Some(k); self.inspect(); } }
+    fn row(&self) -> Option<&Row> { self.lines.iter().find_map(|l| match l { Line::Proc(r) if Some(r.key) == self.sel => Some(r), _ => None }) }
+    fn go(&mut self, by: i32) {
+        let rows: Vec<Key> = self.lines.iter().filter_map(|l| match l { Line::Proc(r) => Some(r.key), _ => None }).collect();
+        if rows.is_empty() { return; }
+        let at = self.sel.and_then(|k| rows.iter().position(|r| *r == k));
+        let to = match at { Some(i) => (i as i32).saturating_add(by).clamp(0, rows.len() as i32 - 1) as usize, None if by > 1000 => rows.len() - 1, None => 0 };
+        self.select(rows[to]);
+        self.reveal();
+    }
+    fn twist(&mut self, k: Key) { if !self.open.remove(&k) { self.open.insert(k); } self.arrange(true); }
+    /// Ends the selected row. A closed row stands for everything inside it, as in Task Manager.
+    /// Asks first when that reaches beyond one program, or into Windows itself.
+    fn end_task(&mut self, whole: bool) {
+        let Some(r) = self.row().cloned() else { return };
+        let keys = if whole || !r.open { self.tree.all(r.key) } else { vec![r.key] };
+        let mut exes: Vec<String> = keys.iter().filter_map(|k| self.sys.procs.get(k)).map(|p| p.exe.clone()).collect();
+        exes.sort();
+        exes.dedup();
+        let title = self.title(r.key);
+        if r.group != Group::Windows && exes.len() == 1 && !(whole && keys.len() > 1) { return self.finish(&keys, title); }
+        let mut body = if keys.len() > 1 { format!("This ends {} processes: {}. ", keys.len(), exes.join(", ")) } else { String::new() };
+        body += if r.group == Group::Windows { "Windows uses this. Ending it can make the PC unstable or sign you out." } else { "Unsaved work in them is lost." };
+        self.confirm = Some(Confirm { title: format!("End {title}?"), body, keys, yes: false });
+    }
+    fn finish(&mut self, keys: &[Key], title: String) {
+        let (n, why) = end(keys);
+        self.say(match why { None => format!("Ended {title}."), Some(w) if n == 0 => format!("Could not end {title}. {w}"), Some(w) => format!("Ended {n} of {}. {w}", keys.len()) });
+        self.sel = None;
+        self.tick();
+    }
+    pub fn act(&mut self, a: Act) {
+        match a {
+            Act::Min => self.after.push(After::Command(0xF020)),
+            Act::Max => self.after.push(After::Command(if self.maximized { 0xF120 } else { 0xF030 })),
+            Act::Close => self.after.push(After::Command(0xF060)),
+            Act::Deep => { self.deep = !self.deep; self.after.push(After::Grow(self.deep)); self.inspect(); }
+            Act::Pause => self.paused = !self.paused,
+            Act::End => self.end_task(false),
+            Act::Themes => self.menu = !self.menu,
+            Act::Theme(i) => { self.theme = i; self.menu = false; self.after.push(After::Title); }
+            Act::Filter => { if !self.filter.is_empty() { self.filter.clear(); self.arrange(true); } }
+            Act::Sort(c) => { if self.sort == c { self.desc = !self.desc } else { self.sort = c; self.desc = !matches!(c, Col::Name | Col::Pid); } self.arrange(true); }
+            Act::Group(g) => { if !self.shut.remove(&g) { self.shut.insert(g); } self.arrange(true); }
+            Act::Row(k) => self.select(k),
+            Act::Twist(k) => self.twist(k),
+            Act::Tab(t) => if self.tab != t { self.tab = t; self.scroll[1] = (0.0, 0.0, 0); self.inspect(); },
+            Act::Yes => if let Some(c) = self.confirm.take() { let t = c.title[4..c.title.len() - 1].to_string(); self.finish(&c.keys, t); },
+            Act::No | Act::Shade => { self.confirm = None; self.menu = false; }
+            Act::Bar(i) => self.drag = Some((i, self.mouse.1, self.scroll[i].0)),
+        }
+    }
+    pub fn at(&self, x: i32, y: i32) -> Option<Act> { self.hits.iter().rev().find(|h| h.0.has(x, y)).map(|h| h.1) }
+    /// Returns whether anything on screen changed.
+    pub fn mouse_move(&mut self, x: i32, y: i32) -> bool {
+        if (x, y) == self.mouse { return false; }
+        self.mouse = (x, y);
+        if self.table.has(x, y) { self.moved = Some(Instant::now()); }
+        if let Some((i, y0, s0)) = self.drag {
+            let v = self.view(i).h.max(1) as f32;
+            let s = s0 + (y - y0) as f32 * self.scroll[i].2 as f32 / v;
+            self.scroll[i].0 = s;
+            self.scroll[i].1 = s;
+            self.bound();
+            return true;
+        }
+        let hot = self.at(x, y);
+        std::mem::replace(&mut self.hot, hot) != hot
+    }
+    pub fn mouse_down(&mut self, x: i32, y: i32, double: bool) {
+        self.mouse = (x, y);
+        match self.at(x, y) {
+            Some(a @ (Act::End | Act::Yes | Act::No | Act::Min | Act::Max | Act::Close)) => self.press = Some(a),
+            Some(Act::Row(k)) if double => if self.row().is_some_and(|r| r.kids > 0) { self.twist(k) },
+            Some(a) => self.act(a),
+            None => {}
+        }
+    }
+    pub fn mouse_up(&mut self, x: i32, y: i32) {
+        self.drag = None;
+        if let Some(a) = self.press.take() { if self.at(x, y) == Some(a) { self.act(a); } }
+    }
+    pub fn typed(&mut self, c: char) {
+        if self.confirm.is_some() || self.menu { return; }
+        match c {
+            '\u{8}' => { self.filter.pop(); }
+            ' ' if self.filter.is_empty() => { self.paused = !self.paused; return; }
+            c if c.is_control() => return,
+            c => self.filter.push(c),
+        }
+        self.scroll[0] = (0.0, 0.0, self.scroll[0].2);
+        self.arrange(true);
+    }
+    pub fn key(&mut self, vk: u32, ctrl: bool, shift: bool) {
+        if let Some(c) = &mut self.confirm {
+            match vk {
+                0x25 | 0x27 | 0x09 => c.yes = !c.yes,
+                0x0D => { let a = if c.yes { Act::Yes } else { Act::No }; self.act(a); }
+                0x1B => self.act(Act::No),
+                _ => {}
+            }
+            return;
+        }
+        if self.menu {
+            match vk {
+                0x26 => { self.theme = (self.theme + THEMES.len() - 1) % THEMES.len(); self.after.push(After::Title); }
+                0x28 => { self.theme = (self.theme + 1) % THEMES.len(); self.after.push(After::Title); }
+                0x0D | 0x1B | 0x20 => self.menu = false,
+                _ => {}
+            }
+            return;
+        }
+        let page = (self.table.h / self.cv.px(ROW).max(1) - 1).max(1);
+        match vk {
+            0x44 if ctrl => self.act(Act::Deep),
+            0x54 if ctrl => self.act(Act::Themes),
+            0x31..=0x35 if ctrl && self.deep => self.act(Act::Tab(TABS[vk as usize - 0x31].0)),
+            0x1B => self.act(Act::Filter),
+            0x74 => { self.tick(); self.arrange(true); self.inspect(); }
+            0x26 => self.go(-1),
+            0x28 => self.go(1),
+            0x21 => self.go(-page),
+            0x22 => self.go(page),
+            0x24 => self.go(-100_000),
+            0x23 => self.go(100_000),
+            0x27 | 0x25 => if let Some((k, kids, open)) = self.row().map(|r| (r.key, r.kids, r.open)) {
+                if kids > 0 && open == (vk == 0x25) { self.twist(k) } else if vk == 0x27 && open { self.go(1) }
+            },
+            0x2E => self.end_task(shift),
+            _ => {}
+        }
+    }
+
+    // ---- drawing ----
+
+    fn hit(&mut self, r: R, a: Act) -> bool { self.hits.push((r, a)); self.hot == Some(a) }
+
+    pub fn render(&mut self) {
+        let (t, full) = (self.th(), self.cv.full());
+        let k1 = self.cv.scale;
+        let p = move |v: f32| (v * k1).round() as i32;
+        let (title, bar, head, status) = (p(TITLE), p(BAR), p(HEAD), p(STATUS));
+        let insp = if self.deep { p(INSPECTOR).min(full.w / 2) } else { 0 };
+        let left = full.w - insp;
+        self.hits.clear();
+        self.table = R::new(0, title + bar + head, left, full.h - title - bar - head - status);
+        let tabs = title + p(96.0);
+        self.side = R::new(left + 1, tabs, (insp - 1).max(0), full.h - tabs - status);
+        self.bound();
+        self.cv.fill(full, t.bg);
+        self.cv.fill(R::new(0, title, left, full.h - title - status), t.surface);
+        self.draw_list();
+        self.draw_header(R::new(0, title + bar, left, head));
+        self.draw_bar(R::new(0, title, left, bar));
+        if insp > 0 { self.draw_inspector(R::new(left, title, insp, full.h - title - status)); }
+        self.draw_status(R::new(0, full.h - status, full.w, status));
+        self.draw_title(R::new(0, 0, full.w, title));
+        if self.menu { self.draw_menu(); }
+        if self.confirm.is_some() { self.draw_confirm(); }
+        self.hot = self.at(self.mouse.0, self.mouse.1);
+    }
+
+    fn draw_title(&mut self, r: R) {
+        let t = self.th();
+        let k1 = self.cv.scale;
+        let p = move |v: f32| (v * k1).round() as i32;
+        let (p8, p14, p16, p46) = (p(8.0), p(14.0), p(16.0), p(46.0));
+        let w = p16 + self.cv.text(F::Logo, R::new(p16, 0, p(60.0), r.h), if self.focused { t.accent_ink } else { t.ink_muted }, "采配");
+        let caps = r.right() - 3 * p46;
+        let f = R::new(w + p(24.0), p(6.0), p(280.0).min(caps - w - p(48.0)), r.h - p(12.0));
+        self.hit(f, Act::Filter);
+        let rad = self.rad(6.0);
+        self.cv.boxed(f, rad, t.surface_sunken, if self.filter.is_empty() { t.line } else { t.accent });
+        self.cv.icon(ic::SEARCH, f.x + p8, f.y + (f.h - p14) / 2, p14, t.ink_muted);
+        let tr = R::new(f.x + p8 + p14 + p8, f.y, f.w - p14 * 2 - p8 * 4, f.h);
+        if self.filter.is_empty() { self.cv.text(F::Body, tr, t.ink_faint, "Type to filter"); } else {
+            let s = self.filter.clone();
+            let w = self.cv.text(F::Body, tr, t.ink, &s);
+            self.cv.fill(R::new(tr.x + w + 1, f.y + p(7.0), p(1.0).max(1), f.h - p(14.0)), t.ink);
+            self.cv.icon(ic::CLOSE, f.right() - p14 - p8, f.y + (f.h - p14) / 2, p14, t.ink_muted);
+        }
+        for (i, (a, s)) in [(Act::Min, ic::MIN), (Act::Max, ic::MAX), (Act::Close, ic::CLOSE)].into_iter().enumerate() {
+            let b = R::new(caps + i as i32 * p46, 0, p46, r.h);
+            let hot = self.hit(b, a);
+            if hot { self.cv.fill(b, if a == Act::Close { t.danger_fill } else { t.surface_raised }); }
+            self.cv.icon(s, b.x + (b.w - p14) / 2, (b.h - p14) / 2, p14, if hot && a == Act::Close { t.on_danger } else if self.focused { t.ink } else { t.ink_muted });
+        }
+    }
+
+    /// A button; returns the x where it starts, so the next can sit to its left.
+    fn button(&mut self, right: i32, y: i32, icon: &'static str, label: &str, key: &str, a: Act, on: bool) -> i32 {
+        let t = self.th();
+        let (p6, p10, p16, h) = (self.cv.px(6.0), self.cv.px(10.0), self.cv.px(16.0), self.cv.px(30.0));
+        let (lw, kw) = (self.cv.width(F::Body, label), if key.is_empty() { 0 } else { self.cv.width(F::Small, key) + p10 });
+        let b = R::new(right - (p10 * 2 + p16 + p6 + lw + kw), y, p10 * 2 + p16 + p6 + lw + kw, h);
+        let hot = on && self.hit(b, a);
+        let rad = self.rad(6.0);
+        if hot { self.cv.round(b, rad, t.surface_raised); }
+        let ink = if on { t.ink } else { t.line_strong };
+        self.cv.icon(icon, b.x + p10, b.y + (h - p16) / 2, p16, ink);
+        self.cv.text(F::Body, R::new(b.x + p10 + p16 + p6, b.y, lw + 2, h), ink, label);
+        if kw > 0 { self.cv.text_r(F::Small, R::new(b.x, b.y, b.w - p10, h), if on { t.ink_muted } else { t.line_strong }, key); }
+        b.x
+    }
+    fn draw_bar(&mut self, r: R) {
+        let t = self.th();
+        let k1 = self.cv.scale;
+        let p = move |v: f32| (v * k1).round() as i32;
+        let (p4, p16, sw, sh) = (p(4.0), p(16.0), p(34.0), p(18.0));
+        self.cv.text(F::Title, R::new(p16, r.y, p(160.0), r.h), t.ink, "Processes");
+        let y = r.y + (r.h - p(30.0)) / 2;
+        // The Deep switch sits at the end of the list's own bar, so it stays under the pointer when the window grows.
+        let s = R::new(r.right() - p(12.0) - sw, r.y + (r.h - sh) / 2, sw, sh);
+        let x = self.button(s.x + p4, y, ic::DEEP, "Deep", "Ctrl+D", Act::Deep, true);
+        self.hit(s, Act::Deep);
+        let rad = self.rad(9.0);
+        self.cv.boxed(s, rad, if self.deep { t.accent } else { t.surface_sunken }, if self.deep { t.accent } else { t.line_strong });
+        let k = sh - p(8.0);
+        self.cv.round(R::new(if self.deep { s.right() - k - p4 } else { s.x + p4 }, s.y + p4, k, k), rad, if self.deep { t.on_accent } else { t.ink_muted });
+        let x = self.button(x - p4, y, if self.paused { ic::PLAY } else { ic::PAUSE }, if self.paused { "Resume" } else { "Pause" }, if r.w > p(700.0) { "Space" } else { "" }, Act::Pause, true);
+        let on = self.row().is_some();
+        self.button(x - p4, y, ic::END, "End task", if r.w > p(700.0) { "Del" } else { "" }, Act::End, on);
+    }
+
+    fn cols(&self, r: R) -> Vec<(Col, R)> {
+        let mut x = r.right() - self.cv.px(10.0);
+        let mut out = vec![];
+        for (c, w) in [(Col::Io, 92.0), (Col::Mem, 92.0), (Col::Cpu, 72.0), (Col::Status, 112.0), (Col::Pid, 64.0)] {
+            if (c == Col::Pid && !self.deep) || (c == Col::Status && r.w < self.cv.px(540.0)) { continue; }
+            x -= self.cv.px(w);
+            out.push((c, R::new(x, r.y, self.cv.px(w), r.h)));
+        }
+        out.push((Col::Name, R::new(r.x, r.y, x - r.x, r.h)));
+        out
+    }
+    fn draw_header(&mut self, r: R) {
+        let t = self.th();
+        let (p8, p12, p16) = (self.cv.px(8.0), self.cv.px(12.0), self.cv.px(16.0));
+        self.cv.fill(r, t.surface);
+        let io: f64 = self.sys.procs.values().map(|p| p.io_rate).sum();
+        for (c, cr) in self.cols(r) {
+            let hot = self.hit(cr, Act::Sort(c));
+            if hot { self.cv.fill(cr, t.surface_raised); }
+            let (name, total) = match c {
+                Col::Name => ("Name", String::new()),
+                Col::Pid => ("PID", String::new()),
+                Col::Status => ("Status", String::new()),
+                Col::Cpu => ("CPU", if self.sys.samples < 2 { "–".into() } else { format!("{:.0}%", self.sys.cpu) }),
+                Col::Mem => ("Memory", format!("{:.0}%", self.sys.mem)),
+                Col::Io => ("I/O", if self.sys.samples < 2 { "–".into() } else { rate(io) }),
+            };
+            let lo = R::new(cr.x + p8, cr.y + cr.h / 2, cr.w - p8 * 2, cr.h / 2 - self.cv.px(3.0));
+            let on = self.sort == c;
+            let ink = if on { t.accent_ink } else { t.ink_muted };
+            let arrow = if self.desc { ic::DOWN } else { ic::UP };
+            if matches!(c, Col::Name | Col::Status) {
+                let lo = if c == Col::Name { R::new(p16, lo.y, lo.w - p16, lo.h) } else { lo };
+                let w = self.cv.text(F::Small, lo, ink, name);
+                if on { self.cv.icon(arrow, lo.x + w + p8 / 2, lo.y + (lo.h - p12) / 2, p12, ink); }
+            } else {
+                let w = self.cv.text_r(F::Small, lo, ink, name);
+                if on { self.cv.icon(arrow, lo.right() - w - p12 - p8 / 2, lo.y + (lo.h - p12) / 2, p12, ink); }
+                self.cv.text_r(F::NumBold, R::new(lo.x, cr.y + self.cv.px(4.0), lo.w, cr.h / 2 - self.cv.px(2.0)), t.ink, &total);
+            }
+        }
+        self.cv.fill(R::new(r.x, r.bottom() - 1, r.w, 1), t.line);
+    }
+
+    fn draw_list(&mut self) {
+        let t = self.th();
+        let v = self.table;
+        let old = self.cv.clip(v);
+        let lines = std::mem::take(&mut self.lines);
+        let mut y = v.y - self.scroll[0].0 as i32;
+        for l in &lines {
+            let h = self.line_h(l);
+            if y + h > v.y && y < v.bottom() {
+                let r = R::new(v.x, y, v.w, h);
+                match l { Line::Head(g, n) => self.draw_group(r, *g, *n), Line::Proc(row) => self.draw_row(r, row) }
+            }
+            y += h;
+        }
+        if lines.is_empty() && self.sys.samples > 0 {
+            let s = format!("No process matches “{}”. Esc clears the filter.", self.filter);
+            self.cv.text_c(F::Body, R::new(v.x, v.y, v.w, self.cv.px(120.0)), t.ink_muted, &s);
+        }
+        self.lines = lines;
+        self.cv.unclip(old);
+        self.draw_scroll(0);
+    }
+    fn draw_group(&mut self, r: R, g: Group, n: usize) {
+        let t = self.th();
+        let (p12, p16) = (self.cv.px(12.0), self.cv.px(16.0));
+        let clipped = r.and(self.table);
+        let hot = self.hit(clipped, Act::Group(g));
+        let shut = self.shut.contains(&g) && self.filter.is_empty();
+        let name = match g { Group::App => "Apps", Group::Background => "Background", Group::Windows => "Windows" };
+        let tr = R::new(p16, r.y + self.cv.px(4.0), r.w - p16 * 2, r.h - self.cv.px(4.0));
+        let w = self.cv.text(F::Bold, tr, t.accent_ink, name) + p16 + self.cv.px(8.0);
+        let w = w + self.cv.text(F::Body, R::new(w, tr.y, p16 * 4, tr.h), t.ink_muted, &n.to_string());
+        if hot || shut { self.cv.icon(if shut { ic::RIGHT } else { ic::DOWN }, w + self.cv.px(6.0), tr.y + (tr.h - p12) / 2, p12, t.ink_muted); }
+    }
+    fn draw_row(&mut self, r: R, row: &Row) {
+        let t = self.th();
+        let k = row.key;
+        let (p3, p6, p8, p12) = (self.cv.px(3.0), self.cv.px(6.0), self.cv.px(8.0), self.cv.px(12.0));
+        let (clip, sel) = (r.and(self.table), self.sel == Some(k));
+        let hot = self.hit(clip, Act::Row(k));
+        let back = if sel { t.accent_soft } else if hot { t.surface_raised } else { t.surface };
+        self.cv.fill(r, back);
+        let known = self.sys.samples > 1;
+        for (c, cr) in self.cols(r) {
+            let tr = R::new(cr.x + p8, cr.y, cr.w - p8 * 2, cr.h);
+            let num = |me: &mut App, level: usize, zero: bool, s: &str| {
+                if level > 0 { me.cv.fill(R::new(cr.x, cr.y, cr.w, cr.h), [t.heat_1, t.heat_2, t.heat_3, t.heat_4][level - 1]); }
+                me.cv.text_r(F::Num, tr, if level == 4 { t.on_heat } else if zero { t.ink_faint } else { t.ink }, s);
+            };
+            match c {
+                Col::Cpu => { let s = if known { pct(row.cpu) } else { "–".into() }; num(self, heat(row.cpu as f64, [0.5, 5.0, 15.0, 40.0]), row.cpu < 0.05, &s) }
+                Col::Mem => num(self, heat(row.mem as f64 / 1048576.0, [100.0, 500.0, 2000.0, 8000.0]), false, &size(row.mem)),
+                Col::Io => { let s = if known { rate(row.io) } else { "–".into() }; num(self, heat(row.io / 1048576.0, [0.1, 10.0, 100.0, 500.0]), row.io < 52428.0, &s) }
+                Col::Pid => { self.cv.text_r(F::Num, tr, t.ink_muted, &k.0.to_string()); }
+                Col::Status => match row.status {
+                    Status::Hung => { self.cv.text(F::Body, tr, t.danger, "Not responding"); }
+                    Status::Suspended => { self.cv.text(F::Body, tr, t.ink_muted, "Suspended"); }
+                    Status::None => {}
+                },
+                Col::Name => {
+                    let x = r.x + self.cv.px(10.0) + row.depth.min(8) * self.cv.px(18.0);
+                    if row.kids > 0 {
+                        let tw = R::new(x, r.y, self.cv.px(18.0), r.h);
+                        let hot = self.hit(tw.and(self.table), Act::Twist(k));
+                        self.cv.icon(if row.open { ic::DOWN } else { ic::RIGHT }, x + p3, r.y + (r.h - p12) / 2, p12, if hot { t.ink } else { t.ink_muted });
+                    }
+                    let s = self.icon_px();
+                    let x = x + self.cv.px(20.0);
+                    self.draw_icon(k, x, r.y + (r.h - s) / 2, s);
+                    let x = x + s + p8;
+                    let title = self.title(k);
+                    let mut w = self.cv.text(F::Body, R::new(x, r.y, cr.right() - x - p6, r.h), t.ink, &title);
+                    if row.kids > 0 && !row.open { w += p6 + self.cv.text(F::Body, R::new(x + w + p6, r.y, cr.right() - x - w - p6 * 2, r.h), t.ink_muted, &format!("({})", row.kids + 1)); }
+                    let rest = cr.right() - x - w - p12 - p6;
+                    if self.deep && rest > self.cv.px(48.0) {
+                        let exe = self.sys.procs.get(&k).map_or(String::new(), |p| p.exe.clone());
+                        self.cv.text(F::Small, R::new(x + w + p12, r.y, rest, r.h), t.ink_muted, &exe);
+                    }
+                }
+            }
+        }
+        if sel { self.cv.fill(R::new(r.x, r.y, p3, r.h), t.accent); }
+    }
+    /// The program's own icon, or its initial on a tile when it has none.
+    fn draw_icon(&mut self, k: Key, x: i32, y: i32, s: i32) {
+        let t = self.th();
+        if let Some(i) = self.names.get(&k).and_then(|n| n.icon.clone()) { return self.cv.image(&i, x + (s - i.size) / 2, y + (s - i.size) / 2); }
+        let c = self.title(k).trim_start_matches("Service Host: ").chars().next().unwrap_or(' ').to_uppercase().to_string();
+        let rad = self.rad(4.0);
+        self.cv.boxed(R::new(x, y, s, s), rad, t.surface_raised, t.line);
+        self.cv.text_c(F::Over, R::new(x, y, s, s), t.ink_muted, &c);
+    }
+    fn draw_scroll(&mut self, i: usize) {
+        let (v, all) = (self.view(i), self.scroll[i].2);
+        if all <= v.h || v.h <= 0 { return; }
+        let t = self.th();
+        let (w, h) = (self.cv.px(4.0), (v.h as i64 * v.h as i64 / all as i64) as i32);
+        let h = h.max(self.cv.px(28.0));
+        let y = v.y + (self.scroll[i].0 / (all - v.h) as f32 * (v.h - h) as f32) as i32;
+        let hot = self.hit(R::new(v.right() - self.cv.px(10.0), y, self.cv.px(10.0), h), Act::Bar(i)) || self.drag.is_some_and(|d| d.0 == i);
+        let w = if hot { w * 3 / 2 } else { w };
+        self.cv.round(R::new(v.right() - w - self.cv.px(2.0), y, w, h), w / 2, if hot { t.ink_muted } else { t.line_strong });
+    }
+
+    fn draw_status(&mut self, r: R) {
+        let t = self.th();
+        let p16 = self.cv.px(16.0);
+        self.cv.fill(R::new(r.x, r.y, r.w, 1), t.line);
+        let mine = self.sys.procs.values().find(|p| p.key.0 == self.me);
+        let own = mine.map_or(String::new(), |p| format!("Saihai itself: {}, {}", pct(p.cpu), size(p.mem)));
+        let name = format!("Theme: {}", t.name);
+        let w = self.cv.width(F::Small, &name);
+        let b = R::new(r.right() - w - p16 * 2, r.y + 1, w + p16 * 2, r.h - 1);
+        let hot = self.hit(b, Act::Themes);
+        if hot { self.cv.fill(b, t.surface_raised); }
+        self.cv.text_c(F::Small, b, t.ink, &name);
+        let ow = self.cv.text_r(F::Small, R::new(b.x - self.cv.px(260.0), r.y, self.cv.px(252.0), r.h), t.ink_muted, &own);
+        let l = R::new(p16, r.y, b.x - ow - p16 * 3, r.h);
+        match &self.toast {
+            Some((s, _)) => { let s = s.clone(); self.cv.text(F::Small, l, t.accent_ink, &s); }
+            None => {
+                let threads: u32 = self.sys.procs.values().filter(|p| p.key.0 != 0).map(|p| p.threads).sum();
+                let n = self.sys.procs.len().saturating_sub(1);
+                let mut s = plural(n, "process", "processes");
+                if self.deep { s += &format!(", {}", plural(threads as usize, "thread", "threads")); }
+                if self.paused { s += ". Paused: Space resumes."; }
+                self.cv.text(F::Small, l, t.ink_muted, &s);
+            }
+        }
+    }
+
+    fn draw_menu(&mut self) {
+        let t = self.th();
+        let f = self.cv.full();
+        self.hits.clear();
+        self.hit(f, Act::Shade);
+        let (p6, p10, h, w) = (self.cv.px(6.0), self.cv.px(10.0), self.cv.px(32.0), self.cv.px(220.0));
+        let b = R::new(f.right() - w - p10, f.bottom() - self.cv.px(STATUS) - p6 - h * THEMES.len() as i32 - p6 * 2, w, h * THEMES.len() as i32 + p6 * 2);
+        let (rad, small) = (self.rad(8.0), self.rad(4.0));
+        self.cv.boxed(b, rad, t.surface_raised, t.line_strong);
+        for (i, th) in THEMES.iter().enumerate() {
+            let r = R::new(b.x + p6, b.y + p6 + i as i32 * h, b.w - p6 * 2, h);
+            let hot = self.hit(r, Act::Theme(i));
+            if i == self.theme { self.cv.round(r, small, t.accent_soft); } else if hot { self.cv.round(r, small, t.surface); }
+            let s = self.cv.px(16.0);
+            let y = r.y + (h - s) / 2;
+            self.cv.boxed(R::new(r.x + p10, y, s * 2, s), small, th.bg, t.line_strong);
+            self.cv.fill(R::new(r.x + p10 + s + p6 / 2, y + s / 4, s / 2, s / 2), th.accent);
+            self.cv.text(F::Body, R::new(r.x + p10 * 2 + s * 2, r.y, r.w, h), t.ink, th.name);
+        }
+    }
+    fn draw_confirm(&mut self) {
+        let t = self.th();
+        let f = self.cv.full();
+        let Some(c) = &self.confirm else { return };
+        let (title, body, yes) = (c.title.clone(), c.body.clone(), c.yes);
+        self.hits.clear();
+        self.hit(f, Act::Shade);
+        self.cv.dim(0, 140);
+        let (p20, p8, lh, bh) = (self.cv.px(20.0), self.cv.px(8.0), self.cv.px(19.0), self.cv.px(32.0));
+        let w = self.cv.px(420.0).min(f.w - p20 * 2);
+        let text = self.cv.wrap(F::Body, &body, w - p20 * 2, 8);
+        let h = p20 * 2 + self.cv.px(28.0) + lh * text.len() as i32 + p20 + bh;
+        let b = R::new((f.w - w) / 2, (f.h - h) / 2, w, h);
+        let (rad, small) = (self.rad(10.0), self.rad(6.0));
+        self.hit(b, Act::Bar(9)); // a click inside the dialog does not close it
+        self.cv.boxed(b, rad, t.surface, t.line_strong);
+        self.cv.text(F::Title, R::new(b.x + p20, b.y + p20, w - p20 * 2, self.cv.px(22.0)), t.ink, &title);
+        for (i, l) in text.iter().enumerate() { self.cv.text(F::Body, R::new(b.x + p20, b.y + p20 + self.cv.px(30.0) + i as i32 * lh, w - p20 * 2, lh), t.ink_muted, l); }
+        let mut x = b.right() - p20;
+        for (a, s, fill, ink, on) in [(Act::Yes, "End task", t.danger_fill, t.on_danger, yes), (Act::No, "Cancel", t.surface_raised, t.ink, !yes)] {
+            let bw = self.cv.width(F::Bold, s) + p20 * 2;
+            x -= bw;
+            let r = R::new(x, b.bottom() - p20 - bh, bw, bh);
+            let hot = self.hit(r, a);
+            if on { let d = self.cv.px(3.0); self.cv.boxed(R::new(r.x - d, r.y - d, r.w + d * 2, r.h + d * 2), small + d, t.surface, t.focus); }
+            self.cv.round(r, small, if hot { blend(t.ink, fill, 24) } else { fill });
+            self.cv.text_c(F::Bold, r, ink, s);
+            x -= p8 + self.cv.px(4.0);
+        }
+    }
+
+    // ---- the inspector ----
+
+    fn draw_inspector(&mut self, r: R) {
+        let t = self.th();
+        let k1 = self.cv.scale;
+        let p = move |v: f32| (v * k1).round() as i32;
+        let (p16, p20) = (p(16.0), p(20.0));
+        self.cv.fill(r, t.bg);
+        self.cv.fill(R::new(r.x, r.y, 1, r.h), t.line);
+        let Some(k) = self.sel else {
+            for (i, s) in ["Pick a process on the left", "to see what it is, who made it and what it is using."].into_iter().enumerate() {
+                self.cv.text_c(if i == 0 { F::Bold } else { F::Body }, R::new(r.x + p16, r.y + r.h / 3 + i as i32 * p(22.0), r.w - p16 * 2, p(20.0)), if i == 0 { t.ink } else { t.ink_muted }, s);
+            }
+            return;
+        };
+        let tile = p(32.0);
+        let rad = self.rad(8.0);
+        self.cv.boxed(R::new(r.x + p16, r.y + p(10.0), tile, tile), rad, t.surface_raised, t.line);
+        let s = self.icon_px();
+        self.draw_icon(k, r.x + p16 + (tile - s) / 2, r.y + p(10.0) + (tile - s) / 2, s);
+        let x = r.x + p16 + tile + p(12.0);
+        let (title, exe) = (self.title(k), self.sys.procs.get(&k).map_or(String::new(), |p| p.exe.clone()));
+        self.cv.text(F::Title, R::new(x, r.y + p(6.0), r.right() - x - p16, p(22.0)), t.ink, &title);
+        self.cv.text(F::Small, R::new(x, r.y + p(28.0), r.right() - x - p16, p(18.0)), t.ink_muted, &format!("{exe} · PID {}", k.0));
+        let (mut x, y, h) = (r.x + p16, r.y + p(60.0), p(34.0));
+        for (tab, name) in TABS {
+            let on = self.tab == tab;
+            let w = self.cv.width(if on { F::Bold } else { F::Body }, name);
+            let hot = self.hit(R::new(x - p(9.0), y, w + p(18.0), h), Act::Tab(tab));
+            self.cv.text(if on { F::Bold } else { F::Body }, R::new(x, y, w + 2, h), if on || hot { t.ink } else { t.ink_muted }, name);
+            if on { self.cv.fill(R::new(x, y + h - p(2.0), w, p(2.0)), t.accent); }
+            x += w + p20;
+        }
+        self.cv.fill(R::new(r.x, y + h, r.w, 1), t.line);
+        self.draw_items(k);
+        self.draw_scroll(1);
+    }
+
+    fn draw_items(&mut self, k: Key) {
+        let items = self.items(k);
+        let t = self.th();
+        let v = self.side;
+        let k1 = self.cv.scale;
+        let p = move |v: f32| (v * k1).round() as i32;
+        let (p8, p16, lh, kv) = (p(8.0), p(16.0), p(19.0), p(96.0));
+        let (x, w) = (v.x + p16, v.w - p16 * 2);
+        let top = v.y - self.scroll[1].0 as i32;
+        let mut y = top + p8;
+        let old = self.cv.clip(v);
+        for it in &items {
+            match it {
+                It::Head(s) => { self.cv.text(F::Bold, R::new(x, y + p(10.0), w, lh), t.accent_ink, s); y += p(34.0); }
+                It::Say(icon, s) => {
+                    let pad = if icon.is_some() { p(24.0) } else { 0 };
+                    if let Some((i, c)) = icon { self.cv.icon(i, x, y + p(2.0), p16, *c); }
+                    for l in self.cv.wrap(F::Body, s, w - pad, 4) { self.cv.text(F::Body, R::new(x + pad, y, w - pad, lh), t.ink, &l); y += lh; }
+                    y += p(6.0);
+                }
+                It::Note(s) => { for l in self.cv.wrap(F::Body, s, w, 6) { self.cv.text(F::Body, R::new(x, y + p(4.0), w, lh), t.ink_muted, &l); y += lh; } y += p8; }
+                It::Figures => {
+                    let Some(pr) = self.sys.procs.get(&k) else { continue };
+                    let f = [("CPU", if self.sys.samples < 2 { "–".into() } else { pct(pr.cpu) }), ("Memory", size(pr.mem)), ("Threads", commas(pr.threads as u64)), ("Handles", commas(pr.handles as u64))];
+                    let mut fx = x;
+                    for (i, (l, s)) in f.iter().enumerate() {
+                        let fw = w * [22, 34, 20, 24][i] / 100;
+                        self.cv.text(F::Big, R::new(fx, y + p(4.0), fw, p(26.0)), t.ink, s);
+                        self.cv.text(F::Small, R::new(fx, y + p(30.0), fw, p(16.0)), t.ink_muted, l);
+                        fx += fw;
+                    }
+                    y += p(56.0);
+                }
+                It::Graph => {
+                    let hist: Vec<f32> = self.sys.procs.get(&k).map_or(vec![], |p| p.hist.iter().copied().collect());
+                    let peak = hist.iter().copied().fold(0.0, f32::max);
+                    let max = [1.0, 5.0, 10.0, 25.0, 50.0, 100.0].into_iter().find(|m| peak <= *m).unwrap_or(100.0);
+                    let g = R::new(x, y, w, p(72.0));
+                    let rad = self.rad(6.0);
+                    self.cv.boxed(g, rad, t.graph_bg, t.line);
+                    for i in 1..4 { self.cv.fill(R::new(g.x + 1, g.y + g.h * i / 4, g.w - 2, 1), t.graph_grid); }
+                    self.cv.graph(g.inset(p(1.0).max(1)), &hist, 60, max, t.cpu);
+                    self.cv.text(F::Small, R::new(g.x, g.bottom() + p(2.0), g.w, p(16.0)), t.ink_muted, "CPU, last minute");
+                    self.cv.text_r(F::Small, R::new(g.x, g.bottom() + p(2.0), g.w, p(16.0)), t.ink_muted, &format!("top of graph: {max:.0}%"));
+                    y += p(96.0);
+                }
+                It::Kv(l, s, code) => {
+                    self.cv.text(F::Body, R::new(x, y, kv, lh), t.ink_muted, l);
+                    let f = if *code { F::Code } else { F::Body };
+                    for l in self.cv.wrap(f, s, w - kv, 10) { self.cv.text(f, R::new(x + kv, y, w - kv, lh), t.ink, &l); y += lh; }
+                    y += p(6.0);
+                }
+                It::Two(a, b, c) => {
+                    if y + p(40.0) > v.y && y < v.bottom() {
+                        let rw = if c.is_empty() { 0 } else { self.cv.text_r(F::Num, R::new(x, y, w, lh), t.ink, c) + p8 };
+                        self.cv.text(F::Body, R::new(x, y, w - rw, lh), t.ink, a);
+                        let b = self.cv.short(F::Small, b, w);
+                        self.cv.text(F::Small, R::new(x, y + p(17.0), w, p(17.0)), t.ink_muted, &b);
+                    }
+                    y += p(42.0);
+                }
+            }
+        }
+        self.cv.unclip(old);
+        self.scroll[1].2 = y - top + p16;
+        self.bound();
+    }
+
+    /// What the open tab says, most useful first.
+    fn items(&self, k: Key) -> Vec<It> {
+        let t = self.th();
+        let d = &self.det;
+        let wait = || vec![It::Note("Looking…".into())];
+        let denied = |what: &str| vec![It::Note(format!("Windows only shows the {what} of this process to an administrator."))];
+        if d.key != k { return wait(); }
+        let mut v = vec![];
+        match self.tab {
+            Tab::Overview => {
+                let Some(pr) = self.sys.procs.get(&k) else { return v };
+                let when = ago((now() - k.1) / 10_000_000);
+                v.push(It::Say(None, match self.sys.parent(pr, &self.sys.by_pid()) {
+                    Some(q) => format!("Started {when} by {}.", self.sys.procs[&q].exe),
+                    None => format!("Started {when}. The program that started it has closed."),
+                }));
+                let Some(f) = &d.facts else { v.push(It::Note("Looking…".into())); v.push(It::Figures); v.push(It::Graph); return v };
+                let rights = match f.elevated { Some(true) => ", with administrator rights", Some(false) => ", without administrator rights", None => "" };
+                let who = if f.user.is_empty() { "Windows only says who runs it to an administrator.".into() } else if f.user.eq_ignore_ascii_case(&std::env::var("USERNAME").unwrap_or_default()) { format!("Runs as you{rights}.") } else { format!("Runs as {}{rights}.", f.user) };
+                v.push(It::Say(None, who));
+                v.push(match &d.signed {
+                    None => It::Say(Some((ic::SHIELD_CHECK, t.ink_faint)), "Checking the signature…".into()),
+                    Some(Signed::By(n)) => It::Say(Some((ic::SHIELD_CHECK, t.ok)), format!("Signed by {n}.")),
+                    Some(Signed::Bad(n)) => It::Say(Some((ic::WARN, t.danger)), format!("Claims to be signed by {n}, but the signature does not check out.")),
+                    Some(Signed::No) => It::Say(Some((ic::WARN, t.warn)), "Not signed, so nothing proves who made it.".into()),
+                    Some(Signed::Unknown) => It::Say(Some((ic::SHIELD_CHECK, t.ink_faint)), "The signature could not be checked.".into()),
+                });
+                match pr.status {
+                    Status::Hung => v.push(It::Say(Some((ic::WARN, t.danger)), "Not responding: its window has stopped answering Windows.".into())),
+                    Status::Suspended => v.push(It::Say(None, "Suspended: Windows has paused it to save power.".into())),
+                    Status::None => {}
+                }
+                v.push(It::Figures);
+                v.push(It::Graph);
+                if let Some(r) = self.row().filter(|r| r.kids > 0 && !r.open) {
+                    v.push(It::Note(format!("These figures are for this process alone. Its row in the list adds the {} inside it.", plural(r.kids, "process", "processes"))));
+                }
+                let services = self.names.get(&k).map_or(&[][..], |n| &n.services);
+                if !services.is_empty() { v.push(It::Head("Services it runs".into())); v.extend(services.iter().map(|s| It::Say(None, s.clone()))); }
+                v.push(It::Head("File".into()));
+                let mut kv = |l, s: &str, code| if !s.is_empty() { v.push(It::Kv(l, s.to_string(), code)) };
+                kv("Made by", &f.file.company, false);
+                kv("Version", &f.file.version, false);
+                kv("Type", f.arch, false);
+                kv("Trust level", f.integrity, false);
+                kv("Location", &f.path, true);
+                kv("Started with", &f.cmd, true);
+            }
+            Tab::Threads => {
+                let Some(names) = &d.threads else { return wait() };
+                let mut all: Vec<&Thread> = self.sys.threads.iter().collect();
+                all.sort_by(|a, b| b.cpu.total_cmp(&a.cpu).then(a.tid.cmp(&b.tid)));
+                let busy = all.iter().filter(|t| t.cpu >= 0.005).count();
+                for (i, t) in all.iter().enumerate() {
+                    if i == 0 && busy > 0 { v.push(It::Head(format!("Busy ({busy})"))); }
+                    if i == busy { v.push(It::Head(format!("Idle ({})", all.len() - busy))); }
+                    let (name, start) = names.get(&t.tid).map_or(("", ""), |n| (&n.0, &n.1));
+                    let title = if !name.is_empty() { name.to_string() } else if !start.is_empty() { format!("Started in {start}") } else { "Thread".into() };
+                    let sub = format!("{}{} · ID {}", thread_state(t.state, t.wait), if name.is_empty() || start.is_empty() { String::new() } else { format!(" · {start}") }, t.tid);
+                    v.push(It::Two(title, sub, if t.cpu >= 0.005 { format!("{:.2}%", t.cpu) } else { String::new() }));
+                }
+            }
+            Tab::Modules => {
+                let Some(m) = &d.modules else { return wait() };
+                let Some(m) = m else { return denied("modules") };
+                for (win, name) in [(false, "From the app and others"), (true, "From Windows")] {
+                    let n = m.iter().filter(|m| m.windows == win).count();
+                    if n == 0 { continue; }
+                    v.push(It::Head(format!("{name} ({n})")));
+                    v.extend(m.iter().filter(|m| m.windows == win).map(|m| It::Two(m.name.clone(), m.dir.clone(), size(m.size as u64))));
+                }
+            }
+            Tab::Handles => {
+                let Some(h) = &d.handles else { return wait() };
+                let Some((h, unnamed)) = h else { return denied("handles") };
+                for kind in KINDS {
+                    let n = h.iter().filter(|o| o.kind == *kind).count();
+                    if n == 0 { continue; }
+                    v.push(It::Head(format!("{kind} ({})", commas(n as u64))));
+                    v.extend(h.iter().filter(|o| o.kind == *kind).map(|o| It::Two(o.name.clone(), o.dir.clone(), String::new())));
+                }
+                if *unnamed > 0 { v.push(It::Note(format!("{} more have no name, so there is nothing to show for them.", commas(*unnamed as u64)))); }
+            }
+            Tab::Network => {
+                let Some(c) = &d.network else { return wait() };
+                if c.is_empty() {
+                    let inside = self.row().filter(|r| r.kids > 0).map_or(String::new(), |r| format!(" The {} inside it may: open its row and pick one.", plural(r.kids, "process", "processes")));
+                    return vec![It::Note(format!("This process has no network connections.{inside}"))];
+                }
+                for (listen, name) in [(false, "Connections"), (true, "Waiting for connections")] {
+                    let n = c.iter().filter(|c| (c.state == "Listening") == listen).count();
+                    if n == 0 { continue; }
+                    v.push(It::Head(format!("{name} ({n})")));
+                    for c in c.iter().filter(|c| (c.state == "Listening") == listen) {
+                        let kind = if c.udp { "UDP" } else { "TCP" };
+                        let (host, port) = c.local.rsplit_once(':').unwrap_or((&c.local, ""));
+                        v.push(if !listen { It::Two(c.remote.clone(), format!("{} · {kind} · from port {port}", c.state), String::new()) } else {
+                            let from = if host.starts_with("127.") || host == "[::1]" { "this PC only".into() } else if host == "0.0.0.0" || host == "[::]" { "any address".into() } else { format!("on {host}") };
+                            It::Two(format!("Port {port}"), format!("{kind} · {from}"), String::new())
+                        });
+                    }
+                }
+            }
+        }
+        v
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn words_and_numbers() {
+        assert_eq!((commas(7).as_str(), commas(1234567).as_str()), ("7", "1,234,567"));
+        assert_eq!((size(1048576).as_str(), size(1300 << 20).as_str()), ("1.0 MB", "1,300 MB"));
+        assert_eq!((ago(3), ago(60), ago(7300)), ("just now".into(), "1 minute ago".into(), "2 hours ago".into()));
+    }
+    #[test]
+    fn list_filter_and_folding() {
+        let mut a = App::new(1.0);
+        a.cv.resize(900, 600);
+        crate::demo::fill(&mut a);
+        a.render();
+        let count = |a: &App| a.lines.iter().filter(|l| matches!(l, Line::Proc(_))).count();
+        let all = count(&a);
+        for c in "browser".chars() { a.typed(c); }
+        assert!(count(&a) > 0 && count(&a) < all);
+        a.key(0x1B, false, false);
+        assert_eq!(count(&a), all);
+        a.key(0x28, false, false);
+        assert!(a.sel.is_some());
+        let before = a.sel;
+        a.key(0x44, true, false);
+        assert!(a.deep && a.sel == before, "Deep keeps the selection");
+        assert_eq!(count(&a), all, "Deep keeps the list");
+        a.key(0x27, false, false);
+        assert!(count(&a) > all, "Right opens the row");
+    }
+    #[test]
+    fn ending_windows_processes_asks_first_and_enter_means_cancel() {
+        let mut a = App::new(1.0);
+        a.cv.resize(900, 600);
+        crate::demo::fill(&mut a);
+        a.key(0x23, false, false);
+        assert_eq!(a.row().unwrap().group, Group::Windows);
+        a.key(0x2E, false, false);
+        assert!(a.confirm.is_some());
+        a.key(0x0D, false, false);
+        assert!(a.confirm.is_none() && a.sel.is_some());
+    }
+}
