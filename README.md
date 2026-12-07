@@ -17,6 +17,8 @@
 
 **[Download Saihai](https://github.com/invictus-1/Saihai/releases/latest)** · free and open source · one 2 MB file
 
+**Want the whole suite?** [Get Seikatsu](https://github.com/invictus-1/Seikatsu/releases/latest): one installer for every app, and it keeps them up to date.
+
 ## What it is for
 
 You press Ctrl+Shift+Esc because something is wrong and you want an answer now. Windows' Task Manager can take a while to open, and it hides much of what Windows knows. Process Explorer shows nearly everything, but it is hard to read.
@@ -252,6 +254,12 @@ You always have a way back to the original:
 ```powershell
 reg delete "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\taskmgr.exe" /v Debugger /f
 ```
+
+## Part of the 生活 Suite
+
+<a href="https://github.com/invictus-1/Seikatsu/releases/latest"><img src="https://raw.githubusercontent.com/invictus-1/Seikatsu/main/docs/banner.svg" width="100%" alt="Seikatsu: one home for the whole suite"></a>
+
+Saihai is one of the apps in the 生活 Suite. [**Seikatsu**](https://github.com/invictus-1/Seikatsu/releases/latest) is the hub: pick the apps you want, install them together, and update them all from one window. [See the whole suite](https://github.com/invictus-1/Seikatsu).
 
 ## Build
 
