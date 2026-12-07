@@ -141,8 +141,15 @@ impl Canvas {
             if s >> 24 > 0 { let i = (yy * w + xx) as usize; p[i] = blend(s, p[i], s >> 24); }
         } }
     }
-    /// A line graph, with a tinted area below it if asked, newest sample at the right edge.
-    pub fn graph(&mut self, r: R, data: &[f32], slots: usize, max: f32, c: u32, area: bool) {
+    /// Puts pixels in place, row by row.
+    pub fn paste(&mut self, r: R, px: &[u32]) {
+        let (v, w) = (r.and(self.clip), self.w);
+        if px.len() < (r.w * r.h) as usize { return; }
+        let p = self.pixels();
+        for y in v.y..v.bottom() { let from = ((y - r.y) * r.w + v.x - r.x) as usize; p[(y * w + v.x) as usize..(y * w + v.right()) as usize].copy_from_slice(&px[from..from + v.w as usize]); }
+    }
+    /// Its line shines as far as `glow`. A line graph, with a tinted area below it if asked, newest sample at the right edge.
+    pub fn graph(&mut self, r: R, data: &[f32], slots: usize, max: f32, c: u32, area: bool, glow: f32) {
         if data.len() < 2 { return; }
         let (v, w) = (r.and(self.clip), self.w);
         let step = r.w as f32 / (slots - 1) as f32;
@@ -157,11 +164,12 @@ impl Canvas {
             let (a, b) = (at(i), at(i + 1));
             let ly = a + (b - a) * (f - i as f32).min(1.0);
             let t = half * (1.0 + ((b - a) / step).powi(2)).sqrt(); // keeps steep lines as thick as flat ones
-            let (from, to) = ((ly - t - 1.0) as i32, if area { v.bottom() } else { (ly + t + 2.0) as i32 });
+            let (from, to) = ((ly - t - 1.0 - glow) as i32, if area { v.bottom() } else { (ly + t + 2.0 + glow) as i32 });
             for y in from.max(v.y)..to.min(v.bottom()) {
                 let d = y as f32 + 0.5 - ly;
                 let k = (y * w + x) as usize;
                 if area && d > 0.0 { p[k] = blend(c, p[k], 46); }
+                if glow > 0.0 { let g = 1.0 - (d.abs() - t).max(0.0) / glow; if g > 0.0 { p[k] = blend(c, p[k], (g * g * 90.0) as u32); } }
                 let cov = (t + 0.5 - d.abs()).clamp(0.0, 1.0);
                 if cov > 0.0 { p[k] = blend(c, p[k], (cov * 255.0) as u32); }
             }

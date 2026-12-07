@@ -395,7 +395,7 @@ mod tests {
     fn a_start_as_task_manager_obeys_nothing_else() {
         let left = |a: &str| { let mut v: Vec<String> = a.split(' ').map(String::from).collect(); (instead(&mut v), v[1..].join(" ")) };
         for first in ["--instead", "C:\\Windows\\System32\\Taskmgr.exe", "taskmgr.exe"] {
-            for bad in ["--shot C:\\x", "--replace off", "--startup off 00", "--service stop 00", "--install 0 1 1", "--remove 0", "--uninstall --quiet", "--setup", "--original", "--bench", "--again", "--history", "--network", "--selftest", "/4"] {
+            for bad in ["--shot C:\\x", "--replace off", "--startup off 00", "--service stop 00", "--install 0 1 1", "--remove 0", "--uninstall --quiet", "--setup", "--original", "--bench", "--again", "--history", "--network", "--settings", "--locks C:\\x", "--locking C:\\x", "--selftest", "/4"] {
                 assert_eq!(left(&format!("saihai.exe {first} {bad}")), (true, String::new()));
             }
         }

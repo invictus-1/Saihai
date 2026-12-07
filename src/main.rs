@@ -7,6 +7,7 @@ mod gpu;
 mod history;
 mod icons;
 mod info;
+mod locks;
 mod net;
 mod perf;
 mod replace;
@@ -189,6 +190,7 @@ fn load(a: &mut App) -> (Option<R>, bool) {
             "table6" => a.grids[6] = Grid::load(TABLES[6], v),
             "top" => a.top = v == "1",
             "tray" => a.tray = v == "1",
+            "one" => a.one = v == "1",
             "zoom" => a.zoom = v.parse().unwrap_or(100).clamp(100, 200),
             "gb" => ui::set_gb(v == "1"),
             "exact" => for (e, c) in a.exact.iter_mut().zip(v.chars()) { *e = c == '1'; },
@@ -213,7 +215,7 @@ unsafe fn save(h: HWND) {
     GetMonitorInfoW(MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST), &mut m);
     let (dx, dy) = (m.rcWork.left - m.rcMonitor.left, m.rcWork.top - m.rcMonitor.top);
     let max = (p.showCmd == SW_SHOWMAXIMIZED as u32 || p.flags & WPF_RESTORETOMAXIMIZED != 0) as u8;
-    let text = with(h, |a| format!("theme={}\ncols=2\ndeep={}\ntop={}\ntray={}\nzoom={}\ngb={}\nexact={}\nspan={}\nmax={max}\nrect={},{},{},{}\n{}", THEMES[a.theme].id, a.deep as u8, a.top as u8, a.tray as u8, a.zoom, ui::in_gb() as u8, a.exact.map(|e| if e { '1' } else { '0' }).iter().collect::<String>(), a.past.span as u8, r.left + dx, r.top + dy, r.right - r.left, r.bottom - r.top, a.grids.iter().enumerate().map(|(i, g)| format!("table{i}={}\n", g.save())).collect::<String>()));
+    let text = with(h, |a| format!("theme={}\ncols=2\ndeep={}\ntop={}\ntray={}\none={}\nzoom={}\ngb={}\nexact={}\nspan={}\nmax={max}\nrect={},{},{},{}\n{}", THEMES[a.theme].id, a.deep as u8, a.top as u8, a.tray as u8, a.one as u8, a.zoom, ui::in_gb() as u8, a.exact.map(|e| if e { '1' } else { '0' }).iter().collect::<String>(), a.past.span as u8, r.left + dx, r.top + dy, r.right - r.left, r.bottom - r.top, a.grids.iter().enumerate().map(|(i, g)| format!("table{i}={}\n", g.save())).collect::<String>()));
     if let (Some(f), Some(t)) = (settings_file(), text) {
         put(f, t);
     }
@@ -224,6 +226,10 @@ fn xy(l: LPARAM) -> (i32, i32) { (l as i16 as i32, (l >> 16) as i16 as i32) }
 unsafe fn client(h: HWND, l: LPARAM) -> (i32, i32) { let (x, y) = xy(l); let mut p = POINT { x, y }; ScreenToClient(h, &mut p); (p.x, p.y) }
 const TICK: usize = 1;
 const WM_COME: u32 = WM_APP + 2;
+const LOCKING: usize = 0x5341_4901;
+const LONGEST: usize = 32_767;
+/// Opens the page a start asked for.
+fn turn_to(a: &mut App, page: usize) { if let Some(p) = match page { 1 => Some(Page::Startup), 2 => Some(Page::Settings), _ => None } { a.act(Act::No); a.go_page(p); } }
 
 unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let down = |k: u16| GetKeyState(k as i32) < 0;
@@ -296,7 +302,16 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             return 0;
         }
         // From a second start. It may have fewer rights than this window, and then it cannot restore it itself.
-        WM_COME => { if wp == 1 { with(h, |a| a.go_page(Page::Startup)); redraw(h); } come(h); return 0; }
+        WM_COME => { if wp != 0 { with(h, |a| turn_to(a, wp)); redraw(h); } come(h); return 0; }
+        // The same, with a path. Any program can send this, so it is only ever looked at.
+        WM_COPYDATA if lp != 0 => {
+            let d = &*(lp as *const windows_sys::Win32::System::DataExchange::COPYDATASTRUCT);
+            if d.dwData != LOCKING || d.lpData.is_null() || d.cbData as usize > LONGEST * 2 { return 0; }
+            let u: Vec<u16> = std::slice::from_raw_parts(d.lpData as *const u8, d.cbData as usize).chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
+            with(h, |a| a.open_locks(&String::from_utf16_lossy(&u)));
+            redraw(h);
+            return 1;
+        }
         WM_TRAY => {
             match lp as u32 & 0xffff {
                 NIN_SELECT | KEYSELECT => come(h),
@@ -383,16 +398,19 @@ fn main() {
     if let Some(i) = args.iter().position(|a| a == "--startup") { std::process::exit(!startup::from_args(&args[i + 1..]) as i32); }
     if let Some(i) = args.iter().position(|a| a == "--service") { std::process::exit(services::from_args(&args[i + 1..]) as i32); }
     // Helpers that read what Windows does not document: if one ever crashes, it does so quietly.
-    if args.get(1).is_some_and(|a| a == "--history" || a == "--network") { unsafe { SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX); } }
+    if args.get(1).is_some_and(|a| a == "--history" || a == "--network" || a == locks::HELP) { unsafe { SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX); } }
     if args.get(1).is_some_and(|a| a == "--history") { std::process::exit(history::write(&mut std::io::stdout()).is_none() as i32); }
     if args.get(1).is_some_and(|a| a == "--network") { std::process::exit(net::write().is_none() as i32); }
+    if args.get(1).is_some_and(|a| a == locks::HELP) { std::process::exit(args.get(2).and_then(|p| locks::write(p)).is_none() as i32); }
     if args.get(1).is_some_and(|a| a == run::RUN) { std::process::exit(run::from_args(&args[2..]) as i32); }
     if let Some(i) = args.iter().position(|a| a == "--shot-setup") { let dir = PathBuf::from(args.get(i + 1).map_or("shots", |s| s)); let _ = std::fs::create_dir_all(&dir); println!("{:.2} ms a frame", setup::window::shots(&dir)); return; }
     if let Some(code) = setup::from_args(&args) { std::process::exit(code as i32); }
     if let Some(m) = std::env::current_exe().ok().and_then(|e| setup::mode(&args[1..], &e)) { std::process::exit(setup::window::run(m, has("--quiet"))); }
     let bench = has("--bench");
     BENCH.store(bench, Relaxed);
-    let page = args.iter().any(|a| a.eq_ignore_ascii_case("/startup")); // Windows' notices ask for this page
+    // Windows' notices ask for the Startup page, the 生活 hub for Settings.
+    let page = if args.iter().any(|a| a.eq_ignore_ascii_case("/startup")) { 1 } else if has("--settings") { 2 } else { 0 };
+    let locking = args.iter().position(|a| a == locks::ASK).map(|i| args.get(i + 1).cloned().unwrap_or_default());
     if has(replace::ORIGINAL) { replace::task_manager(false); return; }
     if instead { if replace::second_hop() { return; } replace::net(); }
     let fail = |s: &str| cfg!(debug_assertions) && std::env::args().collect::<Vec<_>>().windows(2).any(|a| a[0] == "--fail" && a[1] == s); // to test the net
@@ -410,7 +428,12 @@ fn main() {
             let mut pid = 0;
             GetWindowThreadProcessId(h, &mut pid);
             AllowSetForegroundWindow(pid);
-            PostMessageW(h, WM_COME, page as usize, 0);
+            if let Some(p) = &locking {
+                let u: Vec<u16> = p.encode_utf16().take(LONGEST).collect();
+                let d = windows_sys::Win32::System::DataExchange::COPYDATASTRUCT { dwData: LOCKING, cbData: u.len() as u32 * 2, lpData: u.as_ptr() as *mut _ };
+                SendMessageTimeoutW(h, WM_COPYDATA, 0, &d as *const _ as LPARAM, SMTO_ABORTIFHUNG, 3000, null_mut());
+            }
+            PostMessageW(h, WM_COME, page, 0);
             SetForegroundWindow(h);
             return;
         }
@@ -440,7 +463,7 @@ fn main() {
         }).unwrap_or(R::new(work.left + (ww - dw) / 2, work.top + (wh - dh) / 2, dw, dh));
         let h = CreateWindowExW(if app.top { WS_EX_TOPMOST } else { 0 }, CLASS, w!("Saihai"), WS_OVERLAPPEDWINDOW | if max { WS_MAXIMIZE } else { 0 }, r.x, r.y, r.w, r.h, null_mut(), null_mut(), inst, null());
         if h.is_null() { if instead { replace::task_manager(false); } return; }
-        for m in [WM_COME, WM_TRAY, taskbar_made()] { ChangeWindowMessageFilterEx(h, m, MSGFLT_ALLOW, null_mut()); }
+        for m in [WM_COME, WM_TRAY, WM_COPYDATA, taskbar_made()] { ChangeWindowMessageFilterEx(h, m, MSGFLT_ALLOW, null_mut()); }
         let (most, dpi) = zoom_most(h);
         app.zoom_most = most;
         let scale = dpi * app.zoom.min(most.max(100)) as f32 / 100.0;
@@ -451,7 +474,8 @@ fn main() {
         let made = age();
         app.workers = Some(info::Workers::start(h));
         app.tick();
-        if page { app.go_page(Page::Startup); }
+        turn_to(&mut app, page);
+        if let Some(p) = &locking { app.open_locks(p); }
         let sampled = age();
         APP.with(|a| *a.borrow_mut() = Some(app));
         frame_colors(h);
@@ -564,6 +588,9 @@ fn shots(dir: PathBuf, fake: bool) {
     }
     let snap = |a: &mut App, name: &str| { a.render(); a.render(); a.cv.png(&dir.join(format!("{name}.png"))); };
     snap(&mut a, "standard");
+    a.act(Act::Set(ui::Set::One));
+    snap(&mut a, "one-list");
+    a.act(Act::Set(ui::Set::One));
     a.deep = true;
     a.cv.resize(1422 + 588, 960);
     snap(&mut a, "deep-empty");
@@ -692,7 +719,10 @@ fn shots(dir: PathBuf, fake: bool) {
         a.fake_cores(16);
         snap(&mut a, "cores");
         a.act(Act::No);
-        for i in 1..THEMES.len() { a.theme = i; a.act(Act::Page(Page::Links)); snap(&mut a, &format!("links-{}", THEMES[i].id)); a.act(Act::Spikes); snap(&mut a, &format!("spikes-{}", THEMES[i].id)); a.act(Act::No); }
+        demo::locks(&mut a);
+        snap(&mut a, "locks");
+        a.act(Act::No);
+        for i in 1..THEMES.len() { a.theme = i; a.act(Act::Page(Page::Links)); snap(&mut a, &format!("links-{}", THEMES[i].id)); a.act(Act::Spikes); snap(&mut a, &format!("spikes-{}", THEMES[i].id)); demo::locks(&mut a); snap(&mut a, &format!("locks-{}", THEMES[i].id)); a.act(Act::No); }
         a.theme = 0;
     }
     a.act(Act::Page(Page::Performance));

@@ -183,6 +183,8 @@ pub enum Msg {
     Dumped(String, Result<String, String>),
     /// What came of turning the Task Manager switch.
     Replaced(&'static str),
+    /// Which question, and what uses the file or folder.
+    Locks(u32, crate::locks::Found),
     /// Whether Saihai was started again as administrator.
     Restarted(bool),
     /// What starts at sign-in, and whether Windows' record of the last one could be read.

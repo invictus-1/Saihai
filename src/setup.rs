@@ -22,6 +22,8 @@ pub const WM_STEP: u32 = WM_APP + 3;
 pub const STEPS: usize = 4;
 const ENTRY: &str = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Saihai";
 
+const MENUS: [&str; 2] = ["SOFTWARE\\Classes\\*\\shell\\Saihai", "SOFTWARE\\Classes\\Directory\\shell\\Saihai"];
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode { Install, Remove }
 
@@ -76,6 +78,7 @@ pub fn install(h: HWND, place: bool, desktop: bool) -> u32 {
     }
     step(h, 2);
     if !entry(HKEY_LOCAL_MACHINE, ENTRY, &exe) { return ENTRY_FAILED; }
+    for k in MENUS { menu(HKEY_LOCAL_MACHINE, k, &exe); } // Saihai works without
     step(h, 3);
     let code = match replace::state() {
         State::Other(_) => if place { replace::TAKEN } else { replace::DONE },
@@ -98,6 +101,7 @@ pub fn remove(h: HWND) -> u32 {
     step(h, 1);
     close_open();
     for l in links().into_iter().flatten() { let _ = std::fs::remove_file(l); }
+    for k in MENUS { unsafe { RegDeleteTreeW(HKEY_LOCAL_MACHINE, wide(k).as_ptr()); } }
     step(h, 2);
     if !exe.parent().is_some_and(|d| vacate(d, &windows().join("Temp"))) { return replace::COPY; }
     step(h, 3);
@@ -119,6 +123,14 @@ fn vacate(dir: &Path, aside: &Path) -> bool {
     }
     let _ = std::fs::remove_dir(dir);
     !dir.join("saihai.exe").exists()
+}
+
+/// "What's locking this?" when a file or a folder is right-clicked.
+fn menu(root: HKEY, key: &str, exe: &Path) -> bool {
+    let put = |key: &str, name: &str, s: &str| { let v = wide(s); unsafe { RegSetKeyValueW(root, wide(key).as_ptr(), wide(name).as_ptr(), REG_SZ, v.as_ptr() as *const _, v.len() as u32 * 2) == 0 } };
+    let x = exe.to_string_lossy();
+    // For one thing at a time: with several chosen, Windows would start Saihai for each.
+    put(key, "MUIVerb", "What's locking this?") && put(key, "Icon", &format!("\"{x}\"")) && put(key, "MultiSelectModel", "Single") && put(&format!("{key}\\command"), "", &format!("\"{x}\" {} \"%1\"", crate::locks::ASK))
 }
 
 /// What Windows lists under Installed apps.

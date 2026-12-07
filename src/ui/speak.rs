@@ -41,7 +41,7 @@ impl App {
             Act::No => b("Cancel", "Esc"),
             Act::Run => b("Run new task", "Alt+N"),
             Act::Spikes => b("What just spiked", "Ctrl+H"),
-            Act::Theme(_) | Act::Pick(_) | Act::Row(_) | Act::User(_) | Act::Group(_) | Act::Start(_) | Act::Svc(_) | Act::Past(_) | Act::Dev(_) | Act::Set(_) | Act::Link(_) | Act::Item(_) => None,
+            Act::Theme(_) | Act::Pick(_) | Act::Row(_) | Act::User(_) | Act::Group(_) | Act::Start(_) | Act::Svc(_) | Act::Past(_) | Act::Dev(_) | Act::Set(_) | Act::Link(_) | Act::Item(_) | Act::Rest => None,
             Act::Twist(_) | Act::UserTwist(_) | Act::StartTurn(Some(_)) => None, // the other half of a row
             Act::Edge(..) | Act::Slide(_) | Act::Bar(_) | Act::Shade => None,
             Act::Columns(_) | Act::Toggle(..) | Act::Reset(_) | Act::EndAll | Act::Priority(_) | Act::Go(_) | Act::Folder | Act::Properties | Act::Eco(_) | Act::Cores | Act::Dump => None, // only in menus
@@ -177,10 +177,12 @@ impl App {
                     let at = Some((0, y, h));
                     y += h;
                     let cells = |r: &Row, only: bool| spell(cols.iter().filter(|c| !only || matches!(c, Col::Cpu | Col::Mem | Col::Io | Col::Net | Col::Gpu | Col::GpuMem)).map(|c| (table::label(tb, *c), self.cell(r, *c))).collect());
+                    let sums = |r: &Row, rest: bool| spell(cols.iter().map(|c| (table::label(tb, *c), self.sum_of(r, *c, rest))).filter(|c| !c.1.is_empty()).collect());
                     match l {
-                        Line::Head(g, n) => {
+                        Line::Rest(r) => v.push((Node::new(id("rest"), Role::Row, format!("Everything else{}", sums(r, true)), R::default()), Act::Rest, None, at)),
+                        Line::Head(g, n, r) => {
                             let name = match g { Group::App => "Apps", Group::Background => "Background", Group::Windows => "Windows" };
-                            v.push((Node { open: Some(!self.shut.contains(g) || !self.filter.is_empty()), ..Node::new(id(("group", name)), Role::Row, format!("{name}, group of {n}"), R::default()) }, Act::Group(*g), None, at));
+                            v.push((Node { open: Some(!self.shut.contains(g) || !self.filter.is_empty()), ..Node::new(id(("group", name)), Role::Row, format!("{name}, group of {n}{}", sums(r, false)), R::default()) }, Act::Group(*g), None, at));
                         }
                         Line::User(i, r) => if let Some(u) = self.users.all.get(*i) {
                             let name = format!("{}, {}, {}{}", u.called(), u.status(), plural(r.kids, "process", "processes"), cells(r, true));
@@ -226,7 +228,7 @@ impl App {
             }
         }
         // One pass over what is on screen, instead of a search for every row.
-        let seen: Vec<(R, Act)> = self.hits.iter().filter(|h| matches!(h.1, Act::Row(_) | Act::User(_) | Act::Group(_) | Act::Start(_) | Act::Svc(_) | Act::Past(_) | Act::Link(_))).copied().collect();
+        let seen: Vec<(R, Act)> = self.hits.iter().filter(|h| matches!(h.1, Act::Row(_) | Act::User(_) | Act::Group(_) | Act::Rest | Act::Start(_) | Act::Svc(_) | Act::Past(_) | Act::Link(_))).copied().collect();
         let (n, mut left) = (v.len() as i32, seen.len());
         for (i, (mut node, a, more, at)) in v.into_iter().enumerate() {
             if left > 0 { if let Some(s) = seen.iter().find(|s| s.1 == a) { node.r = s.0; left -= 1; } }

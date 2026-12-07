@@ -1,7 +1,9 @@
 //! Everything on screen: the list, the Deep inspector, and what clicks and keys do to them.
 //! Drawn in one pass per change; each thing that can be clicked records its rectangle as it is drawn.
+mod dress;
 mod history_page;
 mod links_page;
+mod locks_sheet;
 mod net_use;
 mod perf_page;
 mod services_page;
@@ -41,7 +43,7 @@ pub const RAIL: f32 = 48.0;
 const TABS: [(Tab, &str); 5] = [(Tab::Overview, "Overview"), (Tab::Threads, "Threads"), (Tab::Modules, "Modules"), (Tab::Handles, "Handles"), (Tab::Network, "Network")];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Act { Min, Max, Close, Deep, Pause, End, Themes, Theme(usize), Filter, Sort(Table, Col), Edge(Table, Col), Slide(Table), Columns(Table), Toggle(Table, Col), Reset(Table), Pick(usize), EndAll, Priority(u32), Go(Page), Folder, Properties, Svc(usize), Serve(Do), User(u32), UserTwist(u32), Leave(bool), Past(usize), Span(Span), Group(Group), Row(Key), Twist(Key), Tab(Tab), Yes, No, Bar(usize), Shade, Page(Page), Dev(usize), Set(Set), Start(usize), StartTurn(Option<usize>), Run, Spikes, /** Something in a sheet. */ Item(usize), Link(u64), Eco(bool), Cores, Dump }
+pub enum Act { Min, Max, Close, Deep, Pause, End, Themes, Theme(usize), Filter, Sort(Table, Col), Edge(Table, Col), Slide(Table), Columns(Table), Toggle(Table, Col), Reset(Table), Pick(usize), EndAll, Priority(u32), Go(Page), Folder, Properties, Svc(usize), Serve(Do), User(u32), UserTwist(u32), Leave(bool), Past(usize), Span(Span), Group(Group), Row(Key), Twist(Key), Tab(Tab), Yes, No, Bar(usize), Shade, Page(Page), Dev(usize), Set(Set), Start(usize), StartTurn(Option<usize>), Run, Spikes, /** Something in a sheet. */ Item(usize), Link(u64), Eco(bool), Cores, Dump, /** What belongs to no program in the list. */ Rest }
 
 pub enum After { Quit, Grow(bool), Command(u32), Title, Properties(String), Top(bool), /** The size of everything changed. */ Zoom }
 /// Stands for the inside of a dialog, where the other numbers are scroll bars.
@@ -49,7 +51,7 @@ const DIALOG: usize = 99;
 
 #[derive(Clone)]
 pub struct Row { pub key: Key, depth: i32, kids: usize, open: bool, group: Group, cpu: f32, mem: u64, io: f64, down: f64, up: f64, gpu: f32, gmem: u64, engine: String, threads: u32, handles: u32, status: Status }
-pub enum Line { Head(Group, usize), /** A person, by place, with what all of theirs uses. */ User(usize, Row), Proc(Row) }
+pub enum Line { /** With what all of the group uses. */ Head(Group, usize, Row), /** What the totals have and no program in the list does. */ Rest(Row), /** A person, by place, with what all of theirs uses. */ User(usize, Row), Proc(Row) }
 
 #[derive(Default)]
 pub struct Named { pub title: String, /** In small letters. */ pub path: String, /** The same as Windows writes it. */ pub file: String, pub company: String, /** Only read for columns that show it. */ pub own: Option<Own>, pub asked: bool, pub services: Vec<String>, pub icon: Option<Arc<Icon>> }
@@ -67,7 +69,7 @@ pub struct Det {
     pub pending: bool,
 }
 pub struct Confirm { title: String, body: String, /** What the button says. */ verb: &'static str, what: What, yes: bool }
-pub enum What { End(Vec<Key>, String), Admin, Serve(String, Do), /** A session: sign out, or only disconnect. */ Leave(u32, bool), /** Restart Windows Explorer. */ Explorer(Key), /** Open the folder a file is in. */ Show(String) }
+pub enum What { End(Vec<Key>, String), Admin, Serve(String, Do), /** A session: sign out, or only disconnect. */ Leave(u32, bool), /** Programs in the way of this file, as in End. */ EndLocks(Vec<Key>, String, String), /** Restart Windows Explorer. */ Explorer(Key), /** Open the folder a file is in. */ Show(String) }
 
 /// One entry in the inspector.
 enum It { Head(String), Say(Option<(&'static str, u32)>, String), Note(String), Figures, Graph, Kv(&'static str, String, bool), Two(String, String, String), Cores(Vec<f32>, Vec<bool>), Bars(Vec<f32>, u32, &'static str, String) }
@@ -107,6 +109,11 @@ pub struct App {
     pub top: bool,
     /// Closing the window leaves Saihai in the notification area.
     pub tray: bool,
+    /// All processes in one list, instead of apps, background and Windows apart.
+    pub one: bool,
+    /// Where the line for everything else was.
+    rest_at: usize,
+    dress: dress::Dress,
     /// GPU use by process, while a column shows it.
     pub gpu: Option<Gpus>,
     pub net: Net,
@@ -180,7 +187,7 @@ impl App {
     pub fn new(scale: f32) -> App {
         App {
             page: Page::Processes, set: Settings::default(), starts: Starts::default(), devs: vec![], dev: String::new(), cards: R::default(), body: R::default(),
-            cv: Canvas::new(scale), sys: Sys::default(), names: HashMap::new(), workers: None, theme: 0, deep: false, paused: false, grids: TABLES.map(Grid::new), wide: 0, pull: None, pop: None, svcs: Svcs::default(), users: Users::default(), past: History::default(), links: Links::default(), spikes: Default::default(), sheet: None, tip: None, zoom: 100, zoom_most: 200, top: false, tray: false, gpu: None, net: Net::default(), exact: [false; 3], sel: None, filter: String::new(),
+            cv: Canvas::new(scale), sys: Sys::default(), names: HashMap::new(), workers: None, theme: 0, deep: false, paused: false, grids: TABLES.map(Grid::new), wide: 0, pull: None, pop: None, svcs: Svcs::default(), users: Users::default(), past: History::default(), links: Links::default(), spikes: Default::default(), sheet: None, tip: None, zoom: 100, zoom_most: 200, top: false, tray: false, one: false, rest_at: 0, dress: Default::default(), gpu: None, net: Net::default(), exact: [false; 3], sel: None, filter: String::new(),
             tab: Tab::Overview, det: Det::default(), open: HashSet::new(), shut: HashSet::new(), lines: vec![], tree: Tree { roots: vec![], kids: HashMap::new() }, order: HashMap::new(), hits: vec![], ring: None, spoken: vec![], totals: vec![], side_items: vec![], line: String::new(), empty: String::new(),
             mouse: (-1, -1), hot: None, press: None, moved: None, table: R::default(), follow: false, side: R::default(), scroll: [(0.0, 0.0, 0); 9], drag: None, smooth: true, confirm: None, menu: false, toast: None,
             after: vec![], maximized: false, focused: true, me: std::process::id(),
@@ -286,6 +293,7 @@ impl App {
                 Msg::HistoryEnd(ok) => { self.history_end(ok); list |= self.page == Page::History; continue; }
                 Msg::HistoryIcons(v) => { self.got_icons(v); list |= self.page == Page::History; continue; }
                 Msg::Links(v) => { self.got_links(v); list |= self.page == Page::Links; continue; }
+                Msg::Locks(n, f) => { self.got_locks(n, f); list = true; continue; }
                 Msg::Ran(what, r) => { self.ran(what, r); list = true; continue; }
                 Msg::Did(s) => { self.say(s); list = true; continue; }
                 Msg::Dumped(name, r) => { self.dumped(name, r); list = true; continue; }
@@ -348,7 +356,7 @@ impl App {
             v.into_iter().map(|r| r.1).collect()
         };
         let any = |k: Key| want.is_empty() || self.tree.all(k).into_iter().any(&hit);
-        let mut lines = vec![];
+        let (mut lines, mut rest_at) = (vec![], 0);
         // Rows with whatever is open below them.
         let walk = |roots: Vec<Row>, lines: &mut Vec<Line>| {
             let mut stack: Vec<Row> = roots.into_iter().rev().collect();
@@ -377,17 +385,39 @@ impl App {
         } else if self.page == Page::Details {
             let all = self.tree.roots.iter().flat_map(|r| self.tree.all(r.0).into_iter().map(|k| (k, r.1)));
             lines.extend(sorted(all.filter(|k| hit(k.0)).map(|(k, g)| self.sum(k, &[k], g)).collect()).into_iter().map(Line::Proc));
-        } else { for g in [Group::App, Group::Background, Group::Windows] {
+        } else if self.one {
+            walk(sorted(self.tree.roots.iter().filter(|r| any(r.0)).map(|r| total(r.0, r.1, 0)).collect()), &mut lines);
+            if let Some(r) = self.remains() {
+                // Among the others by size, and like them still while the pointer is busy over the list.
+                let of = |r: &Row| match sort { Col::Cpu => r.cpu as f64, Col::Mem => r.mem as f64, Col::Net => r.down + r.up, Col::Down => r.down, Col::Up => r.up, _ => -1.0 };
+                let end = lines.len();
+                rest_at = if hold { self.rest_at.min(end) } else if !desc { end } else { lines.iter().position(|l| matches!(l, Line::Proc(p) if p.depth == 0 && of(p) < of(&r))).unwrap_or(end) };
+                lines.insert(rest_at, Line::Rest(r));
+            }
+        } else {
+            for g in [Group::App, Group::Background, Group::Windows] {
             let roots = sorted(self.tree.roots.iter().filter(|r| r.1 == g && any(r.0)).map(|r| total(r.0, g, 0)).collect());
             if roots.is_empty() { continue; }
-            lines.push(Line::Head(g, roots.len()));
+            let all: Vec<Key> = roots.iter().flat_map(|r| self.tree.all(r.key)).collect();
+            lines.push(Line::Head(g, roots.len(), self.sum(all[0], &all, g)));
             if self.shut.contains(&g) && want.is_empty() { continue; }
             walk(roots, &mut lines);
-        } }
+            }
+            lines.extend(self.remains().map(Line::Rest));
+        }
+        self.rest_at = rest_at;
         self.order = lines.iter().enumerate().filter_map(|(i, l)| match l { Line::Proc(r) => Some((r.key, i)), _ => None }).collect();
         self.lines = lines;
         self.scroll[0].2 = self.lines.iter().map(|l| self.line_h(l)).sum::<i32>() + self.cv.px(8.0);
         self.bound();
+    }
+    /// What the PC uses and no process in the list accounts for, so that everything adds up: interrupts, programs that
+    /// came and went between two looks, and memory that is shared or Windows' own.
+    fn remains(&self) -> Option<Row> {
+        let all: Vec<Key> = self.sys.procs.keys().filter(|k| k.0 != 0).copied().collect();
+        let k = *all.first().filter(|_| self.filter.is_empty() && self.sys.samples > 1)?;
+        let (s, n) = (self.sum(k, &all, Group::Windows), self.net.total.unwrap_or_default());
+        Some(Row { cpu: (self.sys.cpu - s.cpu).max(0.0), mem: self.sys.used.saturating_sub(s.mem), down: (n.0 - s.down).max(0.0), up: (n.1 - s.up).max(0.0), ..s })
     }
     /// A row for `k` that adds up everything in `all`.
     fn sum(&self, k: Key, all: &[Key], group: Group) -> Row {
@@ -404,7 +434,7 @@ impl App {
         }
         r
     }
-    fn line_h(&self, l: &Line) -> i32 { self.cv.px(if matches!(l, Line::Head(..)) { GROUP } else { ROW }) }
+    fn line_h(&self, l: &Line) -> i32 { self.cv.px(if matches!(l, Line::Head(..) | Line::Rest(_)) { GROUP } else { ROW }) }
 
     // ---- scrolling ----
 
@@ -469,9 +499,12 @@ impl App {
     fn target(&self) -> Option<Row> {
         if self.page != Page::Links { return self.row().cloned(); }
         let k = self.link_key()?;
+        Some(self.sum(k, &[k], self.group_of(k)))
+    }
+    fn group_of(&self, k: Key) -> Group {
         let mut up = k;
         for _ in 0..64 { match self.tree.kids.iter().find(|t| t.1.contains(&up)) { Some(t) => up = *t.0, None => break } }
-        Some(self.sum(k, &[k], self.tree.roots.iter().find(|r| r.0 == up).map_or(Group::Windows, |r| r.1)))
+        self.tree.roots.iter().find(|r| r.0 == up).map_or(Group::Windows, |r| r.1)
     }
     /// A closed row stands for everything inside it.
     fn reach(&self, r: &Row) -> Vec<Key> { if !r.open && !matches!(self.page, Page::Details | Page::Links) { self.tree.all(r.key) } else { vec![r.key] } }
@@ -599,7 +632,7 @@ impl App {
             Act::Row(k) => self.select(k),
             Act::Twist(k) => self.twist(k),
             Act::Tab(t) => if self.tab != t { self.tab = t; self.scroll[1] = (0.0, 0.0, 0); self.inspect(); },
-            Act::Yes => if let Some(c) = self.confirm.take() { match c.what { What::Admin => self.restart_as_admin(), What::End(keys, name) => self.finish(&keys, name), What::Serve(name, what) => self.served(name, what), What::Leave(s, out) => self.left(s, out), What::Show(f) => show_file(&f), What::Explorer(k) => if let Some(w) = &self.workers { w.later(move || Msg::Did(crate::run::restart_explorer(k).map_or_else(|e| e, |_| "Windows Explorer was restarted.".into()))); } } },
+            Act::Yes => if let Some(c) = self.confirm.take() { match c.what { What::Admin => self.restart_as_admin(), What::End(keys, name) => self.finish(&keys, name), What::EndLocks(keys, name, path) => { self.finish(&keys, name); if self.confirm.is_none() { self.open_locks(&path); } } What::Serve(name, what) => self.served(name, what), What::Leave(s, out) => self.left(s, out), What::Show(f) => show_file(&f), What::Explorer(k) => if let Some(w) = &self.workers { w.later(move || Msg::Did(crate::run::restart_explorer(k).map_or_else(|e| e, |_| "Windows Explorer was restarted.".into()))); } } },
             Act::Run => self.open_run(),
             Act::Spikes => self.open_spikes(),
             Act::Item(i) => self.press_item(i),
@@ -607,6 +640,7 @@ impl App {
             Act::Eco(on) => self.set_eco(on),
             Act::Cores => self.open_cores(),
             Act::Dump => self.dump_it(),
+            Act::Rest => self.say("Interrupts, programs that came and went within a second, and memory Windows uses or programs share.".into()),
             Act::No | Act::Shade => { self.confirm = None; self.menu = false; self.pop = None; self.sheet = None; }
             Act::Bar(i) => if let Some(s) = self.scroll.get(i) { self.drag = Some((i, self.mouse.1, s.0)); },
         }
@@ -795,9 +829,12 @@ impl App {
         let p = move |v: f32| (v * k1).round() as i32;
         let (p8, p14, p16, p46) = (p(8.0), p(14.0), p(16.0), p(46.0));
         let rail = p(RAIL);
-        self.cv.text_c(F::Logo, R::new(0, 0, rail, r.h), if self.focused { t.accent_ink } else { t.ink_muted }, "采配");
+        let (ground, ink, logo) = self.title_colors();
+        if ground != t.bg { self.cv.fill(r, ground); }
+        self.cv.text_c(F::Logo, R::new(0, 0, rail, r.h), logo, "采配");
         let caps = r.right() - 3 * p46;
         let f = R::new(rail + p16, p(6.0), p(280.0).min(caps - rail - p16 - p(24.0)), r.h - p(12.0));
+        self.draw_motif(R::new(f.right() + p16, 0, caps - f.right() - p16, r.h));
         self.hit(f, Act::Filter);
         let rad = self.rad(6.0);
         self.cv.boxed(f, rad, t.surface_sunken, if self.filter.is_empty() { t.line } else { t.accent });
@@ -813,7 +850,7 @@ impl App {
             let b = R::new(caps + i as i32 * p46, 0, p46, r.h);
             let hot = self.hit(b, a);
             if hot { self.cv.fill(b, if a == Act::Close { t.danger_fill } else { t.surface_raised }); }
-            self.cv.icon(s, b.x + (b.w - p14) / 2, (b.h - p14) / 2, p14, if hot && a == Act::Close { t.on_danger } else if self.focused { t.ink } else { t.ink_muted });
+            self.cv.icon(s, b.x + (b.w - p14) / 2, (b.h - p14) / 2, p14, if hot && a == Act::Close { t.on_danger } else if hot { t.ink } else { ink });
         }
     }
 
@@ -932,7 +969,7 @@ impl App {
             let h = self.line_h(l);
             if y + h > v.y && y < v.bottom() {
                 let r = R::new(v.x, y, v.w, h);
-                match l { Line::Head(g, n) => self.draw_group(r, *g, *n), Line::User(i, row) => self.draw_user(r, *i, row), Line::Proc(row) => self.draw_row(r, row) }
+                match l { Line::Head(g, n, sum) => { self.draw_group(r, *g, *n); self.draw_sums(r, sum, false); } Line::Rest(sum) => { self.draw_rest(r); self.draw_sums(r, sum, true); } Line::User(i, row) => self.draw_user(r, *i, row), Line::Proc(row) => self.draw_row(r, row) }
             }
             y += h;
         }
@@ -961,6 +998,34 @@ impl App {
         let w = self.cv.text(F::Bold, tr, t.accent_ink, name) + tr.x + self.cv.px(8.0);
         let w = w + self.cv.text(F::Body, R::new(w, tr.y, p16 * 4, tr.h), t.ink_muted, &n.to_string());
         if hot || shut { self.cv.icon(if shut { ic::RIGHT } else { ic::DOWN }, w + self.cv.px(6.0), tr.y + (tr.h - p12) / 2, p12, t.ink_muted); }
+    }
+    fn draw_rest(&mut self, r: R) {
+        let (t, p16, p4) = (self.th(), self.cv.px(16.0), self.cv.px(4.0));
+        let hot = self.hit(r.and(self.table), Act::Rest);
+        self.cv.text(F::Bold, R::new(r.x + p16, r.y + p4, r.w - p16 * 2, r.h - p4), if hot { t.ink } else { t.ink_muted }, "Everything else");
+    }
+    /// The figures of a whole group, in the columns where adding up means something.
+    fn draw_sums(&mut self, r: R, row: &Row, rest: bool) {
+        let (t, tb, p8, p4) = (self.th(), self.list_table(), self.cv.px(8.0), self.cv.px(4.0));
+        let side = self.beside(tb, r);
+        let old = self.cv.clip(side);
+        for (c, cr) in self.cols(tb, r) {
+            let s = self.sum_of(row, c, rest);
+            if !s.is_empty() { self.cv.fill(cr, t.surface); self.cv.text_r(F::Num, R::new(cr.x + p8, cr.y + p4, cr.w - p8 * 2, cr.h - p4), t.ink_muted, &s); }
+        }
+        self.cv.unclip(old);
+    }
+    fn sum_of(&self, r: &Row, c: Col, rest: bool) -> String {
+        match c {
+            Col::Cpu if self.sys.samples > 1 => pct(r.cpu),
+            Col::Mem => size(r.mem),
+            Col::Net | Col::Down | Col::Up if self.net.procs.is_some() && self.net.total.is_some() => mbps(match c { Col::Down => r.down, Col::Up => r.up, _ => r.down + r.up }),
+            Col::Io if !rest && self.sys.samples > 1 => rate(r.io),
+            // Programs may use different parts of the GPU, and the total is for the busiest one.
+            Col::Gpu if !rest => self.gpu.as_ref().map_or(String::new(), |g| pct(r.gpu.min(g.busy))),
+            Col::GpuMem if !rest && self.gpu.is_some() => size(r.gmem),
+            _ => String::new(),
+        }
     }
     fn draw_row(&mut self, r: R, row: &Row) {
         let t = self.th();
@@ -1084,7 +1149,7 @@ impl App {
         let t = self.th();
         let f = self.cv.full();
         let Some(c) = &self.confirm else { return };
-        let (title, body, yes, verb, mild) = (c.title.clone(), c.body.clone(), c.yes, c.verb, !matches!(c.what, What::End(..) | What::Serve(_, Do::Stop) | What::Leave(_, true)));
+        let (title, body, yes, verb, mild) = (c.title.clone(), c.body.clone(), c.yes, c.verb, !matches!(c.what, What::End(..) | What::EndLocks(..) | What::Serve(_, Do::Stop) | What::Leave(_, true)));
         self.hits.clear();
         self.hit(f, Act::Shade);
         self.cv.dim(0, 140);
@@ -1106,6 +1171,7 @@ impl App {
             let hot = self.hit(r, a);
             if on { let d = self.cv.px(3.0); self.cv.boxed(R::new(r.x - d, r.y - d, r.w + d * 2, r.h + d * 2), small + d, t.surface, t.focus); }
             self.cv.round(r, small, if hot { blend(t.ink, fill, 24) } else { fill });
+            self.bevel(r);
             self.cv.text_c(F::Bold, r, ink, s);
             x -= p8 + self.cv.px(4.0);
         }
@@ -1207,9 +1273,9 @@ impl App {
                     let max = [1.0, 5.0, 10.0, 25.0, 50.0, 100.0].into_iter().find(|m| peak <= *m).unwrap_or(100.0);
                     let g = R::new(x, y, w, p(72.0));
                     let rad = self.rad(6.0);
-                    self.cv.boxed(g, rad, t.graph_bg, t.line);
+                    self.well(g, rad);
                     for i in 1..4 { self.cv.fill(R::new(g.x + 1, g.y + g.h * i / 4, g.w - 2, 1), t.graph_grid); }
-                    self.cv.graph(g.inset(p(1.0).max(1)), &hist, 60, max, t.cpu, true);
+                    self.cv.graph(g.inset(p(1.0).max(1)), &hist, 60, max, t.cpu, true, self.glow());
                     self.cv.text(F::Small, R::new(g.x, g.bottom() + p(2.0), g.w, p(16.0)), t.ink_muted, "CPU, last minute");
                     self.cv.text_r(F::Small, R::new(g.x, g.bottom() + p(2.0), g.w, p(16.0)), t.ink_muted, &format!("top of graph: {max:.0}%"));
                     y += p(96.0);
@@ -1676,6 +1742,45 @@ mod tests {
         a.net = Net::default();
         assert_eq!(row(&a, 2000), "–");
         assert_eq!((mbps(125_000.0), mbps(1000.0), mbps(2e9)), ("1.0 Mbps".into(), "0 Mbps".into(), "16,000 Mbps".into()));
+    }
+    /// The headings and the line for everything else add up to the totals, with or without groups.
+    #[test]
+    fn everything_adds_up() {
+        let mut a = App::new(1.0);
+        a.cv.resize(900, 500);
+        crate::demo::fill(&mut a);
+        a.sys.cpu = 80.0;
+        for one in [false, true] {
+            a.one = one;
+            a.arrange(true);
+            let rest: Vec<&Row> = a.lines.iter().filter_map(|l| if let Line::Rest(r) = l { Some(r) } else { None }).collect();
+            let (cpu, mem) = a.lines.iter().fold((0.0, 0), |s, l| match l { Line::Head(_, _, r) if !one => (s.0 + r.cpu, s.1 + r.mem), Line::Proc(r) if one && r.depth == 0 => (s.0 + r.cpu, s.1 + r.mem), _ => s });
+            assert!(rest.len() == 1 && rest[0].cpu > 20.0 && (cpu + rest[0].cpu - 80.0).abs() < 0.1 && mem + rest[0].mem == a.sys.used, "{one}: {cpu} {mem}");
+            assert_eq!(a.lines.iter().any(|l| matches!(l, Line::Head(..))), !one);
+        }
+        a.filter = "browser".into();
+        a.arrange(true);
+        assert!(!a.lines.iter().any(|l| matches!(l, Line::Rest(_))), "not while looking for something");
+    }
+    /// Ending what is in the way asks first, and leaves Windows' own alone.
+    #[test]
+    fn locks_ask_before_ending() {
+        let mut a = App::new(1.0);
+        a.cv.resize(900, 500);
+        crate::demo::fill(&mut a);
+        let (p, dir) = (a.sys.by_pid(), "D:\\Work");
+        let u = |pid: u32, rest: &str| crate::locks::Use { key: p[&pid], path: format!("{dir}{rest}"), n: 1 };
+        let found = crate::locks::Found { uses: vec![u(1300, ""), u(2400, "\\a.txt"), u(2000, "\\b.txt"), u(2020, "\\b.txt")], folder: true, ..Default::default() };
+        a.fake_locks(dir, found.clone());
+        a.render();
+        // Explorer is last. The first two are the browser, as one, and Notes; then come the buttons.
+        a.act(Act::Item(3));
+        assert!(a.sheet.is_none() && matches!(&a.confirm, Some(Confirm { what: What::EndLocks(k, ..), yes: false, .. }) if k.len() == 3 && !k.contains(&p[&1300])));
+        a.key(0x0D, false, false);
+        assert!(a.confirm.is_none() && a.sys.procs.contains_key(&p[&2400]));
+        a.fake_locks(dir, found);
+        a.act(Act::Item(2));
+        assert!(a.sheet.is_none() && a.sel == Some(p[&1300]), "a line leads to its process");
     }
     #[test]
     fn totals_as_percent_or_amount() {

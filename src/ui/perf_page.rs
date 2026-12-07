@@ -119,8 +119,8 @@ impl App {
             let hot = self.hit(b.and(v), Act::Dev(i));
             if i == at { self.cv.boxed(b, rad, t.accent_soft, t.line_strong); } else if hot { self.cv.round(b, rad, t.surface_raised); }
             let g = R::new(b.x + p8, b.y + (b.h - p(36.0)) / 2, p(if v.w < p(236.0) { 36.0 } else { 52.0 }), p(36.0));
-            self.cv.boxed(g, small, t.graph_bg, t.line);
-            if let Some((plot, (_, l))) = d.plots.first().and_then(|p| Some((p, p.lines.first()?))) { let c = self.tone(d.kind); self.cv.graph(g.inset(p(1.0).max(1)), l, SLOTS, plot.top, c, true); }
+            self.well(g, small);
+            if let Some((plot, (_, l))) = d.plots.first().and_then(|p| Some((p, p.lines.first()?))) { let c = self.tone(d.kind); self.cv.graph(g.inset(p(1.0).max(1)), l, SLOTS, plot.top, c, true, 0.0); }
             let x = g.right() + p(10.0);
             let w = b.right() - x - p(6.0);
             if w < p(40.0) { continue; }
@@ -224,10 +224,10 @@ impl App {
         self.cv.text_r(F::Small, R::new(x, r.y, (r.right() - x).max(0), cap), t.ink_muted, &d.top_text);
         let g = R::new(r.x, r.y + cap, r.w, r.h - cap - p(6.0));
         let rad = self.rad(6.0);
-        self.cv.boxed(g, rad, t.graph_bg, t.line);
+        self.well(g, rad);
         for i in 1..4 { self.cv.fill(R::new(g.x + 1, g.y + g.h * i / 4, g.w - 2, 1), t.graph_grid); }
         for i in 1..6 { self.cv.fill(R::new(g.x + g.w * i / 6, g.y + 1, 1, g.h - 2), t.graph_grid); }
-        for (i, (_, l)) in lines.iter().enumerate() { self.cv.graph(g.inset(p(1.0).max(1)), l, SLOTS, d.top, if i == 0 { tone } else { t.graph_ink }, i == 0); }
+        for (i, (_, l)) in lines.iter().enumerate() { self.cv.graph(g.inset(p(1.0).max(1)), l, SLOTS, d.top, if i == 0 { tone } else { t.graph_ink }, i == 0, if i == 0 { self.glow() } else { 0.0 }); }
     }
 
     /// Deep mode: everything else about the chosen device.

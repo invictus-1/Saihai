@@ -21,8 +21,8 @@ Twelve themes share one token set. A theme changes colour, corners, the title fa
 | **Synthwave** | Sunset grid: violet night, hot pink | pink | `font-retro` | round | glow; heavier area fill |
 | **Phosphor** | A green terminal: everything is mono | green | `font-term`, capitals | square | scan lines in wells; glow |
 | **Beige box** | A 1996 desktop: beige panels, navy title bar, black graph wells with bright traces | navy | `font-sans` | square | bevelled buttons; hard offset shadow |
-| **Sakura** | Blossom in daylight: pale pink paper, deep rose ink | rose | `font-sans` | soft | none |
-| **Blueprint** | White lines on drafting blue | white | `font-sans` | square | none |
+| **Sakura** | Blossom in daylight: pale pink paper, deep rose ink | rose | `font-sans` | soft | blossoms |
+| **Blueprint** | White lines on drafting blue | white | `font-sans` | square | squared paper in wells |
 
 ## Rules
 
@@ -30,6 +30,7 @@ Twelve themes share one token set. A theme changes colour, corners, the title fa
 - **Roles do not move.** `cpu` is the CPU in every theme even when its hue changes; `danger` is always destructive; `accent` is always the one brand fill.
 - **Resource colours stay on `graph-bg`.** That is what lets Beige box keep a black graph well on a beige window.
 - **Glow and texture are decoration.** They sit on lines, markers and wells, never behind or on text, and they vanish in High contrast.
+- **One picture a theme, in the empty part of the title bar** (`src/ui/dress.rs`). It fades out before the search box and the window buttons, and nothing moves in it. Graphite and High contrast have none; Beige box has its navy bar instead.
 - **Only `page-title` and `display` swap face.** Table text stays `font-sans` and `font-mono` in every theme except Phosphor, where the interface is `font-mono` throughout.
 - **A new theme must pass `tools/gen-tokens.mjs`** with no failing pair before it ships. Add it after the existing twelve; the working four stay first in the picker.
 - **Follow Windows at first run:** light mode picks Washi, dark picks Jin, a Windows contrast theme picks High contrast. After that the choice is the person's.

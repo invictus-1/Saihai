@@ -361,6 +361,7 @@ impl App {
         let gb = spec(t).iter().any(|s| matches!(s.0, Mem | Now));
         if gb { v.push(Item { line: true, tick: Some(in_gb()), ..item("Memory in GB", "", Act::Set(Set::Gb), true) }); }
         let mut line = !gb;
+        if t == Table::Procs { v.push(Item { line: std::mem::take(&mut line), tick: Some(self.one), ..item("One list, no groups", "", Act::Set(Set::One), true) }); }
         for (i, (c, name)) in [(Cpu, "Exact CPU total"), (Mem, "Exact memory total"), (GpuMem, "Exact GPU memory total")].into_iter().enumerate() {
             if t != Table::Startup && self.seen(t).any(|x| x.0 == c) { v.push(Item { line: std::mem::take(&mut line), tick: Some(self.exact[i]), ..item(name, "", Act::Set(Set::Exact(i)), true) }); }
         }

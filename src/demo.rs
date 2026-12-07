@@ -202,3 +202,9 @@ pub fn perf(a: &mut App) {
             more: vec![Head("Engines"), two("3D", "1 engine", "31.2%"), two("Video decode", "2 engines, the busiest shown", "8.0%"), two("Copy", "4 engines, the busiest shown", "2.1%"), two("Video encode", "1 engine", "0.0%"), Head("Card"), Kv("Temperature", "52 °C".into()), Kv("Fan", "1140 turns a minute".into()), Kv("Power", "38% of its limit".into())] },
     ];
 }
+/// A folder that three programs are in the way of.
+pub fn locks(a: &mut App) {
+    let (p, dir) = (a.sys.by_pid(), "D:\\Work\\Holiday video");
+    let u = |pid: u32, rest: &str, n| crate::locks::Use { key: p[&pid], path: format!("{dir}{rest}"), n };
+    a.fake_locks(dir, crate::locks::Found { uses: vec![u(2110, "\\clips\\beach.mp4", 4), u(2400, "\\notes.txt", 1), u(3000, "", 1)], why: crate::locks::Why::Free, hidden: true, folder: true });
+}

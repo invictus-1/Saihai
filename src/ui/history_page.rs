@@ -258,7 +258,7 @@ impl App {
         let p = move |v: f32| (v * k1).round() as i32;
         let (g, rad) = (R::new(x, y + p(20.0), w, p(52.0)), self.rad(6.0));
         self.cv.text(F::Small, R::new(x, y, w, p(16.0)), t.ink_muted, sum);
-        self.cv.boxed(g, rad, t.graph_bg, t.line);
+        self.well(g, rad);
         let (top, i, gap) = (n.iter().copied().fold(0.0, f32::max).max(1e-9), g.inset(p(4.0)), p(if n.len() > 7 { 2.0 } else { 6.0 }));
         for (k, b) in n.iter().enumerate() {
             let (a, z) = (i.x + i.w * k as i32 / n.len() as i32, i.x + i.w * (k as i32 + 1) / n.len() as i32);

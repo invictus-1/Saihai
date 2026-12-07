@@ -68,11 +68,21 @@ In Bitdefender, the exception has to include Advanced Threat Defense. If it does
 
 Apps, background and Windows processes are grouped, and the cells that use the most light up. Type to filter, press Del to end a task. Saihai asks first before it ends part of Windows or more than one program at once.
 
+Each group adds up what its programs use, and **Everything else** holds the rest: interrupts, programs that came and went within a second, and memory Windows uses or programs share. So the list always explains the totals at the top. To see the biggest user first, whichever group it is in, turn on **One list** in Settings or in the column menu.
+
 The Network column shows what each program sends and receives, second by second. Your own programs need no administrator. For Windows' services and other people's programs Saihai shows a dash, unless it runs as one.
 
 The **Spikes** button lists the programs that suddenly needed a lot of CPU, memory or disk in the last ten minutes, so you can still see what it was after it has calmed down. Saihai notes these only while its window is open.
 
 ![What just spiked: a list of programs, what they needed and when](docs/spikes.png)
+
+### Says what is locking a file or folder
+
+"The action can't be completed because the file is open in another program." Which one? Right-click the file or folder in Windows and choose **What's locking this?** On Windows 11 it is under *Show more options*.
+
+Saihai lists every program in the way and what it is using, for a folder also anything inside it. Go to a program, or end them all from there. It always asks first, and never offers to end Windows' own in one go. Only an administrator can look into programs that run as one, so there is a button for that too. It works for files on your PC's own drives.
+
+![What's locking this: three programs that use a folder, and what they use in it](docs/locks.png)
 
 ### Does Task Manager's other jobs
 
@@ -176,6 +186,8 @@ Pick one from the status bar or with Ctrl+T.
 | **Yoru**<br>![Yoru theme](docs/themes/yoru.png) | **Matcha**<br>![Matcha theme](docs/themes/matcha.png) |
 | **Sakura**<br>![Sakura theme](docs/themes/sakura.png) | **Blueprint**<br>![Blueprint theme](docs/themes/blueprint.png) |
 
+Each has its own picture in the title bar, except Graphite and High contrast, which are meant to be plain.
+
 All screenshots show invented programs and hardware.
 
 ## How light it is
@@ -251,6 +263,7 @@ cargo build --release
 
 Setup and Saihai are the same file. Named `Saihai-Setup.exe`, or started with `--setup`, it opens the setup window.
 
+- `saihai.exe --locking <path>` opens "What's locking this?", and `--settings` opens Settings.
 - `--setup --quiet` and `--uninstall --quiet` show no window of their own. Windows still asks.
 - `saihai.exe --bench [--deep] [--perf] [--gpu]` opens a window, prints how long that took, then measures drawing and idle cost. `--perf` measures the Performance page, `--gpu` the list with GPU columns.
 - `saihai.exe --shot <folder> --demo` draws every view to PNG files with invented data. Without `--demo` it uses your real processes, so do not share those.

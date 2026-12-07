@@ -2,22 +2,25 @@
 //! Everything in one is numbered from the top, and `at` is where the keyboard is.
 use super::*;
 use crate::access::{id, Node, Role};
+use locks_sheet::Locks;
 use spikes::Spike;
 
-pub struct Sheet { kind: Kind, at: usize, /** What went wrong. */ said: String, /** The keyboard moved: scroll to it. */ follow: bool }
-enum Kind {
+pub struct Sheet { pub(super) kind: Kind, at: usize, /** What went wrong. */ said: String, /** The keyboard moved: scroll to it. */ follow: bool }
+pub(super) enum Kind {
     Run { text: Vec<char>, caret: usize, admin: bool, busy: bool },
     /// Which of the PC's processors a process may use, as bits.
     Cores { key: Key, name: String, all: usize, on: usize },
     Spikes { list: Vec<Spike>, now: Instant, top: usize },
+    Locks(Locks),
 }
 /// Something in a sheet, as it is drawn and as it is said.
-enum Bit { Text, Tick(String, bool), Press(&'static str, bool), Line(usize) }
+enum Bit { Text, Tick(String, bool), Press(String, bool), Line(usize) }
 
 impl Sheet {
-    fn title(&self) -> String { match &self.kind { Kind::Run { .. } => "Run new task".into(), Kind::Cores { name, .. } => format!("Processors for {name}"), Kind::Spikes { .. } => "What just spiked".into() } }
+    fn title(&self) -> String { match &self.kind { Kind::Run { .. } => "Run new task".into(), Kind::Cores { name, .. } => format!("Processors for {name}"), Kind::Spikes { .. } => "What just spiked".into(), Kind::Locks(l) => l.title() } }
     fn body(&self) -> &'static str {
         match &self.kind {
+            Kind::Locks(l) => l.body(),
             Kind::Run { .. } => "The name of a program, folder, document or website.",
             Kind::Cores { .. } => "Choose which processors it may run on. This lasts until it closes.",
             Kind::Spikes { list, .. } if list.is_empty() => "Nothing in the last 10 minutes. Saihai notes programs that suddenly need a lot, while its window is open.",
@@ -26,17 +29,22 @@ impl Sheet {
     }
     fn bits(&self) -> Vec<Bit> {
         match &self.kind {
-            Kind::Run { admin, busy, .. } => vec![Bit::Text, Bit::Tick("With administrator rights".into(), *admin), Bit::Press(if *busy { "Starting…" } else { "Run" }, true), Bit::Press("Cancel", false)],
-            Kind::Cores { all, on, .. } => cores(*all).map(|i| Bit::Tick(i.to_string(), on >> i & 1 == 1)).chain([Bit::Tick("All processors".into(), on == all), Bit::Press("Apply", true), Bit::Press("Cancel", false)]).collect(),
-            Kind::Spikes { list, .. } => (0..list.len()).map(Bit::Line).chain([Bit::Press("Close", true)]).collect(),
+            Kind::Run { admin, busy, .. } => vec![Bit::Text, Bit::Tick("With administrator rights".into(), *admin), Bit::Press(if *busy { "Starting…" } else { "Run" }.into(), true), Bit::Press("Cancel".into(), false)],
+            Kind::Cores { all, on, .. } => cores(*all).map(|i| Bit::Tick(i.to_string(), on >> i & 1 == 1)).chain([Bit::Tick("All processors".into(), on == all), Bit::Press("Apply".into(), true), Bit::Press("Cancel".into(), false)]).collect(),
+            Kind::Spikes { list, .. } => (0..list.len()).map(Bit::Line).chain([Bit::Press("Close".into(), true)]).collect(),
+            Kind::Locks(l) => (0..l.list.len()).map(Bit::Line).chain(l.presses().into_iter().map(|p| Bit::Press(p.1, p.0 == locks_sheet::Press::Close))).collect(),
         }
     }
-    pub(super) fn wheel(&mut self, by: i32) { if let Kind::Spikes { list, top, .. } = &mut self.kind { *top = (*top as i32 + by).clamp(0, list.len() as i32) as usize; } }
+    pub(super) fn wheel(&mut self, by: i32) { if let Some((n, top)) = self.kind.rows() { *top = (*top as i32 + by).clamp(0, n as i32) as usize; } }
+}
+impl Kind {
+    /// How many lines there are, and the first in sight.
+    fn rows(&mut self) -> Option<(usize, &mut usize)> { match self { Kind::Spikes { list, top, .. } => Some((list.len(), top)), Kind::Locks(l) => Some((l.list.len(), &mut l.top)), _ => None } }
 }
 fn cores(all: usize) -> impl Iterator<Item = usize> { (0..usize::BITS as usize).filter(move |i| all >> i & 1 == 1) }
 
 impl App {
-    fn open_sheet(&mut self, kind: Kind) { (self.menu, self.pop, self.confirm, self.sheet) = (false, None, None, Some(Sheet { kind, at: 0, said: String::new(), follow: false })); }
+    pub(super) fn open_sheet(&mut self, kind: Kind) { (self.menu, self.pop, self.confirm, self.sheet) = (false, None, None, Some(Sheet { kind, at: 0, said: String::new(), follow: false })); }
     pub(super) fn open_run(&mut self) { self.open_sheet(Kind::Run { text: vec![], caret: 0, admin: false, busy: false }); }
     pub(super) fn open_spikes(&mut self) { self.open_sheet(Kind::Spikes { list: self.spikes.list.iter().rev().cloned().collect(), now: Instant::now(), top: 0 }); }
     pub(super) fn open_cores(&mut self) {
@@ -87,14 +95,19 @@ impl App {
             },
             Kind::Spikes { list, .. } => {
                 let (k, title) = (list[i].key, list[i].title.clone());
-                self.sheet = None;
-                if !self.sys.procs.contains_key(&k) { return self.say(format!("{title} has ended.")); }
-                if !self.listing() { self.go_page(Page::Processes); }
-                self.act(Act::Filter);
-                self.select(k);
-                self.go_to(self.page);
+                self.show_one(k, title);
             }
+            Kind::Locks(_) => self.press_lock(i),
         }
+    }
+    /// Closes the dialog and goes to the process.
+    pub(super) fn show_one(&mut self, k: Key, title: String) {
+        self.sheet = None;
+        if !self.sys.procs.contains_key(&k) { return self.say(format!("{title} has ended.")); }
+        if !self.listing() { self.go_page(Page::Processes); }
+        self.act(Act::Filter);
+        self.select(k);
+        self.go_to(self.page);
     }
     pub(super) fn point_item(&mut self, i: usize) { if let Some(s) = &mut self.sheet { s.at = i.min(s.bits().len() - 1); s.follow = true; } }
     /// The whole text, from a screen reader.
@@ -164,20 +177,22 @@ impl App {
         let (p8, p12, p16, p20, lh, bh, line) = (p(8.0), p(12.0), p(16.0), p(20.0), p(19.0), p(32.0), p(30.0));
         let bits = s.bits();
         let ticks = bits.iter().filter(|b| matches!(b, Bit::Tick(..))).count();
-        let w = p(if matches!(s.kind, Kind::Run { .. }) { 420.0 } else if ticks > 33 { 640.0 } else { 480.0 }).min(f.w - p20 * 2);
+        let w = p(if matches!(s.kind, Kind::Run { .. }) { 420.0 } else if ticks > 33 || matches!(s.kind, Kind::Locks(_)) { 640.0 } else { 480.0 }).min(f.w - p20 * 2);
         let inner = w - p20 * 2;
         let body = self.cv.wrap(F::Body, s.body(), inner, 3);
         let said = self.cv.wrap(F::Body, &s.said, inner, 3);
         let chrome = p20 * 2 + p(30.0) + lh * (body.len() + said.len()) as i32 + p12 + p16 + bh;
-        // As many spikes as there is room for.
+        // As many lines as there is room for.
         let mut seen = 0..bits.len();
+        let (at, follow) = (s.at, s.follow);
         let mid = match &mut s.kind {
             Kind::Run { .. } => bh + p8 + line,
             Kind::Cores { all, .. } => { let n = cores(*all).count(); n.div_ceil(across(n)) as i32 * p(28.0) + line }
-            Kind::Spikes { list, top, .. } => {
-                let room = (((f.h - p20 - chrome) / line).max(2) as usize).min(10).min(list.len());
-                *top = (*top).min(list.len() - room);
-                if s.at < list.len() && s.follow { *top = (*top).min(s.at).max((s.at + 1).saturating_sub(room)); }
+            k => {
+                let Some((n, top)) = k.rows() else { return };
+                let room = (((f.h - p20 - chrome) / line).max(2) as usize).min(10).min(n);
+                *top = (*top).min(n - room);
+                if at < n && follow { *top = (*top).min(at).max((at + 1).saturating_sub(room)); }
                 seen = *top..*top + room;
                 room as i32 * line
             }
@@ -231,18 +246,18 @@ impl App {
                     self.cv.text(if i < n { F::Small } else { F::Body }, R::new(c.right() + gap, r.y, r.right() - c.right() - gap, r.h), t.ink, name);
                     if i >= n { y += line; }
                 }
-                Bit::Line(j) => if let (Kind::Spikes { list, now, .. }, true) = (&s.kind, seen.contains(j)) {
+                Bit::Line(j) => if seen.contains(j) {
+                    let (key, title, what, side) = match &s.kind { Kind::Spikes { list, now, .. } => (list[*j].key, list[*j].title.clone(), list[*j].what(), list[*j].when(*now)), Kind::Locks(l) => { let k = l.list[*j].keys[0]; (k, self.lock_title(&l.list[*j]), l.list[*j].what(), l.list[*j].many()) } _ => continue };
                     let r = R::new(x, y, inner, line);
                     let hot = self.hit(r, Act::Item(i));
                     if hot || on { self.cv.boxed(r.inset(p(1.0)), small, if hot { t.surface_raised } else { t.surface }, if on { t.focus } else { t.surface_raised }); }
-                    let e = &list[*j];
                     let px = self.icon_px();
-                    self.draw_tile(self.names.get(&e.key).and_then(|n| n.icon.clone()), &e.title, r.x + p8, r.y + (r.h - px) / 2, px);
+                    self.draw_tile(self.names.get(&key).and_then(|n| n.icon.clone()), &title, r.x + p8, r.y + (r.h - px) / 2, px);
                     let left = r.x + p8 * 2 + px;
-                    let when = self.cv.text_r(F::Small, R::new(left, r.y, r.right() - left - p8, r.h), t.ink_muted, &e.when(*now));
+                    let when = self.cv.text_r(F::Small, R::new(left, r.y, r.right() - left - p8, r.h), t.ink_muted, &side);
                     let room = r.right() - left - p8 * 2 - when;
-                    let used = self.cv.text(F::Body, R::new(left, r.y, room * 6 / 10, r.h), t.ink, &e.title) + p8;
-                    self.cv.text(F::Body, R::new(left + used, r.y, room - used, r.h), t.accent_ink, &e.what());
+                    let used = self.cv.text(F::Body, R::new(left, r.y, room * 6 / 10, r.h), t.ink, &title) + p8;
+                    self.cv.text(F::Body, R::new(left + used, r.y, room - used, r.h), t.accent_ink, &what);
                     y += line;
                 },
                 Bit::Press(name, main) => {
@@ -254,6 +269,7 @@ impl App {
                     let fill = if *main { t.accent } else { t.surface_raised };
                     ring(self, r);
                     self.cv.round(r, small, if hot { blend(t.ink, fill, 24) } else { fill });
+                    self.bevel(r);
                     self.cv.text_c(F::Bold, r, if *main { t.on_accent } else { t.ink }, name);
                 }
             }
@@ -274,6 +290,7 @@ impl App {
                 (Bit::Text, Kind::Run { text, .. }) => Node { value: Some(text.iter().collect()), ..Node::new(key, Role::Edit, "Open", r) },
                 (Bit::Tick(name, on), k) => Node { on: Some(on), ..Node::new(key, Role::Switch, if i as i32 + 3 < n && matches!(k, Kind::Cores { .. }) { format!("Processor {name}") } else { name }, r) },
                 (Bit::Line(j), Kind::Spikes { list, now, .. }) => Node { place: (i as i32 + 1, n - 1, 0), ..Node::new(key, Role::Row, format!("{}, {}, {}", list[j].title, list[j].what(), list[j].when(*now)), r) },
+                (Bit::Line(j), Kind::Locks(l)) => Node { place: (i as i32 + 1, l.list.len() as i32, 0), ..Node::new(key, Role::Row, format!("{}, {}", self.lock_title(&l.list[j]), l.list[j].what()), r) },
                 (Bit::Press(name, _), _) => Node { dead: busy && i == 2, ..Node::new(key, Role::Button, name, r) },
                 _ => continue,
             });
