@@ -5,25 +5,62 @@
 > [!CAUTION]
 > # ⚠️ NOT SIGNED YET: YOUR ANTIVIRUS MAY BLOCK SAIHAI
 >
-> **Saihai has no code signature yet.** Windows may warn you when you open it, and an antivirus may block or remove it.
+> **Saihai has no code signature yet,** so Windows may warn you when you open it, and an antivirus may block or remove it. This is most likely when you turn on "Replace Task Manager".
 >
-> **This is most likely when you turn on "Replace Task Manager".** That switch changes which program Windows opens as Task Manager and adds a scheduled task. Malware does such things too, so an antivirus is right to be wary. The switch is off until you turn it on, and Saihai works without it.
+> **[Why this happens, and when an exception is needed](#why-your-antivirus-may-block-it)**
 >
-> **If Saihai is removed while the switch is on,** Ctrl+Shift+Esc may do nothing for about five minutes, until the safety check gives Task Manager its place back. [How to undo it by hand](#replacing-task-manager).
->
-> Do not turn your antivirus off for Saihai. If you are unsure, read the code and build it yourself, or wait for a signed release.
+> Never turn your antivirus off for Saihai. If you are unsure, wait for a signed release.
 
-**Saihai is a task manager for Windows 11, made to replace the one that comes with Windows.** It opens almost at once, stays light while it runs, and can tell you far more about a program when you ask it to.
+**Saihai is a fast, light task manager for Windows 11, made to replace the one that comes with Windows.**
 
 ![The process list: apps, background and Windows processes, with heavy use of CPU, memory, I/O and network highlighted](docs/processes.png)
 
-## Why
+**[Download Saihai](https://github.com/invictus-1/Saihai/releases/latest)** · free and open source · one 2 MB file
 
-Pressing Ctrl+Shift+Esc usually means something is wrong and you want an answer now. Windows' Task Manager can take a while to open, and it hides much of what Windows knows. Process Explorer shows nearly everything, but it is hard to read.
+## What it is for
 
-Saihai tries to be both: a simple list when you want to end something, and the full story one key away.
+You press Ctrl+Shift+Esc because something is wrong and you want an answer now. Windows' Task Manager can take a while to open, and it hides much of what Windows knows. Process Explorer shows nearly everything, but it is hard to read.
+
+Saihai aims to fix both:
+
+- **Fast.** On our test PC it is on screen in about 60 ms and uses about 16 MB of memory.
+- **Simple.** See what is slowing your PC down, and end it.
+- **Deep when you ask.** Ctrl+D shows the full story of any program, in plain words.
+- **Yours.** Twelve themes, and you choose the columns.
 
 A *saihai* (采配) is the baton a Japanese commander used to direct troops.
+
+## Installing
+
+1. Download `Saihai-Setup.exe` from the [latest release](https://github.com/invictus-1/Saihai/releases/latest) and open it.
+2. Choose whether Saihai should replace Task Manager. This is off until you turn it on, and you can change it later in Settings.
+3. Windows asks for an administrator once. That's it.
+
+| | |
+|---|---|
+| ![Setup at work: the baton's four paper strips fill as each step is done](docs/setup.png) | ![Setup finished: the 采 tile lands like a seal](docs/setup-ready.png) |
+
+To update, run a newer setup. It keeps your choices. To remove Saihai, use Windows' Installed apps, and Task Manager gets its place back.
+
+## Why your antivirus may block it
+
+**There are two reasons:**
+
+1. **Saihai is new and unsigned.** A signature tells Windows who made a program. Without one, and with few people using it yet, Windows and antivirus programs have little reason to trust it.
+2. **Replacing Task Manager looks suspicious.** It changes which program Windows opens as Task Manager and adds a scheduled task. Saihai needs that to do its job, but malware does such things too, so your antivirus is right to be wary.
+
+**Do you need an exception?** Only if your antivirus blocks Saihai and you still want to use it. An exception tells your antivirus to leave one program alone. If nothing is blocked, you need none.
+
+**If you add one:**
+
+- Only do it if you trust Saihai and got it from [this page's releases](https://github.com/invictus-1/Saihai/releases). Each release lists a SHA-256 code, and `Get-FileHash Saihai-Setup.exe` in PowerShell should show the same one.
+- Add only this file, not a whole folder or drive: `C:\Program Files\Saihai\saihai.exe`
+- Leave the rest of your antivirus on.
+- It stays until you remove it. Remove it if you uninstall Saihai, or once a signed release runs without it.
+
+In Bitdefender, the exception has to include Advanced Threat Defense. If it doesn't offer that, restart your PC and pick the file by browsing to it.
+
+**If Ctrl+Shift+Esc does nothing,** your antivirus may have removed Saihai while it was replacing Task Manager. A safety check gives Task Manager its place back within about five minutes. You can also [undo it by hand](#replacing-task-manager).
 
 ## What it does
 
@@ -141,19 +178,6 @@ Pick one from the status bar or with Ctrl+T.
 
 All screenshots show invented programs and hardware.
 
-## Installing
-
-| | |
-|---|---|
-| ![Setup at work: the baton's four paper strips fill as each step is done](docs/setup.png) | ![Setup finished: the 采 tile lands like a seal](docs/setup-ready.png) |
-
-Setup and Saihai are the same file. Named `Saihai-Setup.exe`, or started with `--setup`, it opens the setup window and copies itself to Program Files. Windows asks for an administrator once.
-
-- Replacing Task Manager is your choice, and off until you turn it on.
-- Running a newer setup updates Saihai and keeps your choices.
-- Remove it from Windows' Installed apps. Task Manager gets its place back before anything else goes.
-- `--setup --quiet` and `--uninstall --quiet` show no window of their own. Windows still asks.
-
 ## How light it is
 
 Measured on one fast desktop PC with a 4K screen and about 1,300 processes. Yours will differ.
@@ -168,11 +192,12 @@ Measured on one fast desktop PC with a 4K screen and about 1,300 processes. Your
 
 It is written in Rust and draws its own window, without a browser engine or the GPU. `saihai.exe --bench` measures it on your PC.
 
-## Where it stands
-
-**This is version 1.0.** It does what most people use Task Manager for, and more. It has no code signature yet, so please read the warning at the top.
-
 ## Keys
+
+The ones worth knowing: **type** to filter, **Del** to end a task, **Ctrl+D** for Deep mode, **Ctrl+T** for themes.
+
+<details>
+<summary>All keys</summary>
 
 | Keys | Action |
 |---|---|
@@ -196,6 +221,8 @@ It is written in Rust and draws its own window, without a browser engine or the 
 | Ctrl+T | Themes |
 | Ctrl+Plus, Ctrl+Minus, Ctrl+0 | Larger, smaller or normal text and buttons |
 | F5 | Refresh now |
+
+</details>
 
 ## Replacing Task Manager
 
@@ -222,6 +249,9 @@ Needs Rust and the Visual Studio C++ build tools.
 cargo build --release
 ```
 
+Setup and Saihai are the same file. Named `Saihai-Setup.exe`, or started with `--setup`, it opens the setup window.
+
+- `--setup --quiet` and `--uninstall --quiet` show no window of their own. Windows still asks.
 - `saihai.exe --bench [--deep] [--perf] [--gpu]` opens a window, prints how long that took, then measures drawing and idle cost. `--perf` measures the Performance page, `--gpu` the list with GPU columns.
 - `saihai.exe --shot <folder> --demo` draws every view to PNG files with invented data. Without `--demo` it uses your real processes, so do not share those.
 
