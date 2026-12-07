@@ -36,7 +36,7 @@ fn read(key: PCWSTR, name: PCWSTR) -> Option<String> {
 }
 // Both folders are asked of Windows, not of the environment, which any program of the user's can change.
 pub fn system() -> PathBuf { let mut b = [0u16; 300]; unsafe { GetSystemDirectoryW(b.as_mut_ptr(), 300); } PathBuf::from(text(&b)) }
-fn installed() -> Option<PathBuf> { Some(PathBuf::from(read(w!("SOFTWARE\\Microsoft\\Windows\\CurrentVersion"), w!("ProgramFilesDir"))?).join("Saihai").join("saihai.exe")) }
+pub fn installed() -> Option<PathBuf> { Some(PathBuf::from(read(w!("SOFTWARE\\Microsoft\\Windows\\CurrentVersion"), w!("ProgramFilesDir"))?).join("Saihai").join("saihai.exe")) }
 
 pub fn state() -> State {
     let Some(v) = read(KEY, w!("Debugger")).filter(|v| !v.trim().is_empty()) else { return State::Off };
@@ -167,15 +167,15 @@ fn task(exe: &str) -> String {
 
 // ---- turning it on and off, as administrator ----
 
-const DONE: u32 = 0;
-const TAKEN: u32 = 2;
-const COPY: u32 = 3;
+pub const DONE: u32 = 0;
+pub const TAKEN: u32 = 2;
+pub const COPY: u32 = 3;
 const GUARD: u32 = 4;
-const WRITE: u32 = 5;
+pub const WRITE: u32 = 5;
 const REDIRECT: u32 = 6;
 const BACK: u32 = 7;
-const BLOCKED: u32 = 8;
-const LOST: u32 = 9;
+pub const BLOCKED: u32 = 8;
+pub const LOST: u32 = 9;
 /// What to tell the person, for each way `apply` can end.
 pub fn explain(code: Option<u32>, on: bool) -> &'static str {
     match code {
@@ -236,15 +236,19 @@ fn copy(me: &Path, to: &Path, runs: impl Fn(&Path) -> bool) -> u32 {
     if placed { BLOCKED } else { COPY }
 }
 
-/// The registry value goes in last, after everything it relies on, and comes out again if either check fails.
+/// Turns the switch. The registry value goes in last, after everything it relies on, and comes out again if either check fails.
 pub fn apply(on: bool) -> u32 {
     let now = state();
     if matches!(now, State::Other(_)) { return TAKEN; }
     if !on { let ok = release(); schtasks(&format!("/delete /tn \"{TASK}\" /f")); return if ok { DONE } else { WRITE }; }
     let Some(exe) = installed() else { return COPY };
     let Ok(me) = std::env::current_exe() else { return COPY };
-    let done = copy(&me, &exe, |p| run(&format!("\"{}\" {PROVE}", p.display()), 30) == Some(YES));
-    if done != DONE { return done; }
+    let done = copy_here(&me, &exe);
+    if done != DONE { done } else { take(&exe) }
+}
+pub fn copy_here(me: &Path, exe: &Path) -> u32 { copy(me, exe, |p| run(&format!("\"{}\" {PROVE}", p.display()), 30) == Some(YES)) }
+/// Gives the installed copy Task Manager's place.
+pub fn take(exe: &Path) -> u32 {
     let (exe, xml) = (exe.to_string_lossy().to_string(), exe.with_file_name("task.xml"));
     let bytes: Vec<u8> = [0xFEFFu16].into_iter().chain(task(&exe).encode_utf16()).flat_map(|c| c.to_le_bytes()).collect();
     let made = std::fs::write(&xml, bytes).is_ok() && schtasks(&format!("/create /tn \"{TASK}\" /xml \"{}\" /f", xml.display()));

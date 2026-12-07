@@ -130,7 +130,7 @@ fn shell_path(items: &[u8]) -> Option<String> {
     }
 }
 /// The target and arguments of a shortcut, read from the file itself.
-fn shortcut(b: &[u8]) -> Option<(String, String)> {
+pub fn shortcut(b: &[u8]) -> Option<(String, String)> {
     let u16s = |i: usize| b.get(i..i + 2).map(|c| u16::from_le_bytes([c[0], c[1]]) as usize);
     let u32s = |i: usize| b.get(i..i + 4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]) as usize);
     if u32s(0)? != 0x4c { return None; }

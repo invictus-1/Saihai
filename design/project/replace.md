@@ -4,7 +4,7 @@ Saihai can stand in for Task Manager so that every way of opening it opens Saiha
 
 ## What the person sees
 
-- **In the installer:** one check box, “Replace Task Manager (Ctrl+Shift+Esc opens Saihai)”, on by default.
+- **In the installer:** the switch “Replace Task Manager”. Off on a first install while Saihai is unsigned, because an antivirus may block it; an update keeps it as it was.
 - **In Settings:** the `Toggle` “Replace Task Manager”, with the line “Ctrl+Shift+Esc, Ctrl+Alt+Del and the taskbar menu open Saihai. Asks for administrator once.”
 - Turning it on or off raises one Windows administrator prompt. Standard mode needs no other; some Deep details and other users' processes do (see Modes).
 - Turning it off, or uninstalling, puts Task Manager back exactly as it was.

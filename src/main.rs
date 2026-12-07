@@ -6,6 +6,7 @@ mod icons;
 mod info;
 mod perf;
 mod replace;
+mod setup;
 mod sign;
 mod startup;
 mod sys;
@@ -72,6 +73,14 @@ unsafe fn grow(h: HWND, wider: bool) {
 const MIN_W: f32 = 688.0;
 const WIDTH: f32 = 900.0 + ui::RAIL;
 
+/// The theme alone, for setup, which keeps the rest of the file as it is.
+fn saved_theme() -> usize { settings_file().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| THEMES.iter().position(|th| t.lines().any(|l| l.strip_prefix("theme=") == Some(th.id)))).unwrap_or(0) }
+fn save_theme(id: &str) {
+    let Some(f) = settings_file() else { return };
+    let rest: String = std::fs::read_to_string(&f).unwrap_or_default().lines().filter(|l| !l.starts_with("theme=")).map(|l| format!("{l}\n")).collect();
+    let _ = f.parent().map(std::fs::create_dir_all);
+    let _ = std::fs::write(f, format!("theme={id}\n{rest}"));
+}
 fn settings_file() -> Option<PathBuf> { Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Saihai").join("settings.txt")) }
 /// Returns the saved window rectangle and whether it was maximized.
 fn load(a: &mut App) -> (Option<R>, bool) {
@@ -221,6 +230,9 @@ fn main() {
     if has(replace::PROVE) || has("--selftest") { std::process::exit(selftest(if has("--selftest") { 0 } else { replace::YES as i32 })); }
     if let Some(i) = args.iter().position(|a| a == "--replace") { std::process::exit(match args.get(i + 1).map(String::as_str) { Some("on") => replace::apply(true), Some("off") => replace::apply(false), _ => 1 } as i32); }
     if let Some(i) = args.iter().position(|a| a == "--startup") { std::process::exit(!startup::from_args(&args[i + 1..]) as i32); }
+    if let Some(i) = args.iter().position(|a| a == "--shot-setup") { let dir = PathBuf::from(args.get(i + 1).map_or("shots", |s| s)); let _ = std::fs::create_dir_all(&dir); println!("{:.2} ms a frame", setup::window::shots(&dir)); return; }
+    if let Some(code) = setup::from_args(&args) { std::process::exit(code as i32); }
+    if let Some(m) = std::env::current_exe().ok().and_then(|e| setup::mode(&args[1..], &e)) { std::process::exit(setup::window::run(m, has("--quiet"))); }
     let bench = testing();
     // Windows passes the program we stand in for: "saihai.exe" "C:\Windows\System32\Taskmgr.exe" /4
     let instead = args.get(1).is_some_and(|a| a.to_lowercase().ends_with("taskmgr.exe"));

@@ -16,7 +16,7 @@ impl R {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum F { Body, Bold, Small, Over, Num, NumBold, Code, Big, Title, Logo }
+pub enum F { Body, Bold, Small, Over, Num, NumBold, Code, Big, Title, Logo, Display, Kanji }
 
 pub struct Icon { pub size: i32, pub px: Vec<u32> } // straight-alpha ARGB
 
@@ -46,7 +46,7 @@ impl Canvas {
             SelectObject(self.dc, GetStockObject(SYSTEM_FONT));
             for f in self.fonts.drain(..) { DeleteObject(f); }
             let text = "Segoe UI Variable Text"; let mono = "Cascadia Mono";
-            for (face, px, weight) in [(text, 13.0, 400), (text, 13.0, 600), (text, 12.0, 400), (text, 11.0, 600), (mono, 12.0, 400), (mono, 12.0, 700), (mono, 12.0, 400), (mono, 20.0, 400), (text, 18.0, 600), ("Yu Gothic UI", 16.0, 700)] {
+            for (face, px, weight) in [(text, 13.0, 400), (text, 13.0, 600), (text, 12.0, 400), (text, 11.0, 600), (mono, 12.0, 400), (mono, 12.0, 700), (mono, 12.0, 400), (mono, 20.0, 400), (text, 18.0, 600), ("Yu Gothic UI", 16.0, 700), ("Segoe UI Variable Display", 32.0, 700), ("Yu Gothic UI", 26.0, 700)] {
                 self.fonts.push(CreateFontW(-(px * scale).round() as i32, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET as u32, 0, 0, 6 /* CLEARTYPE_NATURAL_QUALITY */, 0, wide(face).as_ptr()));
             }
         }
@@ -78,6 +78,18 @@ impl Canvas {
         let (r, w) = (r.and(self.clip), self.w);
         let p = self.pixels();
         for y in r.y..r.bottom() { p[(y * w + r.x) as usize..(y * w + r.right()) as usize].fill(c); }
+    }
+    /// What is at `r` now, for `veil` to fade back to.
+    pub fn grab(&mut self, r: R) -> (R, Vec<u32>) {
+        let (r, w) = (r.and(self.full()), self.w);
+        let p = self.pixels();
+        (r, (r.y..r.bottom()).flat_map(|y| p[(y * w + r.x) as usize..(y * w + r.right()) as usize].iter().copied()).collect())
+    }
+    /// Shows what was drawn since `grab` only this much, 0 to 255.
+    pub fn veil(&mut self, (r, old): (R, Vec<u32>), t: u32) {
+        let w = self.w;
+        let p = self.pixels();
+        for (i, o) in old.into_iter().enumerate() { let i = i as i32; let at = ((r.y + i / r.w) * w + r.x + i % r.w) as usize; p[at] = blend(p[at], o, t); }
     }
     pub fn dim(&mut self, c: u32, t: u32) { for p in self.pixels() { *p = blend(c, *p, t); } }
     pub fn round(&mut self, r: R, rad: i32, c: u32) { self.rounded(r, rad, c, None) }

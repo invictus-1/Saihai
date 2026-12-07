@@ -82,6 +82,19 @@ Pick one from the status bar or with Ctrl+T.
 
 All screenshots show invented programs and hardware.
 
+## Installing
+
+| | |
+|---|---|
+| ![Setup at work: the baton's four paper strips fill as each step is done](docs/setup.png) | ![Setup finished: the 采 tile lands like a seal](docs/setup-ready.png) |
+
+Setup and Saihai are the same file. Named `Saihai-Setup.exe`, or started with `--setup`, it opens the setup window and copies itself to Program Files. Windows asks for an administrator once.
+
+- Replacing Task Manager is your choice, and off until you turn it on.
+- Running a newer setup updates Saihai and keeps your choices.
+- Remove it from Windows' Installed apps. Task Manager gets its place back before anything else goes.
+- `--setup --quiet` and `--uninstall --quiet` show no window of their own. Windows still asks.
+
 ## How light it is
 
 Measured on one fast desktop PC with a 4K screen and about 570 processes. Yours will differ.
@@ -92,7 +105,7 @@ Measured on one fast desktop PC with a 4K screen and about 570 processes. Yours 
 | Ready for typing after | about 100 ms |
 | CPU while open | about 2% of one core |
 | Memory | about 13 MB, 16 MB on the Performance page |
-| Program size | 1 MB, one file |
+| Program size | 1.2 MB, one file |
 
 It is written in Rust and draws its own window, without a browser engine or the GPU. `saihai.exe --bench` measures it on your PC.
 
@@ -102,7 +115,6 @@ It is written in Rust and draws its own window, without a browser engine or the 
 
 - App history, Users, Details and Services pages. Until then, Settings has a button that opens Windows' Task Manager.
 - Network and GPU use per process
-- The installer
 - Screen reader support: the window is drawn by the app and does not describe itself to Windows yet
 
 ## Keys
