@@ -10,7 +10,7 @@ Saihai has one switch, `DeepSwitch`, at the right end of the command bar. Ctrl+D
 
 | Place | Standard | Deep adds |
 |---|---|---|
-| Processes | Apps / Background / Windows groups; Name, Status, CPU, Memory, Disk, Network, GPU; heat; totals | PID and the executable name. Everything else is in the inspector |
+| Processes | Apps / Background / Windows groups; Name, Status, CPU, Memory, I/O, Network, and GPU by choice; heat; totals as percentages or exact amounts. Network is a dash, not a zero, where only an administrator may know | PID and the executable name. Everything else is in the inspector |
 | Inspector | absent | Overview, Threads, Modules, Handles and Network for the selected process, to the right of the list |
 | Performance | A card, graphs, figures and facts per device | The kernel-time line, and the right-hand panel: per-processor tiles, context switches and interrupts, memory modules, drives on a disk, addresses, GPU engines |
 | Startup apps | Name, Made by, Running now (memory, with everything it started), Impact, and a switch. Rows stay put when switched | The right-hand panel: signature, what it runs, its command, and where it is set (registry key, folder or app package) |

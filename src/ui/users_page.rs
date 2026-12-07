@@ -78,7 +78,7 @@ impl App {
                 }
                 _ => {
                     let old = self.cv.clip(side);
-                    if c == Col::Status { self.cv.text(F::Body, R::new(cr.x + p8, cr.y, cr.w - p8 * 2, cr.h), t.ink_muted, u.status()); } else if matches!(c, Col::Cpu | Col::Mem | Col::Io | Col::Gpu | Col::GpuMem | Col::Threads | Col::Handles) { self.draw_cell(row, c, cr); }
+                    if c == Col::Status { self.cv.text(F::Body, R::new(cr.x + p8, cr.y, cr.w - p8 * 2, cr.h), t.ink_muted, u.status()); } else if matches!(c, Col::Cpu | Col::Mem | Col::Io | Col::Net | Col::Down | Col::Up | Col::Gpu | Col::GpuMem | Col::Threads | Col::Handles) { self.draw_cell(row, c, cr); }
                     self.cv.unclip(old);
                 }
             }

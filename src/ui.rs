@@ -1,6 +1,7 @@
 //! Everything on screen: the list, the Deep inspector, and what clicks and keys do to them.
 //! Drawn in one pass per change; each thing that can be clicked records its rectangle as it is drawn.
 mod history_page;
+mod net_use;
 mod perf_page;
 mod services_page;
 mod settings_page;
@@ -8,6 +9,8 @@ mod startup_page;
 mod table;
 mod users_page;
 pub use history_page::{History, Span};
+pub use net_use::Net;
+use net_use::mbps;
 pub use perf_page::Page;
 pub use settings_page::{Set, Settings};
 pub use services_page::Svcs;
@@ -38,7 +41,7 @@ pub enum Act { Min, Max, Close, Deep, Pause, End, Themes, Theme(usize), Filter, 
 pub enum After { Quit, Grow(bool), Command(u32), Title, Properties(String) }
 
 #[derive(Clone)]
-pub struct Row { pub key: Key, depth: i32, kids: usize, open: bool, group: Group, cpu: f32, mem: u64, io: f64, gpu: f32, gmem: u64, engine: String, threads: u32, handles: u32, status: Status }
+pub struct Row { pub key: Key, depth: i32, kids: usize, open: bool, group: Group, cpu: f32, mem: u64, io: f64, down: f64, up: f64, gpu: f32, gmem: u64, engine: String, threads: u32, handles: u32, status: Status }
 pub enum Line { Head(Group, usize), /** A person, by place, with what all of theirs uses. */ User(usize, Row), Proc(Row) }
 
 #[derive(Default)]
@@ -88,6 +91,9 @@ pub struct App {
     pub past: History,
     /// GPU use by process, while a column shows it.
     pub gpu: Option<Gpus>,
+    pub net: Net,
+    /// Whether the totals for CPU, memory and GPU memory are amounts. Otherwise they are percentages.
+    pub exact: [bool; 3],
     pub sel: Option<Key>,
     pub filter: String,
     pub tab: Tab,
@@ -104,8 +110,8 @@ pub struct App {
     moved: Option<Instant>,
     table: R,
     side: R,
-    /// Scroll position, where it is heading, and the content height: list, side panel, device cards, device, startup apps, services, app history.
-    scroll: [(f32, f32, i32); 7],
+    /// Scroll position, where it is heading, and the content height: list, side panel, device cards, device, startup apps, services, app history, settings.
+    scroll: [(f32, f32, i32); 8],
     drag: Option<(usize, i32, f32)>,
     pub smooth: bool,
     pub confirm: Option<Confirm>,
@@ -144,9 +150,9 @@ impl App {
     pub fn new(scale: f32) -> App {
         App {
             page: Page::Processes, set: Settings::default(), starts: Starts::default(), devs: vec![], dev: String::new(), cards: R::default(), body: R::default(),
-            cv: Canvas::new(scale), sys: Sys::default(), names: HashMap::new(), workers: None, theme: 0, deep: false, paused: false, grids: TABLES.map(Grid::new), wide: 0, pull: None, pop: None, svcs: Svcs::default(), users: Users::default(), past: History::default(), gpu: None, sel: None, filter: String::new(),
+            cv: Canvas::new(scale), sys: Sys::default(), names: HashMap::new(), workers: None, theme: 0, deep: false, paused: false, grids: TABLES.map(Grid::new), wide: 0, pull: None, pop: None, svcs: Svcs::default(), users: Users::default(), past: History::default(), gpu: None, net: Net::default(), exact: [false; 3], sel: None, filter: String::new(),
             tab: Tab::Overview, det: Det::default(), open: HashSet::new(), shut: HashSet::new(), lines: vec![], tree: Tree { roots: vec![], kids: HashMap::new() }, order: HashMap::new(), hits: vec![],
-            mouse: (-1, -1), hot: None, press: None, moved: None, table: R::default(), side: R::default(), scroll: [(0.0, 0.0, 0); 7], drag: None, smooth: true, confirm: None, menu: false, toast: None,
+            mouse: (-1, -1), hot: None, press: None, moved: None, table: R::default(), side: R::default(), scroll: [(0.0, 0.0, 0); 8], drag: None, smooth: true, confirm: None, menu: false, toast: None,
             after: vec![], maximized: false, focused: true, me: std::process::id(),
         }
     }
@@ -192,6 +198,8 @@ impl App {
         let Some(w) = &self.workers else { return };
         if !self.listing() { return; }
         if self.shows(&[Col::Gpu, Col::GpuMem, Col::Engine]) { if self.sys.samples > 1 { w.gpu(); } } else { self.gpu = None; }
+        let net = self.shows(&[Col::Net, Col::Down, Col::Up]) || self.deep && self.tab == Tab::Network && self.sel.is_some();
+        if !net { self.net.stop(); } else if self.sys.samples > 1 { self.net.start(w); }
         if !self.shows(&[Col::Cmd, Col::User, Col::Arch, Col::Admin]) { return; }
         let keys: Vec<Key> = self.names.iter_mut().filter_map(|(k, n)| (!std::mem::replace(&mut n.asked, true)).then_some(*k)).collect();
         if !keys.is_empty() { w.later(move || Msg::Own(keys.into_iter().map(|k| (k, own(k))).collect())); }
@@ -226,6 +234,7 @@ impl App {
                 Msg::Replaced(s) => { self.set.waiting = false; self.set.said = s; self.set.state = crate::replace::state(); list = true; continue; }
                 Msg::Restarted(ok) => { self.set.waiting = false; if ok { self.after.push(After::Quit) } list = true; continue; }
                 Msg::Startup(v, known) => { self.got_startup(v, known); list = true; continue; }
+                Msg::Net(h) => { list |= self.net.heard(h, &self.sys); continue; }
                 Msg::Gpu(g) => { self.gpu = Some(g); list = true; continue; }
                 Msg::Services(v) => { self.got_services(v); list |= self.page == Page::Services; continue; }
                 Msg::Users(v) => { self.got_users(v); list = true; continue; }
@@ -334,11 +343,12 @@ impl App {
     }
     /// A row for `k` that adds up everything in `all`.
     fn sum(&self, k: Key, all: &[Key], group: Group) -> Row {
-        let mut r = Row { key: k, depth: 0, kids: 0, open: false, group, cpu: 0.0, mem: 0, io: 0.0, gpu: 0.0, gmem: 0, engine: String::new(), threads: 0, handles: 0, status: self.sys.procs[&k].status };
+        let mut r = Row { key: k, depth: 0, kids: 0, open: false, group, cpu: 0.0, mem: 0, io: 0.0, down: 0.0, up: 0.0, gpu: 0.0, gmem: 0, engine: String::new(), threads: 0, handles: 0, status: self.sys.procs[&k].status };
         let mut top = 0.0;
         for p in all.iter().filter_map(|k| self.sys.procs.get(k)) {
             r.cpu += p.cpu; r.mem += p.mem; r.io += p.io_rate; r.threads += p.threads; r.handles += p.handles;
             if p.status == Status::Hung { r.status = Status::Hung; }
+            if let Some(f) = self.net.procs.as_ref().and_then(|n| n.get(&p.key.0)) { r.down += f.0; r.up += f.1; }
             let Some(g) = self.gpu.as_ref().and_then(|g| g.procs.get(&p.key.0)) else { continue };
             r.gpu = (r.gpu + g.busy).min(100.0);
             r.gmem += g.mem;
@@ -350,7 +360,7 @@ impl App {
 
     // ---- scrolling ----
 
-    fn view(&self, i: usize) -> R { [self.table, self.side, self.cards, self.body, self.starts.view, self.svcs.view, self.past.view][i] }
+    fn view(&self, i: usize) -> R { [self.table, self.side, self.cards, self.body, self.starts.view, self.svcs.view, self.past.view, self.set.view][i] }
     fn bound(&mut self) {
         for i in 0..7 {
             let max = (self.scroll[i].2 - self.view(i).h).max(0) as f32;
@@ -361,7 +371,7 @@ impl App {
     }
     pub fn wheel(&mut self, notches: f32) {
         if self.busy() { return; }
-        let i = if self.side.w > 0 && self.mouse.0 >= self.side.x { 1 } else if self.listing() { 0 } else if self.page == Page::Startup { 4 } else if self.page == Page::Services { 5 } else if self.page == Page::History { 6 } else if self.mouse.0 < self.cards.right() { 2 } else { 3 };
+        let i = if self.side.w > 0 && self.mouse.0 >= self.side.x { 1 } else if self.listing() { 0 } else if self.page == Page::Startup { 4 } else if self.page == Page::Services { 5 } else if self.page == Page::History { 6 } else if self.page == Page::Settings { 7 } else if self.mouse.0 < self.cards.right() { 2 } else { 3 };
         self.scroll[i].1 -= notches * self.cv.px(ROW * 3.0) as f32;
         if !self.smooth { self.scroll[i].0 = self.scroll[i].1; }
         self.bound();
@@ -614,7 +624,7 @@ impl App {
         let wide = left - rail;
         self.wide = wide;
         self.hits.clear();
-        (self.cards, self.body, self.starts.view, self.svcs.view, self.past.view) = Default::default();
+        (self.cards, self.body, self.starts.view, self.svcs.view, self.past.view, self.set.view) = Default::default();
         self.table = if list { R::new(rail, title + bar + head, wide, full.h - title - bar - head - status) } else { R::default() };
         let tabs = title + p(if list && self.user().is_none() { 96.0 } else { 54.0 });
         self.side = R::new(left + 1, tabs, (insp - 1).max(0), full.h - tabs - status);
@@ -728,16 +738,29 @@ impl App {
         self.button(x - p4, y, ic::END, "End task", if r.w > p(700.0) { "Del" } else { "" }, Act::End, on);
     }
 
+    /// CPU, memory or GPU memory of the whole PC, as an amount or a percentage.
+    fn total(&self, i: usize, exact: bool) -> String {
+        let (s, g) = (&self.sys, self.gpu.as_ref().map(|g| g.memory).filter(|m| m.1 > 0));
+        match i {
+            0 if exact => { let n = s.cpu * s.ncpu / 100.0; if s.ncpu < 100.0 { format!("{n:.1}/{}", s.ncpu) } else { format!("{n:.0}/{}", s.ncpu) } }
+            0 => format!("{:.0}%", s.cpu),
+            1 if exact => size(s.used),
+            1 => format!("{:.0}%", s.mem),
+            _ => g.map_or("–".into(), |m| if exact { size(m.0) } else { format!("{:.0}%", m.0 as f64 * 100.0 / m.1 as f64) }),
+        }
+    }
     fn draw_header(&mut self, r: R) {
         let (known, io): (_, f64) = (self.sys.samples > 1, self.sys.procs.values().map(|p| p.io_rate).sum());
-        let (cpu, mem, gpu) = (self.sys.cpu, self.sys.mem, self.gpu.as_ref().map(|g| (g.busy, g.procs.values().map(|p| p.mem).sum::<u64>())));
+        let (gpu, totals) = (self.gpu.as_ref().map(|g| g.busy), [0, 1, 2].map(|i| self.total(i, self.exact[i])));
+        let net = self.net.total;
         self.draw_head(self.list_table(), r, |c| match c {
             Col::Cpu | Col::Io if !known => "–".into(),
-            Col::Cpu => format!("{cpu:.0}%"),
-            Col::Mem => format!("{mem:.0}%"),
+            Col::Cpu => totals[0].clone(),
+            Col::Mem => totals[1].clone(),
             Col::Io => rate(io),
-            Col::Gpu => gpu.map_or("–".into(), |g| format!("{:.0}%", g.0)),
-            Col::GpuMem => gpu.map_or("–".into(), |g| size(g.1)),
+            Col::Net | Col::Down | Col::Up => net.map_or("–".into(), |n| mbps(match c { Col::Down => n.0, Col::Up => n.1, _ => n.0 + n.1 })),
+            Col::Gpu => gpu.map_or("–".into(), |g| format!("{g:.0}%")),
+            Col::GpuMem => totals[2].clone(),
             _ => String::new(),
         });
     }
@@ -843,8 +866,9 @@ impl App {
         let t = self.th();
         let p16 = self.cv.px(16.0);
         self.cv.fill(R::new(r.x, r.y, r.w, 1), t.line);
-        let mine = self.sys.procs.values().find(|p| p.key.0 == self.me);
-        let own = mine.map_or(String::new(), |p| format!("Saihai itself: {}, {}", pct(p.cpu), size(p.mem)));
+        // With its helper, if one is running.
+        let mine = self.sys.procs.values().filter(|p| p.key.0 == self.me || p.ppid == self.me && p.exe.eq_ignore_ascii_case("saihai.exe")).fold(None, |a: Option<(f32, u64)>, p| { let a = a.unwrap_or_default(); Some((a.0 + p.cpu, a.1 + p.mem)) });
+        let own = mine.map_or(String::new(), |m| format!("Saihai itself: {}, {}", pct(m.0), size(m.1)));
         let name = format!("Theme: {}", t.name);
         let w = self.cv.width(F::Small, &name);
         let b = R::new(r.right() - w - p16 * 2, r.y + 1, w + p16 * 2, r.h - 1);
@@ -1120,10 +1144,13 @@ impl App {
                 if *unnamed > 0 { v.push(It::Note(format!("{} more have no name, so there is nothing to show for them.", commas(*unnamed as u64)))); }
             }
             Tab::Network => {
+                v.extend(self.net.says(k, &self.sys));
+                if let Some(r) = self.row().filter(|r| r.kids > 0 && !r.open && !v.is_empty()) { v.push(It::Note(format!("This is for this process alone. Its row in the list adds the {} inside it.", plural(r.kids, "process", "processes")))); }
                 let Some(c) = &d.network else { return wait() };
                 if c.is_empty() {
                     let inside = self.row().filter(|r| r.kids > 0).map_or(String::new(), |r| format!(" The {} inside it may: open its row and pick one.", plural(r.kids, "process", "processes")));
-                    return vec![It::Note(format!("This process has no network connections.{inside}"))];
+                    v.push(It::Note(format!("This process has no network connections.{inside}")));
+                    return v;
                 }
                 for (listen, name) in [(false, "Connections"), (true, "Waiting for connections")] {
                     let n = c.iter().filter(|c| (c.state == "Listening") == listen).count();
@@ -1268,6 +1295,32 @@ mod tests {
         assert!(a.past_at().is_none());
         a.go_page(Page::Startup);
         assert!(a.filter.is_empty());
+    }
+    #[test]
+    fn network_is_counted_and_unknown_is_not_zero() {
+        let mut a = App::new(1.0);
+        crate::demo::fill(&mut a);
+        let row = |a: &App, pid: u32| a.lines.iter().find_map(|l| match l { Line::Proc(r) if r.key.0 == pid => Some(a.cell(r, Col::Net)), _ => None }).unwrap();
+        assert_eq!((row(&a, 2000), row(&a, 2400)), ("19.4 Mbps".into(), "0 Mbps".into()), "a row adds up what it holds");
+        // Without an administrator, other sessions are unknown.
+        a.net = Net::default();
+        assert_eq!(row(&a, 2000), "–");
+        assert_eq!((mbps(125_000.0), mbps(1000.0), mbps(2e9)), ("1.0 Mbps".into(), "0 Mbps".into(), "16,000 Mbps".into()));
+    }
+    #[test]
+    fn totals_as_percent_or_amount() {
+        let mut a = App::new(1.0);
+        a.cv.resize(900, 300);
+        crate::demo::fill(&mut a);
+        crate::demo::gpu(&mut a);
+        assert_eq!([0, 1, 2].map(|i| a.total(i, a.exact[i])), ["53%", "41%", "21%"]);
+        for i in 0..3 { a.act(Act::Set(Set::Exact(i))); }
+        assert_eq!([0, 1, 2].map(|i| a.total(i, a.exact[i])), ["8.5/16", "13,430 MB", "3,384 MB"]);
+        // The last setting can be reached in a small window.
+        a.go_page(Page::Settings);
+        a.smooth = false;
+        for _ in 0..9 { a.key(0x28, false, false); a.render(); }
+        assert!(a.scroll[7].1 > 0.0);
     }
     #[test]
     fn columns_come_go_grow_and_move() {

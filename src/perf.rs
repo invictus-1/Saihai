@@ -459,7 +459,7 @@ impl Net {
 
 // ---- GPUs ----
 
-struct Gpu { h: u32, luid: LUID, name: String, driver: String, dedicated: u64, shared: u64, nodes: Vec<String>, segments: u32 }
+pub struct Gpu { h: u32, luid: LUID, name: String, driver: String, dedicated: u64, shared: u64, nodes: Vec<String>, segments: u32 }
 impl Drop for Gpu {
     fn drop(&mut self) { unsafe { D3DKMTCloseAdapter(&D3DKMT_CLOSEADAPTER { hAdapter: self.h }); } }
 }
@@ -473,7 +473,7 @@ unsafe fn stats(luid: LUID, kind: i32, i: u32) -> Option<D3DKMT_QUERYSTATISTICS_
     let q = &mut q as *mut D3DKMT_QUERYSTATISTICS;
     (D3DKMTQueryStatistics(q) >= 0).then(|| (*q).QueryResult)
 }
-fn gpus() -> Vec<Gpu> {
+pub fn gpus() -> Vec<Gpu> {
     let mut out: Vec<Gpu> = vec![];
     unsafe {
         let mut list: [D3DKMT_ADAPTERINFO; 16] = std::mem::zeroed();
@@ -506,18 +506,23 @@ fn gpus() -> Vec<Gpu> {
     out
 }
 impl Gpu {
+    /// Its own memory in use and in all, or what Windows lends it if it has none.
+    pub fn memory(&self) -> (u64, u64) {
+        let (own, lent) = self.resident();
+        if self.dedicated > 0 { (own, self.dedicated) } else { (lent, self.shared) }
+    }
+    fn resident(&self) -> (u64, u64) {
+        let (mut own, mut lent) = (0, 0);
+        for i in 0..self.segments { if let Some(s) = unsafe { stats(self.luid, D3DKMT_QUERYSTATISTICS_SEGMENT, i) } { let s = unsafe { s.SegmentInformation }; if s.Aperture != 0 { lent += s.BytesResident } else { own += s.BytesResident } } }
+        (own, lent)
+    }
     /// Reading one engine takes about 0.3 ms, and a PC may have thirty. While the page is closed (`turn`),
     /// idle engines take turns. Running time only ever adds up, so a late reading is still a true average.
     fn sample(&self, n: usize, past: &mut Past, turn: Option<usize>) -> Option<Dev> {
         let id = format!("gpu{:x}.{:x}", self.luid.HighPart, self.luid.LowPart);
-        let (mut own, mut lent) = (0u64, 0u64);
+        let (own, lent) = self.resident();
         let mut p: D3DKMT_ADAPTER_PERFDATA = unsafe { std::mem::zeroed() };
-        unsafe {
-            for i in 0..self.segments {
-                if let Some(s) = stats(self.luid, D3DKMT_QUERYSTATISTICS_SEGMENT, i) { let s = s.SegmentInformation; if s.Aperture != 0 { lent += s.BytesResident } else { own += s.BytesResident } }
-            }
-            adapter(self.h, KMTQAITYPE_ADAPTERPERFDATA, &mut p);
-        }
+        unsafe { adapter(self.h, KMTQAITYPE_ADAPTERPERFDATA, &mut p); }
         let read = |i: usize| unsafe { stats(self.luid, D3DKMT_QUERYSTATISTICS_NODE, i as u32).map_or(0, |s| s.NodeInformation.GlobalInformation.RunningTime as u64) };
         let known = past.engines.contains_key(&id);
         let busy = past.engines.entry(id.clone()).or_insert_with(|| (0..self.nodes.len()).map(|i| (Instant::now(), read(i), 0.0)).collect());

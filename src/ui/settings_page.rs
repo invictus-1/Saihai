@@ -3,8 +3,8 @@ use super::*;
 use crate::replace::{self, State};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Set { Replace, Original, Admin, Gb, Theme }
-const ROWS: [Set; 5] = [Set::Replace, Set::Original, Set::Admin, Set::Gb, Set::Theme];
+pub enum Set { Replace, Original, Admin, Gb, /** CPU, memory or GPU memory, side by side. */ Exact(usize), Theme }
+const ROWS: [Set; 8] = [Set::Replace, Set::Original, Set::Admin, Set::Gb, Set::Exact(0), Set::Exact(1), Set::Exact(2), Set::Theme];
 enum Control { Switch(bool), Button(&'static str), None }
 
 #[derive(Default)]
@@ -15,6 +15,9 @@ pub struct Settings {
     pub waiting: bool,
     pub said: &'static str,
     at: usize,
+    pub(super) view: R,
+    /// The chosen row moved by key: scroll to it.
+    follow: bool,
 }
 
 impl App {
@@ -25,8 +28,8 @@ impl App {
     }
     pub(super) fn settings_key(&mut self, vk: u32) {
         match vk {
-            0x26 => self.set.at = self.set.at.saturating_sub(1),
-            0x28 => self.set.at = (self.set.at + 1).min(ROWS.len() - 1),
+            0x26 | 0x25 => { self.set.at = self.set.at.saturating_sub(1); self.set.follow = true; }
+            0x28 | 0x27 => { self.set.at = (self.set.at + 1).min(ROWS.len() - 1); self.set.follow = true; }
             0x0D | 0x20 => self.change(ROWS[self.set.at]),
             _ => {}
         }
@@ -44,6 +47,7 @@ impl App {
             Set::Original => if self.workers.is_some() && !replace::task_manager(false) { self.set.said = "Windows' Task Manager did not start."; },
             Set::Admin => self.restart_as_admin(),
             Set::Gb => set_gb(!in_gb()),
+            Set::Exact(i) => self.exact[i] = !self.exact[i],
             Set::Theme => self.act(Act::Themes),
         }
     }
@@ -60,12 +64,17 @@ impl App {
         let p = move |v: f32| (v * k1).round() as i32;
         let (p4, p16, lh) = (p(4.0), p(16.0), p(19.0));
         self.cv.fill(R::new(r.x, r.y, r.w, 1), t.line);
-        let (x, w) = (r.x + p16, (r.w - p16 * 2).min(p(680.0)));
-        let mut y = r.y + p(12.0);
+        let (left, full) = (r.x + p16, (r.w - p16 * 2).min(p(680.0)));
+        let r = R::new(r.x, r.y + 1, r.w, r.h - 1);
+        self.set.view = r;
+        let top = r.y - self.scroll[7].0 as i32;
+        let mut y = top + p(12.0);
         let rad = self.rad(6.0);
         let old = self.cv.clip(r);
         for (i, s) in ROWS.into_iter().enumerate() {
             let wait = self.set.waiting;
+            let third = (full - p(16.0)) / 3;
+            let (x, w) = if let Set::Exact(i) = s { (left + i as i32 * (third + p(8.0)), third) } else { (left, full) };
             let (name, about, control) = match s {
                 Set::Replace => match &self.set.state {
                     State::Off | State::On => ("Replace Task Manager", "Ctrl+Shift+Esc, Ctrl+Alt+Del and the taskbar menu open Saihai. Windows asks for an administrator once. If Saihai ever fails, Windows' Task Manager opens instead.".to_string(), Control::Switch(self.set.state == State::On)),
@@ -76,6 +85,7 @@ impl App {
                 Set::Admin if self.set.admin => ("Administrator rights", "Saihai has them now, until you close it.".into(), Control::None),
                 Set::Admin => ("Administrator rights", "Needed to end or look inside programs that run as administrator.".into(), Control::Button("Restart with them")),
                 Set::Gb => ("Memory in GB", "Writes a gigabyte and more as GB: 4.9 GB instead of 5,000 MB. GPU memory too.".into(), Control::Switch(in_gb())),
+                Set::Exact(i) => { let say = [["Shown as 53%.", "Shown as 8.5/16."], ["Shown as 41%.", "Shown as 13.1 GB."], ["Shown as 21%.", "Shown as 3.3 GB."]]; (["Exact CPU total", "Exact memory total", "Exact GPU memory"][i], say[i][self.exact[i] as usize].into(), Control::Switch(self.exact[i])) }
                 Set::Theme => ("Theme", t.name.to_string(), Control::Button("Change")),
             };
             let side = match &control { Control::Switch(_) => p(34.0), Control::Button(b) => self.cv.width(F::Body, b) + p(28.0), Control::None => 0 };
@@ -83,7 +93,7 @@ impl App {
             let said = if s == Set::Replace { if wait { "Waiting for Windows to ask you…" } else { self.set.said } } else { "" };
             let h = p(12.0) * 2 + lh * (1 + about.len() as i32 + !said.is_empty() as i32) + p4;
             let b = R::new(x, y, w, h);
-            let hot = self.hit(b, Act::Set(s)) && !matches!(control, Control::None);
+            let hot = self.hit(b.and(r), Act::Set(s)) && !matches!(control, Control::None);
             self.cv.boxed(b, rad, if hot { t.surface_raised } else { t.bg }, if i == self.set.at { t.focus } else { t.line });
             let mut ty = y + p(12.0);
             self.cv.text(F::Bold, R::new(x + p16, ty, w - side - p16 * 3, lh), t.ink, name);
@@ -99,8 +109,12 @@ impl App {
                 }
                 Control::None => {}
             }
-            y += h + p(8.0);
+            if i == self.set.at && std::mem::take(&mut self.set.follow) { let s = &mut self.scroll[7]; s.1 = s.1.min((y - top - p(12.0)) as f32).max((y + h - top + p(12.0) - r.h) as f32); }
+            if !matches!(s, Set::Exact(0 | 1)) { y += h + p(8.0); }
         }
         self.cv.unclip(old);
+        self.scroll[7].2 = y - top + p(4.0);
+        self.bound();
+        self.draw_scroll(7);
     }
 }

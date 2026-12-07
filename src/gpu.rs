@@ -6,7 +6,7 @@ use windows_sys::{core::GUID, Win32::{Foundation::{ERROR_NOT_ENOUGH_MEMORY, HAND
 #[derive(Clone, Default, Debug)]
 pub struct Use { /** Of its busiest engine, in percent. */ pub busy: f32, pub engine: String, pub mem: u64 }
 #[derive(Default)]
-pub struct Gpus { /** The busiest engine of any GPU, in percent. */ pub busy: f32, pub procs: HashMap<u32, Use> }
+pub struct Gpus { /** The busiest engine of any GPU, in percent. */ pub busy: f32, /** Of the GPU with the most memory: in use, and in all. */ pub memory: (u64, u64), pub procs: HashMap<u32, Use> }
 
 /// Reads whenever asked, on a thread of its own, because a driver may take its time to answer.
 pub fn start(send: impl Fn(Gpus) + Send + 'static) -> mpsc::Sender<()> {
@@ -21,7 +21,7 @@ pub fn start(send: impl Fn(Gpus) + Send + 'static) -> mpsc::Sender<()> {
     tx
 }
 
-struct Reader { engines: Option<HANDLE>, memory: [Option<HANDLE>; 2], buf: Vec<u64>, last: HashMap<String, u64>, at: Option<Instant> }
+struct Reader { engines: Option<HANDLE>, memory: [Option<HANDLE>; 2], cards: Vec<crate::perf::Gpu>, buf: Vec<u64>, last: HashMap<String, u64>, at: Option<Instant> }
 
 /// A query for one counter of every instance of a set.
 fn query(set: u128, counter: u32) -> Option<HANDLE> {
@@ -41,7 +41,7 @@ impl Reader {
     fn new() -> Reader {
         // "GPU Engine": Running Time. "GPU Process Memory": Dedicated Usage and Shared Usage.
         const MEMORY: u128 = 0xf802502b_77b4_4713_81b3_3be05759da5d;
-        Reader { engines: query(0x978c167d_4764_4d9c_9824_14747351dc81, 1), memory: [query(MEMORY, 4), query(MEMORY, 5)], buf: vec![0; 64 << 10], last: HashMap::new(), at: None }
+        Reader { engines: query(0x978c167d_4764_4d9c_9824_14747351dc81, 1), memory: [query(MEMORY, 4), query(MEMORY, 5)], cards: crate::perf::gpus(), buf: vec![0; 64 << 10], last: HashMap::new(), at: None }
     }
     /// Each instance's name and value.
     fn values(&mut self, h: HANDLE) -> Vec<(String, u64)> {
@@ -73,6 +73,7 @@ impl Reader {
         out.busy = engines.values().copied().fold(0.0, f32::max).min(100.0);
         self.last = now.into_iter().collect();
         for h in self.memory.into_iter().flatten() { for (name, v) in self.values(h) { if let Some((pid, _)) = owner(&name) { out.procs.entry(pid).or_default().mem += v; } } }
+        out.memory = self.cards.iter().map(|g| g.memory()).max_by_key(|m| m.1).unwrap_or_default();
         Some(out)
     }
 }

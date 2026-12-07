@@ -35,6 +35,8 @@ pub fn fill(a: &mut App) {
         a.names.insert(key, Named { title: title.into(), path: format!("c:\\program files\\{}\\{exe}", title.to_lowercase()), file: format!("C:\\Program Files\\{title}\\{exe}"), company: if pid < 2000 { "Microsoft Corporation" } else { "Example Software" }.into(), own: Some(Own { cmd: format!("\"C:\\Program Files\\{title}\\{exe}\""), user: if pid < 1300 { "SYSTEM" } else { "sample" }.into(), arch: if pid == 3100 { "32-bit" } else { "64-bit" }, admin: Some(pid < 1300) }), services: if pid == 940 { vec!["DHCP Client".into(), "Event Log".into()] } else { vec![] }, icon: None, ..Default::default() });
     }
     (a.sys.cpu, a.sys.mem, a.sys.samples) = (53.0, 41.0, 9);
+    (a.sys.ncpu, a.sys.used) = (16.0, 13_430 * MB);
+    net(a);
     a.arrange(true);
 }
 
@@ -64,11 +66,17 @@ pub fn inspect(a: &mut App) {
     };
 }
 
+/// Network use for the invented processes, in KB a second.
+fn net(a: &mut App) {
+    let list = [(2000, 12, 4), (2010, 0, 0), (2020, 2350, 61), (2100, 3, 1), (2200, 41, 1), (3000, 96, 720)];
+    a.net.fake(list.into_iter().map(|(pid, d, u)| (pid, (d as f64 * 1e3, u as f64 * 1e3))).collect(), &a.sys);
+}
+
 /// GPU use for the invented processes.
 pub fn gpu(a: &mut App) {
     use crate::gpu::{Gpus, Use};
     let list = [(1200, 4.2, 310, "3D"), (2000, 0.6, 120, "3D"), (2010, 8.4, 540, "Video decode"), (2100, 0.3, 96, "3D"), (2300, 22.7, 2300, "3D"), (2200, 0.0, 18, "")];
-    a.gpu = Some(Gpus { busy: 31.0, procs: list.into_iter().map(|(pid, busy, mem, e)| (pid, Use { busy, engine: e.into(), mem: mem * MB })).collect() });
+    a.gpu = Some(Gpus { busy: 31.0, memory: (3384 * MB, 16384 * MB), procs: list.into_iter().map(|(pid, busy, mem, e)| (pid, Use { busy, engine: e.into(), mem: mem * MB })).collect() });
     a.arrange(true);
 }
 

@@ -163,6 +163,7 @@ pub enum Msg {
     Network(Key, Vec<Conn>),
     Perf(Vec<crate::perf::Dev>),
     Gpu(crate::gpu::Gpus),
+    Net(crate::net::Heard),
     Own(Vec<(Key, Own)>),
     Services(Vec<crate::services::Svc>),
     Users(Vec<crate::users::User>),
@@ -226,6 +227,11 @@ impl Workers {
     pub fn stream(&self, f: impl FnOnce(&dyn Fn(Msg)) + Send + 'static) {
         let (tx, hwnd) = (self.tx.clone(), self.hwnd);
         let _ = std::thread::Builder::new().spawn(move || f(&|m| { let _ = tx.send(m); unsafe { PostMessageW(hwnd as HWND, WM_DATA, 0, 0); } }));
+    }
+    /// Listens to network use until the answer is dropped.
+    pub fn net(&self) -> mpsc::Sender<()> {
+        let (tx, hwnd) = (self.tx.clone(), self.hwnd);
+        crate::net::start(move |h| { let _ = tx.send(Msg::Net(h)); unsafe { PostMessageW(hwnd as HWND, WM_DATA, 0, 0); } })
     }
     pub fn gpu(&self) { let _ = self.gpu.send(()); }
     pub fn perf(&self, a: crate::perf::Ask) { let _ = self.perf.send(a); }

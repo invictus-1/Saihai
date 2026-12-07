@@ -6,6 +6,7 @@ mod gpu;
 mod history;
 mod icons;
 mod info;
+mod net;
 mod perf;
 mod replace;
 mod services;
@@ -100,12 +101,15 @@ fn load(a: &mut App) -> (Option<R>, bool) {
             "desc" => a.grids[0].desc = v == "1",
             "table0" | "table1" | "table2" | "table3" | "table4" | "table5" => { let i = (k.as_bytes()[5] - b'0') as usize; a.grids[i] = Grid::load(TABLES[i], v); }
             "gb" => ui::set_gb(v == "1"),
+            "exact" => for (e, c) in a.exact.iter_mut().zip(v.chars()) { *e = c == '1'; },
             "span" => a.past.span = match v { "0" => Span::Day, "2" => Span::Month, _ => Span::Week },
             "max" => max = v == "1",
             "rect" => { let n: Vec<i32> = v.split(',').filter_map(|n| n.parse().ok()).collect(); if n.len() == 4 { rect = Some(R::new(n[0], n[1], n[2], n[3])); } }
             _ => {}
         }
     }
+    // Saved before there was a Network column: it joins the others once, as it would in a new window.
+    if text.contains("table0=") && !text.contains("cols=") { for i in [0, 4] { a.grids[i].put(TABLES[i], Col::Net); } }
     (rect, max)
 }
 unsafe fn save(h: HWND) {
@@ -119,7 +123,7 @@ unsafe fn save(h: HWND) {
     GetMonitorInfoW(MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST), &mut m);
     let (dx, dy) = (m.rcWork.left - m.rcMonitor.left, m.rcWork.top - m.rcMonitor.top);
     let max = (p.showCmd == SW_SHOWMAXIMIZED as u32 || p.flags & WPF_RESTORETOMAXIMIZED != 0) as u8;
-    let text = with(h, |a| format!("theme={}\ndeep={}\ngb={}\nspan={}\nmax={max}\nrect={},{},{},{}\n{}", THEMES[a.theme].id, a.deep as u8, ui::in_gb() as u8, a.past.span as u8, r.left + dx, r.top + dy, r.right - r.left, r.bottom - r.top, a.grids.iter().enumerate().map(|(i, g)| format!("table{i}={}\n", g.save())).collect::<String>()));
+    let text = with(h, |a| format!("theme={}\ncols=2\ndeep={}\ngb={}\nexact={}\nspan={}\nmax={max}\nrect={},{},{},{}\n{}", THEMES[a.theme].id, a.deep as u8, ui::in_gb() as u8, a.exact.map(|e| if e { '1' } else { '0' }).iter().collect::<String>(), a.past.span as u8, r.left + dx, r.top + dy, r.right - r.left, r.bottom - r.top, a.grids.iter().enumerate().map(|(i, g)| format!("table{i}={}\n", g.save())).collect::<String>()));
     if let (Some(f), Some(t)) = (settings_file(), text) {
         let _ = f.parent().map(std::fs::create_dir_all);
         let _ = std::fs::write(f, t);
@@ -248,7 +252,10 @@ fn main() {
     if let Some(i) = args.iter().position(|a| a == "--replace") { std::process::exit(match args.get(i + 1).map(String::as_str) { Some("on") => replace::apply(true), Some("off") => replace::apply(false), _ => 1 } as i32); }
     if let Some(i) = args.iter().position(|a| a == "--startup") { std::process::exit(!startup::from_args(&args[i + 1..]) as i32); }
     if let Some(i) = args.iter().position(|a| a == "--service") { std::process::exit(services::from_args(&args[i + 1..]) as i32); }
+    // Helpers that read what Windows does not document: if one ever crashes, it does so quietly.
+    if args.get(1).is_some_and(|a| a == "--history" || a == "--network") { unsafe { windows_sys::Win32::System::Diagnostics::Debug::SetErrorMode(windows_sys::Win32::System::Diagnostics::Debug::SEM_FAILCRITICALERRORS | windows_sys::Win32::System::Diagnostics::Debug::SEM_NOGPFAULTERRORBOX); } }
     if args.get(1).is_some_and(|a| a == "--history") { std::process::exit(history::write(&mut std::io::stdout()).is_none() as i32); }
+    if args.get(1).is_some_and(|a| a == "--network") { std::process::exit(net::write().is_none() as i32); }
     if let Some(i) = args.iter().position(|a| a == "--shot-setup") { let dir = PathBuf::from(args.get(i + 1).map_or("shots", |s| s)); let _ = std::fs::create_dir_all(&dir); println!("{:.2} ms a frame", setup::window::shots(&dir)); return; }
     if let Some(code) = setup::from_args(&args) { std::process::exit(code as i32); }
     if let Some(m) = std::env::current_exe().ok().and_then(|e| setup::mode(&args[1..], &e)) { std::process::exit(setup::window::run(m, has("--quiet"))); }
@@ -475,8 +482,11 @@ fn shots(dir: PathBuf, fake: bool) {
     a.mouse_right(1000, 170);
     snap(&mut a, "columns-menu");
     a.act(Act::Set(ui::Set::Gb));
+    for i in 0..3 { a.act(Act::Set(ui::Set::Exact(i))); }
+    a.pop = None;
     snap(&mut a, "columns-gb");
     a.act(Act::Set(ui::Set::Gb));
+    for i in 0..3 { a.act(Act::Set(ui::Set::Exact(i))); }
     for i in 1..THEMES.len() { a.theme = i; snap(&mut a, &format!("columns-{}", THEMES[i].id)); }
     a.theme = 0;
     a.act(Act::No);

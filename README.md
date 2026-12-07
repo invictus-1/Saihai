@@ -15,7 +15,7 @@
 
 **Saihai is a task manager for Windows 11, made to replace the one that comes with Windows.** It opens almost at once, stays light while it runs, and can tell you far more about a program when you ask it to.
 
-![The process list: apps, background and Windows processes, with heavy use of CPU, memory and I/O highlighted](docs/processes.png)
+![The process list: apps, background and Windows processes, with heavy use of CPU, memory, I/O and network highlighted](docs/processes.png)
 
 ## Why
 
@@ -31,15 +31,17 @@ A *saihai* (采配) is the baton a Japanese commander used to direct troops.
 
 Apps, background and Windows processes are grouped, and the cells that use the most light up. Type to filter, press Del to end a task. Saihai asks first before it ends part of Windows or more than one program at once.
 
+The Network column shows what each program sends and receives, second by second. Your own programs need no administrator. For Windows' services and other people's programs Saihai shows a dash, unless it runs as one.
+
 ### Shows the columns you want
 
-Right-click a column title to choose columns, GPU and GPU memory among them. Drag an edge to resize a column, double-click it to fit, or drag a title to move the column. Every table works this way and remembers its layout. The same menu, or Settings, can show large amounts of memory in GB instead of MB.
+Right-click a column title to choose columns, GPU and GPU memory among them. Drag an edge to resize a column, double-click it to fit, or drag a title to move the column. Every table works this way and remembers its layout. The same menu, or Settings, can show large amounts of memory in GB instead of MB, and the totals for CPU, memory and GPU memory as exact amounts instead of percentages.
 
 ![The process list with GPU columns and the column menu open](docs/columns.png)
 
 ### Goes deep when you ask
 
-Ctrl+D turns on **Deep mode**. The list stays as it was, and a panel opens beside it. It tells you in plain words who started a program, who it runs as and who signed it, then lists its threads, modules, handles and connections.
+Ctrl+D turns on **Deep mode**. The list stays as it was, and a panel opens beside it. It tells you in plain words who started a program, who it runs as and who signed it, then lists its threads, modules, handles and connections, with how much it has sent and received.
 
 ![Deep mode: the process list with a panel about the selected program](docs/deep.png)
 
@@ -71,7 +73,7 @@ Windows only shows the impact on your last sign-in to an administrator. Settings
 
 ### Lists every process and service
 
-The Details page shows each process on its own line, with up to 31 columns and a right-click menu for priority, file location and properties.
+The Details page shows each process on its own line, with up to 34 columns and a right-click menu for priority, file location and properties.
 
 ![The Details page](docs/details.png)
 
@@ -134,17 +136,14 @@ Measured on one fast desktop PC with a 4K screen and about 570 processes. Yours 
 | On screen after | about 60 ms |
 | Ready for typing after | about 100 ms |
 | CPU while open | about 2% of one core |
-| Memory | about 15 MB, a little more on the Performance page |
+| Memory | about 15 MB, a little more on the Performance page, and 2 MB for the helper that reads network use |
 | Program size | 1.6 MB, one file |
 
 It is written in Rust and draws its own window, without a browser engine or the GPU. `saihai.exe --bench` measures it on your PC.
 
 ## Where it stands
 
-**This is an early build.** Everything above works. These are still missing:
-
-- Live network use per process
-- Screen reader support: the window is drawn by the app and does not describe itself to Windows yet
+**This is an early build.** Everything above works. Still missing is screen reader support: the window is drawn by the app and does not describe itself to Windows yet.
 
 ## Keys
 

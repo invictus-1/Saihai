@@ -52,9 +52,11 @@ pub struct Sys {
     pub procs: HashMap<Key, Proc>,
     pub cpu: f32,
     pub mem: f32,
+    /** Memory in use, in bytes. */
+    pub used: u64,
     pub samples: u32,
     at: i64,
-    ncpu: f32,
+    pub ncpu: f32,
     /// PIDs that own a real window, and whether that window has stopped responding.
     pub apps: HashMap<u32, bool>,
     pub threads: Vec<Thread>,
@@ -181,6 +183,7 @@ impl Sys {
             m.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
             GlobalMemoryStatusEx(&mut m);
             self.mem = m.dwMemoryLoad as f32;
+            self.used = m.ullTotalPhys - m.ullAvailPhys;
             self.samples += 1;
         }
     }

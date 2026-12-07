@@ -42,13 +42,13 @@ pub fn hour(t: i64) -> i32 {
 // ---- the reading process ----
 
 #[repr(C)]
-struct Set { n: u32, records: *const Record }
+pub struct Set { n: u32, records: *const Record }
 #[repr(C)]
 struct Record { at: SYSTEMTIME, kind: u32, app: *const u16, sid_len: u32, sid: *const c_void, n: u32, values: *const Value }
 #[repr(C)]
 struct Value { id: u32, kind: u32, n: u64, p: *const c_void }
 type Query = unsafe extern "system" fn(u32, *const SYSTEMTIME, *const SYSTEMTIME, u32, *mut *mut Set) -> u32;
-type Free = unsafe extern "system" fn(*mut Set);
+pub type Free = unsafe extern "system" fn(*mut Set);
 
 /// `--history`: writes what is known, newest first. One line for each app and hour, and a dot after each part.
 pub fn write(out: &mut dyn Write) -> Option<()> {
@@ -109,6 +109,15 @@ pub fn write(out: &mut dyn Write) -> Option<()> {
             out.flush().ok()?;
         }
         Some(())
+    }
+}
+/// Calls `each` for every record of a set, with a way to look its values up by number.
+pub unsafe fn figures(set: *const Set, each: &mut dyn FnMut(&dyn Fn(u32) -> u64)) {
+    if set.is_null() || (*set).records.is_null() { return; }
+    for r in std::slice::from_raw_parts((*set).records, (*set).n as usize) {
+        if r.values.is_null() { continue; }
+        let v = std::slice::from_raw_parts(r.values, r.n as usize);
+        each(&|id| v.iter().find(|v| v.id == id).map_or(0, |v| v.n));
     }
 }
 /// The records: what apps did (only used to find where programs are), what they sent and received, and the timeline.
