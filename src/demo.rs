@@ -72,6 +72,32 @@ pub fn gpu(a: &mut App) {
     a.arrange(true);
 }
 
+/// Two invented people.
+pub fn users(a: &mut App) {
+    use crate::users::User;
+    for p in a.sys.procs.values_mut() { if matches!(p.key.0, 2200 | 3000) { p.more.session = 2; } }
+    a.got_users(vec![
+        User { session: 1, name: "sample".into(), domain: "DEMO-PC".into(), active: true, since: now() - 7_300 * 10_000_000, me: true, ..Default::default() },
+        User { session: 2, name: "guest".into(), domain: "DEMO-PC".into(), since: now() - 93_000 * 10_000_000, ..Default::default() },
+    ]);
+}
+
+/// An invented month.
+pub fn history(a: &mut App) {
+    use crate::history::{hour, Past, Use};
+    let h = hour(now());
+    // title, program, busy seconds, seconds in front, MB received and sent in a usual hour, and every how many hours
+    let list = [("Web Browser", "browser.exe", 420.0, 1900.0, 310.0, 24.0, 2), ("Code Editor", "editor.exe", 960.0, 2400.0, 12.0, 3.0, 3), ("Music Player", "player.exe", 45.0, 120.0, 58.0, 1.0, 2), ("Photo Studio", "photo.exe", 610.0, 1500.0, 1.0, 0.0, 9), ("Notes", "notes.exe", 6.0, 300.0, 0.0, 0.0, 5), ("File Sync", "sync.exe", 30.0, 0.0, 95.0, 140.0, 1), ("Video Calls", "calls.exe", 280.0, 1700.0, 420.0, 380.0, 17), ("Space Game", "game.exe", 2900.0, 3300.0, 20.0, 6.0, 19), ("Updater", "updater.exe", 9.0, 0.0, 35.0, 0.0, 24), ("Old Archiver", "archiver.exe", 70.0, 60.0, 0.0, 0.0, 130)];
+    let mb = MB as f64;
+    let mut v: Vec<Past> = list.into_iter().enumerate().map(|(n, (title, exe, cpu, front, down, up, every))| Past {
+        id: exe.into(), title: title.into(), company: "Example Software".into(), path: if every == 130 { String::new() } else { format!("C:\\Program Files\\{title}\\{exe}") }, exe: exe.into(), gone: every == 130,
+        uses: (0..720).filter(|i| (i + n as i32) % every == 0 && (i % 24 < 14 || front == 0.0)).map(|i| { let k = 0.7 + 0.5 * (i as f64 * 0.37 + n as f64).sin(); (h - i, Use { cpu: cpu * k, front: front * k, down: down * k * mb, up: up * k * mb }) }).collect(),
+        ..Default::default()
+    }).collect();
+    v.push(Past { id: "service updates".into(), title: "Update Check".into(), service: true, uses: vec![(h - 2, Use { down: 240.0 * mb, up: mb, ..Default::default() }), (h - 90, Use { down: 900.0 * mb, up: 2.0 * mb, ..Default::default() })], ..Default::default() });
+    a.got_history(v);
+}
+
 /// Invented services.
 pub fn services(a: &mut App) {
     use crate::services::Svc;

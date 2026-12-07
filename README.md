@@ -33,7 +33,7 @@ Apps, background and Windows processes are grouped, and the cells that use the m
 
 ### Shows the columns you want
 
-Right-click a column title to choose columns, GPU and GPU memory among them. Drag an edge to resize a column, double-click it to fit, or drag a title to move the column. Every table works this way and remembers its layout.
+Right-click a column title to choose columns, GPU and GPU memory among them. Drag an edge to resize a column, double-click it to fit, or drag a title to move the column. Every table works this way and remembers its layout. The same menu, or Settings, can show large amounts of memory in GB instead of MB.
 
 ![The process list with GPU columns and the column menu open](docs/columns.png)
 
@@ -79,6 +79,20 @@ The Services page starts, stops and restarts Windows' services. Before it stops 
 
 ![The Services page in Deep mode, with a panel about the chosen service](docs/services-deep.png)
 
+### Remembers what each app used
+
+The App history page shows each app's CPU time, time in front of you and network use over the last day, week or month. Deep mode adds when that was, hour by hour or day by day.
+
+![App history in Deep mode, with a panel about the chosen app](docs/history-deep.png)
+
+All of it comes from records Windows already keeps about your account, so it goes back to before you had Saihai. Saihai stores none of it. Windows keeps CPU time and time in front for a week, so the month shows network use only.
+
+### Shows who is signed in
+
+The Users page gathers the processes by person, and can disconnect someone or sign them out. It always asks first.
+
+![The Users page in Deep mode, with a panel about the chosen person](docs/users.png)
+
 ### Takes Task Manager's place, if you want
 
 One switch makes Ctrl+Shift+Esc, Ctrl+Alt+Del and the taskbar menu open Saihai. Windows' own Task Manager stays on your PC and opens if Saihai fails. [How that works](#replacing-task-manager).
@@ -120,8 +134,8 @@ Measured on one fast desktop PC with a 4K screen and about 570 processes. Yours 
 | On screen after | about 60 ms |
 | Ready for typing after | about 100 ms |
 | CPU while open | about 2% of one core |
-| Memory | about 13 MB, 16 MB on the Performance page |
-| Program size | 1.4 MB, one file |
+| Memory | about 15 MB, a little more on the Performance page |
+| Program size | 1.6 MB, one file |
 
 It is written in Rust and draws its own window, without a browser engine or the GPU. `saihai.exe --bench` measures it on your PC.
 
@@ -129,8 +143,7 @@ It is written in Rust and draws its own window, without a browser engine or the 
 
 **This is an early build.** Everything above works. These are still missing:
 
-- App history and Users pages. Until then, Settings has a button that opens Windows' Task Manager.
-- Network use per process. Windows only tells that to an administrator.
+- Live network use per process
 - Screen reader support: the window is drawn by the app and does not describe itself to Windows yet
 
 ## Keys
@@ -139,7 +152,7 @@ It is written in Rust and draws its own window, without a browser engine or the 
 |---|---|
 | Ctrl+Tab, Ctrl+Shift+Tab | Next and previous page |
 | Ctrl+, | Settings |
-| Type | Filter processes or services. From other pages it goes to the process list |
+| Type | Filter processes, services or app history. From other pages it goes to the process list |
 | Esc | Clear the filter |
 | Space | Pause or resume |
 | Arrows, Page Up/Down, Home, End | Move; Right and Left open and close a row. On Performance, Up and Down pick a device |
@@ -149,7 +162,7 @@ It is written in Rust and draws its own window, without a browser engine or the 
 | Menu key, Shift+F10 | The row's menu, with the column chooser |
 | Shift+wheel | Scroll a wide table sideways |
 | Ctrl+D | Deep mode |
-| Ctrl+1 to Ctrl+5 | Inspector tabs |
+| Ctrl+1 to Ctrl+5 | Inspector tabs. On App history, Ctrl+1 to Ctrl+3 pick day, week or month |
 | Ctrl+T | Themes |
 | F5 | Refresh now |
 

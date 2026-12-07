@@ -3,8 +3,8 @@ use super::*;
 use crate::replace::{self, State};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Set { Replace, Original, Admin, Theme }
-const ROWS: [Set; 4] = [Set::Replace, Set::Original, Set::Admin, Set::Theme];
+pub enum Set { Replace, Original, Admin, Gb, Theme }
+const ROWS: [Set; 5] = [Set::Replace, Set::Original, Set::Admin, Set::Gb, Set::Theme];
 enum Control { Switch(bool), Button(&'static str), None }
 
 #[derive(Default)]
@@ -43,6 +43,7 @@ impl App {
             }
             Set::Original => if self.workers.is_some() && !replace::task_manager(false) { self.set.said = "Windows' Task Manager did not start."; },
             Set::Admin => self.restart_as_admin(),
+            Set::Gb => set_gb(!in_gb()),
             Set::Theme => self.act(Act::Themes),
         }
     }
@@ -74,6 +75,7 @@ impl App {
                 Set::Original => ("Windows' Task Manager", "Opens the original, whenever you want it.".into(), Control::Button("Open")),
                 Set::Admin if self.set.admin => ("Administrator rights", "Saihai has them now, until you close it.".into(), Control::None),
                 Set::Admin => ("Administrator rights", "Needed to end or look inside programs that run as administrator.".into(), Control::Button("Restart with them")),
+                Set::Gb => ("Memory in GB", "Writes a gigabyte and more as GB: 4.9 GB instead of 5,000 MB. GPU memory too.".into(), Control::Switch(in_gb())),
                 Set::Theme => ("Theme", t.name.to_string(), Control::Button("Change")),
             };
             let side = match &control { Control::Switch(_) => p(34.0), Control::Button(b) => self.cv.width(F::Body, b) + p(28.0), Control::None => 0 };

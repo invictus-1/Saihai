@@ -1,15 +1,19 @@
 //! Everything on screen: the list, the Deep inspector, and what clicks and keys do to them.
 //! Drawn in one pass per change; each thing that can be clicked records its rectangle as it is drawn.
+mod history_page;
 mod perf_page;
 mod services_page;
 mod settings_page;
 mod startup_page;
 mod table;
+mod users_page;
+pub use history_page::{History, Span};
 pub use perf_page::Page;
 pub use settings_page::{Set, Settings};
 pub use services_page::Svcs;
 pub use startup_page::Starts;
 pub use table::{Col, Grid, Pop, Pull, Table, COLS, TABLES};
+pub use users_page::Users;
 
 use crate::{gfx::*, gpu::Gpus, icons as ic, info::*, services::Do, sign::Signed, sys::*, Theme, THEMES};
 use std::{
@@ -29,13 +33,13 @@ pub const RAIL: f32 = 48.0;
 const TABS: [(Tab, &str); 5] = [(Tab::Overview, "Overview"), (Tab::Threads, "Threads"), (Tab::Modules, "Modules"), (Tab::Handles, "Handles"), (Tab::Network, "Network")];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Act { Min, Max, Close, Deep, Pause, End, Themes, Theme(usize), Filter, Sort(Table, Col), Edge(Table, Col), Slide(Table), Columns(Table), Toggle(Table, Col), Reset(Table), Pick(usize), EndAll, Priority(u32), Go(Page), Folder, Properties, Svc(usize), Serve(Do), Group(Group), Row(Key), Twist(Key), Tab(Tab), Yes, No, Bar(usize), Shade, Page(Page), Dev(usize), Set(Set), Start(usize), StartTurn(Option<usize>) }
+pub enum Act { Min, Max, Close, Deep, Pause, End, Themes, Theme(usize), Filter, Sort(Table, Col), Edge(Table, Col), Slide(Table), Columns(Table), Toggle(Table, Col), Reset(Table), Pick(usize), EndAll, Priority(u32), Go(Page), Folder, Properties, Svc(usize), Serve(Do), User(u32), UserTwist(u32), Leave(bool), Past(usize), Span(Span), Group(Group), Row(Key), Twist(Key), Tab(Tab), Yes, No, Bar(usize), Shade, Page(Page), Dev(usize), Set(Set), Start(usize), StartTurn(Option<usize>) }
 
 pub enum After { Quit, Grow(bool), Command(u32), Title, Properties(String) }
 
 #[derive(Clone)]
 pub struct Row { pub key: Key, depth: i32, kids: usize, open: bool, group: Group, cpu: f32, mem: u64, io: f64, gpu: f32, gmem: u64, engine: String, threads: u32, handles: u32, status: Status }
-pub enum Line { Head(Group, usize), Proc(Row) }
+pub enum Line { Head(Group, usize), /** A person, by place, with what all of theirs uses. */ User(usize, Row), Proc(Row) }
 
 #[derive(Default)]
 pub struct Named { pub title: String, /** In small letters. */ pub path: String, /** The same as Windows writes it. */ pub file: String, pub company: String, /** Only read for columns that show it. */ pub own: Option<Own>, pub asked: bool, pub services: Vec<String>, pub icon: Option<Arc<Icon>> }
@@ -53,10 +57,10 @@ pub struct Det {
     pub pending: bool,
 }
 pub struct Confirm { title: String, body: String, /** What the button says. */ verb: &'static str, what: What, yes: bool }
-pub enum What { End(Vec<Key>, String), Admin, Serve(String, Do) }
+pub enum What { End(Vec<Key>, String), Admin, Serve(String, Do), /** A session: sign out, or only disconnect. */ Leave(u32, bool) }
 
 /// One entry in the inspector.
-enum It { Head(String), Say(Option<(&'static str, u32)>, String), Note(String), Figures, Graph, Kv(&'static str, String, bool), Two(String, String, String), Cores(Vec<f32>) }
+enum It { Head(String), Say(Option<(&'static str, u32)>, String), Note(String), Figures, Graph, Kv(&'static str, String, bool), Two(String, String, String), Cores(Vec<f32>), Bars(Vec<f32>, u32, &'static str, String) }
 
 pub struct App {
     pub page: Page,
@@ -74,12 +78,14 @@ pub struct App {
     pub theme: usize,
     pub deep: bool,
     pub paused: bool,
-    pub grids: [Grid; 4],
+    pub grids: [Grid; 6],
     /// How wide the page is, without the rail and the side panel.
     wide: i32,
     pull: Option<Pull>,
     pub pop: Option<Pop>,
     pub svcs: Svcs,
+    pub users: Users,
+    pub past: History,
     /// GPU use by process, while a column shows it.
     pub gpu: Option<Gpus>,
     pub sel: Option<Key>,
@@ -98,8 +104,8 @@ pub struct App {
     moved: Option<Instant>,
     table: R,
     side: R,
-    /// Scroll position, where it is heading, and the content height: list, side panel, device cards, device, startup apps, services.
-    scroll: [(f32, f32, i32); 6],
+    /// Scroll position, where it is heading, and the content height: list, side panel, device cards, device, startup apps, services, app history.
+    scroll: [(f32, f32, i32); 7],
     drag: Option<(usize, i32, f32)>,
     pub smooth: bool,
     pub confirm: Option<Confirm>,
@@ -117,8 +123,12 @@ pub fn commas(n: u64) -> String {
     for (i, c) in s.chars().enumerate() { if i > 0 && (s.len() - i) % 3 == 0 { o.push(','); } o.push(c); }
     o
 }
+thread_local! { /** Whether a gigabyte and more is written as GB. Only the window's thread writes sizes. */ static GB: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+pub fn in_gb() -> bool { GB.get() }
+pub fn set_gb(on: bool) { GB.set(on); }
 pub fn size(b: u64) -> String {
     let m = b as f64 / 1048576.0;
+    if m >= 1024.0 && GB.get() { let g = m / 1024.0; return if g < 99.95 { format!("{g:.1} GB") } else { format!("{} GB", commas(g.round() as u64)) }; }
     if m >= 99.95 { format!("{} MB", commas(m.round() as u64)) } else { format!("{m:.1} MB") }
 }
 fn pct(c: f32) -> String { if c < 0.05 { "0%".into() } else { format!("{c:.1}%") } }
@@ -134,17 +144,20 @@ impl App {
     pub fn new(scale: f32) -> App {
         App {
             page: Page::Processes, set: Settings::default(), starts: Starts::default(), devs: vec![], dev: String::new(), cards: R::default(), body: R::default(),
-            cv: Canvas::new(scale), sys: Sys::default(), names: HashMap::new(), workers: None, theme: 0, deep: false, paused: false, grids: TABLES.map(Grid::new), wide: 0, pull: None, pop: None, svcs: Svcs::default(), gpu: None, sel: None, filter: String::new(),
+            cv: Canvas::new(scale), sys: Sys::default(), names: HashMap::new(), workers: None, theme: 0, deep: false, paused: false, grids: TABLES.map(Grid::new), wide: 0, pull: None, pop: None, svcs: Svcs::default(), users: Users::default(), past: History::default(), gpu: None, sel: None, filter: String::new(),
             tab: Tab::Overview, det: Det::default(), open: HashSet::new(), shut: HashSet::new(), lines: vec![], tree: Tree { roots: vec![], kids: HashMap::new() }, order: HashMap::new(), hits: vec![],
-            mouse: (-1, -1), hot: None, press: None, moved: None, table: R::default(), side: R::default(), scroll: [(0.0, 0.0, 0); 6], drag: None, smooth: true, confirm: None, menu: false, toast: None,
+            mouse: (-1, -1), hot: None, press: None, moved: None, table: R::default(), side: R::default(), scroll: [(0.0, 0.0, 0); 7], drag: None, smooth: true, confirm: None, menu: false, toast: None,
             after: vec![], maximized: false, focused: true, me: std::process::id(),
         }
     }
     fn th(&self) -> &'static Theme { &THEMES[self.theme] }
     fn rad(&self, r: f32) -> i32 { if matches!(self.th().id, "netrunner" | "phosphor" | "beige") { 0 } else { self.cv.px(r) } }
     fn rail(&self) -> i32 { self.cv.px(RAIL) }
-    /// Whether the page is one of the two that list processes.
-    fn listing(&self) -> bool { matches!(self.page, Page::Processes | Page::Details) }
+    /// Whether the page is one of those that list processes.
+    fn listing(&self) -> bool { matches!(self.page, Page::Processes | Page::Details | Page::Users) }
+    fn list_table(&self) -> Table { match self.page { Page::Details => Table::Details, Page::Users => Table::Users, _ => Table::Procs } }
+    /// Whether typing filters what the page shows.
+    fn finds(&self) -> bool { self.listing() || matches!(self.page, Page::Services | Page::History) }
     /// Whether something is open over the page.
     pub fn busy(&self) -> bool { self.confirm.is_some() || self.menu || self.pop.is_some() }
     fn icon_px(&self) -> i32 { self.cv.px(16.0) }
@@ -163,6 +176,7 @@ impl App {
             if !self.sys.procs.contains_key(&k) { self.sel = None; if list { self.say("The selected process has ended.".into()); } }
         }
         if self.page == Page::Services { self.load_services(); }
+        if self.page == Page::Users { self.load_users(); }
         self.need();
         if self.toast.as_ref().is_some_and(|t| t.1.elapsed().as_secs() >= 5) { self.toast = None; }
         let fresh = match self.tab {
@@ -214,6 +228,10 @@ impl App {
                 Msg::Startup(v, known) => { self.got_startup(v, known); list = true; continue; }
                 Msg::Gpu(g) => { self.gpu = Some(g); list = true; continue; }
                 Msg::Services(v) => { self.got_services(v); list |= self.page == Page::Services; continue; }
+                Msg::Users(v) => { self.got_users(v); list = true; continue; }
+                Msg::History(v) => { self.got_history(v); list |= self.page == Page::History; continue; }
+                Msg::HistoryEnd(ok) => { self.history_end(ok); list |= self.page == Page::History; continue; }
+                Msg::HistoryIcons(v) => { self.got_icons(v); list |= self.page == Page::History; continue; }
                 Msg::Served(why) => { self.done_serving(why); list = true; continue; }
                 Msg::Own(v) => { for (k, o) in v { if let Some(n) = self.names.get_mut(&k) { n.own = Some(o); } } list = true; continue; }
                 Msg::StartSigned(id, s) => { self.starts.signed = Some((id, s)); list = true; continue; }
@@ -262,7 +280,7 @@ impl App {
             (r.depth, r.kids, r.open) = (depth, all.len() - 1, open);
             r
         };
-        let (sort, desc) = { let g = self.grid(if self.page == Page::Details { Table::Details } else { Table::Procs }); (g.sort, g.desc) };
+        let (sort, desc) = { let g = self.grid(self.list_table()); (g.sort, g.desc) };
         let sorted = |v: Vec<Row>| -> Vec<Row> {
             let mut v: Vec<(table::Rank, Row)> = v.into_iter().map(|r| (self.by(&r, sort), r)).collect();
             v.sort_by(|(x, a), (y, b)| {
@@ -274,7 +292,32 @@ impl App {
         };
         let any = |k: Key| want.is_empty() || self.tree.all(k).into_iter().any(&hit);
         let mut lines = vec![];
-        if self.page == Page::Details {
+        // Rows with whatever is open below them.
+        let walk = |roots: Vec<Row>, lines: &mut Vec<Line>| {
+            let mut stack: Vec<Row> = roots.into_iter().rev().collect();
+            while let Some(mut r) = stack.pop() {
+                if r.kids > 0 && r.open {
+                    let own = hit(r.key);
+                    let kids = self.tree.kids.get(&r.key).into_iter().flatten().filter(|k| own || any(**k)).map(|k| total(*k, r.group, r.depth + 1)).collect();
+                    stack.extend(sorted(kids).into_iter().rev());
+                    r = Row { depth: r.depth, kids: r.kids, open: true, ..self.sum(r.key, &[r.key], r.group) };
+                }
+                lines.push(Line::Proc(r));
+            }
+        };
+        if self.page == Page::Users {
+            let groups: HashMap<Key, Group> = self.tree.roots.iter().flat_map(|r| self.tree.all(r.0).into_iter().map(|k| (k, r.1))).collect();
+            let group = |k: Key| groups.get(&k).copied().unwrap_or(Group::Background);
+            for (i, u) in self.users.all.iter().enumerate() {
+                let (all, top) = self.session(u.session);
+                let Some(first) = all.first() else { continue };
+                let top: Vec<Key> = top.into_iter().filter(|k| any(*k)).collect();
+                if top.is_empty() { continue; }
+                let open = !self.users.shut.contains(&u.session) || !want.is_empty();
+                lines.push(Line::User(i, Row { kids: all.len(), open, ..self.sum(*first, &all, Group::Background) }));
+                if open { walk(sorted(top.into_iter().map(|k| total(k, group(k), 1)).collect()), &mut lines); }
+            }
+        } else if self.page == Page::Details {
             let all = self.tree.roots.iter().flat_map(|r| self.tree.all(r.0).into_iter().map(|k| (k, r.1)));
             lines.extend(sorted(all.filter(|k| hit(k.0)).map(|(k, g)| self.sum(k, &[k], g)).collect()).into_iter().map(Line::Proc));
         } else { for g in [Group::App, Group::Background, Group::Windows] {
@@ -282,16 +325,7 @@ impl App {
             if roots.is_empty() { continue; }
             lines.push(Line::Head(g, roots.len()));
             if self.shut.contains(&g) && want.is_empty() { continue; }
-            let mut stack: Vec<Row> = roots.into_iter().rev().collect();
-            while let Some(mut r) = stack.pop() {
-                if r.kids > 0 && r.open {
-                    let own = hit(r.key);
-                    let kids = self.tree.kids.get(&r.key).into_iter().flatten().filter(|k| own || any(**k)).map(|k| total(*k, g, r.depth + 1)).collect();
-                    stack.extend(sorted(kids).into_iter().rev());
-                    r = Row { depth: r.depth, kids: r.kids, open: true, ..self.sum(r.key, &[r.key], g) };
-                }
-                lines.push(Line::Proc(r));
-            }
+            walk(roots, &mut lines);
         } }
         self.order = lines.iter().enumerate().filter_map(|(i, l)| match l { Line::Proc(r) => Some((r.key, i)), _ => None }).collect();
         self.lines = lines;
@@ -316,9 +350,9 @@ impl App {
 
     // ---- scrolling ----
 
-    fn view(&self, i: usize) -> R { [self.table, self.side, self.cards, self.body, self.starts.view, self.svcs.view][i] }
+    fn view(&self, i: usize) -> R { [self.table, self.side, self.cards, self.body, self.starts.view, self.svcs.view, self.past.view][i] }
     fn bound(&mut self) {
-        for i in 0..6 {
+        for i in 0..7 {
             let max = (self.scroll[i].2 - self.view(i).h).max(0) as f32;
             let s = &mut self.scroll[i];
             s.0 = s.0.clamp(0.0, max);
@@ -327,7 +361,7 @@ impl App {
     }
     pub fn wheel(&mut self, notches: f32) {
         if self.busy() { return; }
-        let i = if self.side.w > 0 && self.mouse.0 >= self.side.x { 1 } else if self.listing() { 0 } else if self.page == Page::Startup { 4 } else if self.page == Page::Services { 5 } else if self.mouse.0 < self.cards.right() { 2 } else { 3 };
+        let i = if self.side.w > 0 && self.mouse.0 >= self.side.x { 1 } else if self.listing() { 0 } else if self.page == Page::Startup { 4 } else if self.page == Page::Services { 5 } else if self.page == Page::History { 6 } else if self.mouse.0 < self.cards.right() { 2 } else { 3 };
         self.scroll[i].1 -= notches * self.cv.px(ROW * 3.0) as f32;
         if !self.smooth { self.scroll[i].0 = self.scroll[i].1; }
         self.bound();
@@ -345,7 +379,7 @@ impl App {
         let mut y = 0;
         for l in &self.lines {
             let h = self.line_h(l);
-            if matches!(l, Line::Proc(r) if Some(r.key) == self.sel) {
+            if match l { Line::Proc(r) => Some(r.key) == self.sel, Line::User(i, _) => self.users.sel == Some(self.users.all[*i].session), _ => false } {
                 let s = &mut self.scroll[0];
                 if (y as f32) < s.1 { s.1 = (y - h) as f32 } else if (y + h) as f32 > s.1 + self.table.h as f32 { s.1 = (y + h - self.table.h) as f32 }
                 if !self.smooth { s.0 = s.1; }
@@ -359,14 +393,15 @@ impl App {
     // ---- actions ----
 
     fn say(&mut self, s: String) { self.toast = Some((s, Instant::now())); }
-    pub fn select(&mut self, k: Key) { if self.sel != Some(k) { self.sel = Some(k); self.inspect(); } }
+    pub fn select(&mut self, k: Key) { self.users.sel = None; if self.sel != Some(k) { self.sel = Some(k); self.inspect(); } }
     fn row(&self) -> Option<&Row> { self.lines.iter().find_map(|l| match l { Line::Proc(r) if Some(r.key) == self.sel => Some(r), _ => None }) }
     fn go(&mut self, by: i32) {
-        let rows: Vec<Key> = self.lines.iter().filter_map(|l| match l { Line::Proc(r) => Some(r.key), _ => None }).collect();
+        let rows: Vec<Act> = self.lines.iter().filter_map(|l| match l { Line::Proc(r) => Some(Act::Row(r.key)), Line::User(i, _) => Some(Act::User(self.users.all[*i].session)), _ => None }).collect();
         if rows.is_empty() { return; }
-        let at = self.sel.and_then(|k| rows.iter().position(|r| *r == k));
+        let on = self.users.sel.map(Act::User).or(self.sel.map(Act::Row));
+        let at = rows.iter().position(|r| Some(*r) == on);
         let to = match at { Some(i) => (i as i32).saturating_add(by).clamp(0, rows.len() as i32 - 1) as usize, None if by > 1000 => rows.len() - 1, None => 0 };
-        self.select(rows[to]);
+        self.act(rows[to]);
         self.reveal();
     }
     fn twist(&mut self, k: Key) { if !self.open.remove(&k) { self.open.insert(k); } self.arrange(true); }
@@ -397,6 +432,7 @@ impl App {
     /// The file behind the chosen row.
     fn file(&self) -> Option<String> {
         if self.page == Page::Startup { return self.start_path(); }
+        if self.page == Page::History { return self.past_path(); }
         self.sel.and_then(|k| self.names.get(&k)).map(|n| n.file.clone()).filter(|f| !f.is_empty())
     }
     /// From one page's chosen row to the same thing on another.
@@ -422,7 +458,7 @@ impl App {
             Act::Min => self.after.push(After::Command(0xF020)),
             Act::Max => self.after.push(After::Command(if self.maximized { 0xF120 } else { 0xF030 })),
             Act::Close => self.after.push(After::Command(0xF060)),
-            Act::Deep => if self.page != Page::Settings { self.deep = !self.deep; self.after.push(After::Grow(self.deep)); match self.page { Page::Processes | Page::Details => self.inspect(), Page::Startup => self.look_startup(), _ => {} } }
+            Act::Deep => if self.page != Page::Settings { self.deep = !self.deep; self.after.push(After::Grow(self.deep)); match self.page { Page::Processes | Page::Details | Page::Users => self.inspect(), Page::Startup => self.look_startup(), _ => {} } }
             Act::Pause => self.paused = !self.paused,
             Act::End => self.end_task(false),
             Act::Themes => self.menu = !self.menu,
@@ -432,7 +468,7 @@ impl App {
             Act::Set(s) => self.change(s),
             Act::Start(i) => self.pick_startup(i),
             Act::StartTurn(i) => self.turn_startup(i),
-            Act::Filter => { if !self.listing() && self.page != Page::Services { self.go_page(Page::Processes); } if !self.filter.is_empty() { self.filter.clear(); self.arrange(true); self.sort_services(); } }
+            Act::Filter => { if !self.finds() { self.go_page(Page::Processes); } if !self.filter.is_empty() { self.filter.clear(); self.arrange(true); self.sort_services(); self.sort_history(); } }
             Act::Sort(t, c) => if c == Col::Name { self.sort_by(t, c) } else { self.pull = Some(Pull::Col(t, c, self.mouse.0, false)) },
             Act::Edge(t, c) => self.grab_edge(t, c),
             Act::Slide(t) => self.grab_bar(t),
@@ -447,11 +483,16 @@ impl App {
             Act::Properties => if let Some(f) = self.file() { self.after.push(After::Properties(f)) },
             Act::Svc(i) => self.pick_service(i),
             Act::Serve(d) => self.serve(d),
+            Act::User(s) => self.pick_user(s),
+            Act::UserTwist(s) => self.twist_user(s),
+            Act::Leave(out) => self.leave(out),
+            Act::Past(i) => self.pick_past(i),
+            Act::Span(s) => self.set_span(s),
             Act::Group(g) => { if !self.shut.remove(&g) { self.shut.insert(g); } self.arrange(true); }
             Act::Row(k) => self.select(k),
             Act::Twist(k) => self.twist(k),
             Act::Tab(t) => if self.tab != t { self.tab = t; self.scroll[1] = (0.0, 0.0, 0); self.inspect(); },
-            Act::Yes => if let Some(c) = self.confirm.take() { match c.what { What::Admin => self.restart_as_admin(), What::End(keys, name) => self.finish(&keys, name), What::Serve(name, what) => self.served(name, what) } },
+            Act::Yes => if let Some(c) = self.confirm.take() { match c.what { What::Admin => self.restart_as_admin(), What::End(keys, name) => self.finish(&keys, name), What::Serve(name, what) => self.served(name, what), What::Leave(s, out) => self.left(s, out) } },
             Act::No | Act::Shade => { self.confirm = None; self.menu = false; self.pop = None; }
             Act::Bar(i) => self.drag = Some((i, self.mouse.1, self.scroll[i].0)),
         }
@@ -480,7 +521,8 @@ impl App {
         self.mouse = (x, y);
         match self.at(x, y) {
             Some(Act::Edge(t, c)) if double => self.fit(t, c),
-            Some(a @ (Act::Set(_) | Act::StartTurn(_) | Act::Serve(_) | Act::Pick(_) | Act::End | Act::Yes | Act::No | Act::Min | Act::Max | Act::Close)) => self.press = Some(a),
+            Some(a @ (Act::Set(_) | Act::StartTurn(_) | Act::Serve(_) | Act::Leave(_) | Act::Pick(_) | Act::End | Act::Yes | Act::No | Act::Min | Act::Max | Act::Close)) => self.press = Some(a),
+            Some(Act::User(s)) if double => self.twist_user(s),
             Some(Act::Row(k)) if double => if self.row().is_some_and(|r| r.kids > 0) { self.twist(k) },
             Some(a) => self.act(a),
             None => {}
@@ -493,16 +535,16 @@ impl App {
     }
     pub fn typed(&mut self, c: char) {
         if self.busy() { return; }
-        let (list, finds) = (self.listing(), self.listing() || self.page == Page::Services);
+        let (list, finds) = (self.listing(), self.finds());
         match c {
-            ' ' if matches!(self.page, Page::Settings | Page::Startup) || self.page == Page::Services && self.filter.is_empty() => return,
+            ' ' if matches!(self.page, Page::Settings | Page::Startup) || finds && !list && self.filter.is_empty() => return,
             '\u{8}' if finds => { self.filter.pop(); }
             ' ' if list && self.filter.is_empty() || !finds => { self.paused = !self.paused; return; }
             c if c.is_control() => return,
             // Typing finds a process from any page without a filter of its own, starting afresh.
             c => { if !finds { self.filter.clear(); self.go_page(Page::Processes); } self.filter.push(c) }
         }
-        if self.page == Page::Services { self.scroll[5].0 = 0.0; self.scroll[5].1 = 0.0; return self.sort_services(); }
+        if !self.listing() { for i in [5, 6] { self.scroll[i].0 = 0.0; self.scroll[i].1 = 0.0; } self.sort_services(); return self.sort_history(); }
         self.scroll[0] = (0.0, 0.0, self.scroll[0].2);
         self.arrange(true);
     }
@@ -533,10 +575,11 @@ impl App {
             0x54 if ctrl => self.act(Act::Themes),
             0x09 if ctrl => self.next_page(shift),
             0xBC if ctrl => self.go_page(Page::Settings),
-            0x74 if !self.listing() => { self.tick(); if self.page == Page::Startup { self.load_startup(); } }
+            0x74 if !self.listing() => { self.tick(); if self.page == Page::Startup { self.load_startup(); } if self.page == Page::History { self.load_history(true); } }
             _ if self.page == Page::Settings => self.settings_key(vk),
             _ if self.page == Page::Startup => self.startup_key(vk),
             _ if self.page == Page::Services => self.services_key(vk),
+            _ if self.page == Page::History => self.history_key(vk, ctrl),
             // Nothing below may reach the list while it is out of sight, End task least of all.
             _ if !self.listing() => self.perf_key(vk),
             0x31..=0x35 if ctrl && self.deep => self.act(Act::Tab(TABS[vk as usize - 0x31].0)),
@@ -548,6 +591,7 @@ impl App {
             0x22 => self.go(page),
             0x24 => self.go(-100_000),
             0x23 => self.go(100_000),
+            0x27 | 0x25 if self.user().is_some() => { let s = self.users.sel.unwrap_or(0); if self.users.shut.contains(&s) == (vk == 0x27) { self.twist_user(s) } else if vk == 0x27 { self.go(1) } }
             0x27 | 0x25 => if let Some((k, kids, open)) = self.row().map(|r| (r.key, r.kids, r.open)) {
                 if kids > 0 && open == (vk == 0x25) { self.twist(k) } else if vk == 0x27 && open { self.go(1) } else if kids == 0 { self.slide(if vk == 0x27 { page } else { -page } * 4); }
             },
@@ -570,9 +614,9 @@ impl App {
         let wide = left - rail;
         self.wide = wide;
         self.hits.clear();
-        (self.cards, self.body, self.starts.view, self.svcs.view) = (R::default(), R::default(), R::default(), R::default());
+        (self.cards, self.body, self.starts.view, self.svcs.view, self.past.view) = Default::default();
         self.table = if list { R::new(rail, title + bar + head, wide, full.h - title - bar - head - status) } else { R::default() };
-        let tabs = title + p(if list { 96.0 } else { 54.0 });
+        let tabs = title + p(if list && self.user().is_none() { 96.0 } else { 54.0 });
         self.side = R::new(left + 1, tabs, (insp - 1).max(0), full.h - tabs - status);
         self.bound();
         self.cv.fill(full, t.bg);
@@ -582,13 +626,13 @@ impl App {
             self.draw_header(R::new(rail, title + bar, wide, head));
         } else {
             let r = R::new(rail, title + bar, wide, full.h - title - bar - status);
-            match self.page { Page::Settings => self.draw_settings(r), Page::Startup => self.draw_startup(r), Page::Services => self.draw_services(r), _ => self.draw_perf(r) }
+            match self.page { Page::Settings => self.draw_settings(r), Page::Startup => self.draw_startup(r), Page::Services => self.draw_services(r), Page::History => self.draw_history(r), _ => self.draw_perf(r) }
         }
         self.draw_bar(R::new(rail, title, wide, bar));
         let rails = R::new(0, title, rail, full.h - title - status);
         self.draw_rail(rails);
         let panel = R::new(left, title, insp, full.h - title - status);
-        if insp > 0 { match self.page { Page::Processes | Page::Details => self.draw_inspector(panel), Page::Startup => self.draw_started(panel), Page::Services => self.draw_served(panel), _ => self.draw_more(panel) } }
+        if insp > 0 { match self.page { Page::Users if self.user().is_some() => self.draw_person(panel), Page::Processes | Page::Details | Page::Users => self.draw_inspector(panel), Page::History => self.draw_past(panel), Page::Startup => self.draw_started(panel), Page::Services => self.draw_served(panel), _ => self.draw_more(panel) } }
         self.draw_status(R::new(0, full.h - status, full.w, status));
         self.draw_title(R::new(0, 0, full.w, title));
         self.draw_rail_label(rails);
@@ -665,6 +709,12 @@ impl App {
             self.button(x - p4, y, ic::STARTUP, if on == Some(false) { "Turn on" } else { "Turn off" }, "Enter", Act::StartTurn(None), on.is_some());
             return;
         }
+        if self.page == Page::History { return self.draw_spans(x - p4, y); }
+        if self.user().is_some() {
+            let x = self.button(x - p4, y, ic::LEAVE, "Sign out", "", Act::Leave(true), true);
+            self.button(x - p4, y, ic::SCREEN, "Disconnect", "", Act::Leave(false), true);
+            return;
+        }
         if self.page == Page::Services {
             let up = self.svc().is_some_and(|s| s.running());
             let x = self.button(x - p4, y, ic::RESTART, "Restart", "", Act::Serve(Do::Restart), self.can_serve(Do::Restart));
@@ -681,7 +731,7 @@ impl App {
     fn draw_header(&mut self, r: R) {
         let (known, io): (_, f64) = (self.sys.samples > 1, self.sys.procs.values().map(|p| p.io_rate).sum());
         let (cpu, mem, gpu) = (self.sys.cpu, self.sys.mem, self.gpu.as_ref().map(|g| (g.busy, g.procs.values().map(|p| p.mem).sum::<u64>())));
-        self.draw_head(if self.page == Page::Details { Table::Details } else { Table::Procs }, r, |c| match c {
+        self.draw_head(self.list_table(), r, |c| match c {
             Col::Cpu | Col::Io if !known => "–".into(),
             Col::Cpu => format!("{cpu:.0}%"),
             Col::Mem => format!("{mem:.0}%"),
@@ -702,18 +752,18 @@ impl App {
             let h = self.line_h(l);
             if y + h > v.y && y < v.bottom() {
                 let r = R::new(v.x, y, v.w, h);
-                match l { Line::Head(g, n) => self.draw_group(r, *g, *n), Line::Proc(row) => self.draw_row(r, row) }
+                match l { Line::Head(g, n) => self.draw_group(r, *g, *n), Line::User(i, row) => self.draw_user(r, *i, row), Line::Proc(row) => self.draw_row(r, row) }
             }
             y += h;
         }
         if lines.is_empty() && self.sys.samples > 0 {
-            let s = format!("No process matches “{}”. Esc clears the filter.", self.filter);
+            let s = if self.page == Page::Users && !self.users.loaded { "Looking…".into() } else { format!("No process matches “{}”. Esc clears the filter.", self.filter) };
             self.cv.text_c(F::Body, R::new(v.x, v.y, v.w, self.cv.px(120.0)), t.ink_muted, &s);
         }
         self.lines = lines;
         self.cv.unclip(old);
         self.draw_scroll(0);
-        self.draw_slide(if self.page == Page::Details { Table::Details } else { Table::Procs }, v);
+        self.draw_slide(self.list_table(), v);
     }
     fn draw_group(&mut self, r: R, g: Group, n: usize) {
         let t = self.th();
@@ -736,7 +786,7 @@ impl App {
         let back = if sel { t.accent_soft } else if hot { t.surface_raised } else { t.surface };
         self.cv.fill(r, back);
         let flat = self.page == Page::Details;
-        let tb = if flat { Table::Details } else { Table::Procs };
+        let tb = self.list_table();
         let side = self.beside(tb, r);
         for (c, cr) in self.cols(tb, r) {
             match c {
@@ -811,6 +861,8 @@ impl App {
                 let mut s = plural(n, "process", "processes");
                 if self.deep { s += &format!(", {}", plural(threads as usize, "thread", "threads")); }
                 if self.page == Page::Services { s = self.services_line(); }
+                if self.page == Page::Users { s = format!("{}, {s}", self.users_line()); }
+                if self.page == Page::History { s = self.history_line(); }
                 if self.page == Page::Startup && self.starts.blind() { s = "Impact is only shown to an administrator. Settings can restart Saihai as one.".into(); }
                 if self.paused { s += ". Paused: Space resumes."; }
                 self.cv.text(F::Small, l, t.ink_muted, &s);
@@ -842,7 +894,7 @@ impl App {
         let t = self.th();
         let f = self.cv.full();
         let Some(c) = &self.confirm else { return };
-        let (title, body, yes, verb, mild) = (c.title.clone(), c.body.clone(), c.yes, c.verb, !matches!(c.what, What::End(..) | What::Serve(_, Do::Stop)));
+        let (title, body, yes, verb, mild) = (c.title.clone(), c.body.clone(), c.yes, c.verb, !matches!(c.what, What::End(..) | What::Serve(_, Do::Stop) | What::Leave(_, true)));
         self.hits.clear();
         self.hit(f, Act::Shade);
         self.cv.dim(0, 140);
@@ -966,6 +1018,7 @@ impl App {
                     self.cv.text_r(F::Small, R::new(g.x, g.bottom() + p(2.0), g.w, p(16.0)), t.ink_muted, &format!("top of graph: {max:.0}%"));
                     y += p(96.0);
                 }
+                It::Bars(n, tone, from, sum) => y += self.draw_bars(x, y, w, n, *tone, from, sum),
                 It::Cores(c) => y += self.draw_cores(x, y, w, c) + p8,
                 It::Kv(l, s, code) => {
                     self.cv.text(F::Body, R::new(x, y, kv, lh), t.ink_muted, l);
@@ -1096,6 +1149,10 @@ mod tests {
     use super::*;
     #[test]
     fn words_and_numbers() {
+        set_gb(true);
+        assert_eq!((size(5000 << 20), size(1023 << 20), size(1 << 30), size(200 << 30)), ("4.9 GB".into(), "1,023 MB".into(), "1.0 GB".into(), "200 GB".into()));
+        set_gb(false);
+        assert_eq!(size(5000 << 20), "5,000 MB");
         assert_eq!((commas(7).as_str(), commas(1234567).as_str()), ("7", "1,234,567"));
         assert_eq!((size(1048576).as_str(), size(1300 << 20).as_str()), ("1.0 MB", "1,300 MB"));
         assert_eq!((ago(3), ago(60), ago(7300)), ("just now".into(), "1 minute ago".into(), "2 hours ago".into()));
@@ -1163,8 +1220,54 @@ mod tests {
         assert!(on(&a)[0] != was[0] && on(&a)[1..] == was[1..] && !a.paused);
         a.sort_by(Table::Startup, Col::Now);
         assert_eq!(a.starts.list[0].title, "Web Browser", "the one using most memory");
-        for _ in 0..3 { a.key(0x09, true, false); }
+        for _ in 0..4 { a.key(0x09, true, false); }
         assert!(a.page == Page::Processes);
+    }
+    #[test]
+    fn users_fold_and_signing_out_asks() {
+        let mut a = App::new(1.0);
+        a.cv.resize(948, 600);
+        crate::demo::fill(&mut a);
+        crate::demo::users(&mut a);
+        a.go_page(Page::Users);
+        a.render();
+        let n = a.lines.len();
+        a.key(0x28, false, false);
+        assert!(a.user().is_some_and(|u| u.me) && a.sel.is_none());
+        a.key(0x2E, false, false);
+        assert!(a.confirm.is_none(), "Del never reaches a person");
+        a.key(0x25, false, false);
+        assert!(a.lines.len() < n);
+        a.key(0x27, false, false);
+        a.key(0x28, false, false);
+        assert!(a.user().is_none() && a.sel.is_some());
+        a.key(0x26, false, false);
+        a.act(Act::Leave(true));
+        assert!(a.confirm.as_ref().is_some_and(|c| !c.yes && matches!(c.what, What::Leave(1, true))));
+        a.key(0x0D, false, false);
+        assert!(a.confirm.is_none());
+        a.go_page(Page::Processes);
+        assert!(a.user().is_none());
+    }
+    #[test]
+    fn history_adds_up_by_day_week_and_month() {
+        let mut a = App::new(1.0);
+        a.cv.resize(1400, 600);
+        a.deep = true;
+        crate::demo::fill(&mut a);
+        crate::demo::history(&mut a);
+        a.go_page(Page::History);
+        let mut last = 0.0;
+        for k in 0x31..0x34 { a.key(k, true, false); a.render(); let t = a.past_total(); assert!(t > last); last = t; }
+        for c in "brow".chars() { a.typed(c); }
+        a.key(0x28, false, false);
+        assert!(a.past_at() == Some(0) && a.past_path().is_some_and(|p| p.ends_with("browser.exe")) && a.past_total() == last, "totals are for everything");
+        a.render();
+        a.typed('~');
+        a.render();
+        assert!(a.past_at().is_none());
+        a.go_page(Page::Startup);
+        assert!(a.filter.is_empty());
     }
     #[test]
     fn columns_come_go_grow_and_move() {

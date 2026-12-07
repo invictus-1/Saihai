@@ -4,8 +4,8 @@ use super::*;
 use crate::perf::{Dev, Kind, More, Plot, SLOTS};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Page { Processes, Performance, Startup, Details, Services, Settings }
-pub(super) const PAGES: [(Page, &str, &str); 6] = [(Page::Processes, "Processes", ic::PROCESSES), (Page::Performance, "Performance", ic::PERFORMANCE), (Page::Startup, "Startup apps", ic::STARTUP), (Page::Details, "Details", ic::DETAILS), (Page::Services, "Services", ic::SERVICES), (Page::Settings, "Settings", ic::SETTINGS)];
+pub enum Page { Processes, Performance, History, Startup, Users, Details, Services, Settings }
+pub(super) const PAGES: [(Page, &str, &str); 8] = [(Page::Processes, "Processes", ic::PROCESSES), (Page::Performance, "Performance", ic::PERFORMANCE), (Page::History, "App history", ic::HISTORY), (Page::Startup, "Startup apps", ic::STARTUP), (Page::Users, "Users", ic::USERS), (Page::Details, "Details", ic::DETAILS), (Page::Services, "Services", ic::SERVICES), (Page::Settings, "Settings", ic::SETTINGS)];
 
 const CARD: f32 = 56.0;
 
@@ -19,10 +19,11 @@ impl App {
         let list = self.listing();
         self.page = p;
         self.scroll[1] = (0.0, 0.0, 0);
-        if !self.filter.is_empty() { self.filter.clear(); self.sort_services(); }
+        if !self.filter.is_empty() { self.filter.clear(); self.sort_services(); self.sort_history(); }
         match p {
-            Page::Processes | Page::Details => { if list { self.scroll[0] = (0.0, 0.0, 0); } self.need(); self.arrange(true); self.inspect(); self.reveal(); }
+            Page::Processes | Page::Details | Page::Users => { self.users.sel = None; if p == Page::Users { self.load_users(); } if list { self.scroll[0] = (0.0, 0.0, 0); } self.need(); self.arrange(true); self.inspect(); self.reveal(); }
             Page::Services => self.load_services(),
+            Page::History => self.load_history(false),
             Page::Settings => self.open_settings(), Page::Startup => self.open_startup(), _ => {} }
     }
     /// Ctrl+Tab goes round the pages, leaving out Settings.

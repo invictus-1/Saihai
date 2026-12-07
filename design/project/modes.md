@@ -15,6 +15,8 @@ Saihai has one switch, `DeepSwitch`, at the right end of the command bar. Ctrl+D
 | Performance | A card, graphs, figures and facts per device | The kernel-time line, and the right-hand panel: per-processor tiles, context switches and interrupts, memory modules, drives on a disk, addresses, GPU engines |
 | Startup apps | Name, Made by, Running now (memory, with everything it started), Impact, and a switch. Rows stay put when switched | The right-hand panel: signature, what it runs, its command, and where it is set (registry key, folder or app package) |
 | Services | Name, Service name, PID, Status, Starts; Start, Stop and Restart. A stop says what stops with it | The right-hand panel: what it does, what it needs, what needs it, its program and account |
+| App history | Day, week or month: CPU time, In front, Received, Sent; heat by share of the total. Month has network only, because Windows keeps the rest for a week | The right-hand panel: bars by hour or day, and the file |
+| Users | The process list gathered by person; Disconnect and Sign out, which always ask | PID and program names, the inspector for a process, and for a person: since when, from where, what uses the most memory |
 | Details | The flat list: Name, PID, Status, User, CPU, Memory, Type, Description, and more columns to choose from | The inspector |
 | Row menu | Task Manager's items | Suspend, Restart, Create dump file, Check signature, Copy command line |
 | Command bar | Run new task, End task, Efficiency mode, Pause | Find window's process, Find handle or DLL |

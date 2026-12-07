@@ -165,6 +165,11 @@ pub enum Msg {
     Gpu(crate::gpu::Gpus),
     Own(Vec<(Key, Own)>),
     Services(Vec<crate::services::Svc>),
+    Users(Vec<crate::users::User>),
+    History(Vec<crate::history::Past>),
+    /// Whether Windows shared its record.
+    HistoryEnd(bool),
+    HistoryIcons(Vec<(String, Arc<Icon>)>),
     /// What went wrong when changing a service, if anything.
     Served(&'static str),
     /// What came of turning the Task Manager switch.
@@ -216,6 +221,11 @@ impl Workers {
     pub fn later(&self, f: impl FnOnce() -> Msg + Send + 'static) {
         let (tx, hwnd) = (self.tx.clone(), self.hwnd);
         let _ = std::thread::Builder::new().spawn(move || { let _ = tx.send(f()); unsafe { PostMessageW(hwnd as HWND, WM_DATA, 0, 0); } });
+    }
+    /// The same for work with several answers.
+    pub fn stream(&self, f: impl FnOnce(&dyn Fn(Msg)) + Send + 'static) {
+        let (tx, hwnd) = (self.tx.clone(), self.hwnd);
+        let _ = std::thread::Builder::new().spawn(move || f(&|m| { let _ = tx.send(m); unsafe { PostMessageW(hwnd as HWND, WM_DATA, 0, 0); } }));
     }
     pub fn gpu(&self) { let _ = self.gpu.send(()); }
     pub fn perf(&self, a: crate::perf::Ask) { let _ = self.perf.send(a); }
@@ -362,7 +372,7 @@ fn threads(k: Key, tids: &[u32]) -> HashMap<u32, (String, String)> {
     }).collect()
 }
 
-fn drives() -> Vec<(String, String)> {
+pub fn drives() -> Vec<(String, String)> {
     (b'A'..=b'Z').filter_map(|c| {
         let d = format!("{}:", c as char);
         let mut b = [0u16; 512];

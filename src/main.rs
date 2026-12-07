@@ -3,6 +3,7 @@
 mod demo;
 mod gfx;
 mod gpu;
+mod history;
 mod icons;
 mod info;
 mod perf;
@@ -13,11 +14,12 @@ mod sign;
 mod startup;
 mod sys;
 mod ui;
+mod users;
 include!(concat!(env!("OUT_DIR"), "/themes.rs"));
 
 use gfx::R;
 use std::{cell::RefCell, path::PathBuf, ptr::{null, null_mut}, time::Instant};
-use ui::{Act, After, App, Col, Grid, Page, Table, COLS, TABLES};
+use ui::{Act, After, App, Col, Grid, Page, Span, Table, COLS, TABLES};
 use windows_sys::{
     w,
     Win32::{
@@ -96,7 +98,9 @@ fn load(a: &mut App) -> (Option<R>, bool) {
             // These two are from before every table had its own.
             "sort" => if let Some(c) = v.parse().ok().and_then(|i: usize| COLS[..6].get(i).copied()) { a.grids[0].sort = c; },
             "desc" => a.grids[0].desc = v == "1",
-            "table0" | "table1" | "table2" | "table3" => { let i = (k.as_bytes()[5] - b'0') as usize; a.grids[i] = Grid::load(TABLES[i], v); }
+            "table0" | "table1" | "table2" | "table3" | "table4" | "table5" => { let i = (k.as_bytes()[5] - b'0') as usize; a.grids[i] = Grid::load(TABLES[i], v); }
+            "gb" => ui::set_gb(v == "1"),
+            "span" => a.past.span = match v { "0" => Span::Day, "2" => Span::Month, _ => Span::Week },
             "max" => max = v == "1",
             "rect" => { let n: Vec<i32> = v.split(',').filter_map(|n| n.parse().ok()).collect(); if n.len() == 4 { rect = Some(R::new(n[0], n[1], n[2], n[3])); } }
             _ => {}
@@ -115,7 +119,7 @@ unsafe fn save(h: HWND) {
     GetMonitorInfoW(MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST), &mut m);
     let (dx, dy) = (m.rcWork.left - m.rcMonitor.left, m.rcWork.top - m.rcMonitor.top);
     let max = (p.showCmd == SW_SHOWMAXIMIZED as u32 || p.flags & WPF_RESTORETOMAXIMIZED != 0) as u8;
-    let text = with(h, |a| format!("theme={}\ndeep={}\nmax={max}\nrect={},{},{},{}\n{}", THEMES[a.theme].id, a.deep as u8, r.left + dx, r.top + dy, r.right - r.left, r.bottom - r.top, a.grids.iter().enumerate().map(|(i, g)| format!("table{i}={}\n", g.save())).collect::<String>()));
+    let text = with(h, |a| format!("theme={}\ndeep={}\ngb={}\nspan={}\nmax={max}\nrect={},{},{},{}\n{}", THEMES[a.theme].id, a.deep as u8, ui::in_gb() as u8, a.past.span as u8, r.left + dx, r.top + dy, r.right - r.left, r.bottom - r.top, a.grids.iter().enumerate().map(|(i, g)| format!("table{i}={}\n", g.save())).collect::<String>()));
     if let (Some(f), Some(t)) = (settings_file(), text) {
         let _ = f.parent().map(std::fs::create_dir_all);
         let _ = std::fs::write(f, t);
@@ -244,6 +248,7 @@ fn main() {
     if let Some(i) = args.iter().position(|a| a == "--replace") { std::process::exit(match args.get(i + 1).map(String::as_str) { Some("on") => replace::apply(true), Some("off") => replace::apply(false), _ => 1 } as i32); }
     if let Some(i) = args.iter().position(|a| a == "--startup") { std::process::exit(!startup::from_args(&args[i + 1..]) as i32); }
     if let Some(i) = args.iter().position(|a| a == "--service") { std::process::exit(services::from_args(&args[i + 1..]) as i32); }
+    if args.get(1).is_some_and(|a| a == "--history") { std::process::exit(history::write(&mut std::io::stdout()).is_none() as i32); }
     if let Some(i) = args.iter().position(|a| a == "--shot-setup") { let dir = PathBuf::from(args.get(i + 1).map_or("shots", |s| s)); let _ = std::fs::create_dir_all(&dir); println!("{:.2} ms a frame", setup::window::shots(&dir)); return; }
     if let Some(code) = setup::from_args(&args) { std::process::exit(code as i32); }
     if let Some(m) = std::env::current_exe().ok().and_then(|e| setup::mode(&args[1..], &e)) { std::process::exit(setup::window::run(m, has("--quiet"))); }
@@ -469,6 +474,9 @@ fn shots(dir: PathBuf, fake: bool) {
     snap(&mut a, "columns");
     a.mouse_right(1000, 170);
     snap(&mut a, "columns-menu");
+    a.act(Act::Set(ui::Set::Gb));
+    snap(&mut a, "columns-gb");
+    a.act(Act::Set(ui::Set::Gb));
     for i in 1..THEMES.len() { a.theme = i; snap(&mut a, &format!("columns-{}", THEMES[i].id)); }
     a.theme = 0;
     a.act(Act::No);
@@ -487,6 +495,24 @@ fn shots(dir: PathBuf, fake: bool) {
     a.mouse_right(900, 170);
     snap(&mut a, "details-menu");
     a.act(Act::No);
+    if fake { demo::users(&mut a); demo::history(&mut a); }
+    for (page, name) in [(Page::Users, "users"), (Page::History, "history")] {
+        a.act(Act::Page(page));
+        if !fake { for _ in 0..if page == Page::History { 9 } else { 2 } { settle(&mut a); } }
+        snap(&mut a, name);
+        a.deep = true;
+        a.cv.resize(1422 + 588, 960);
+        a.key(if page == Page::Users { 0x24 } else { 0x28 }, false, false);
+        snap(&mut a, &format!("{name}-deep"));
+        for i in 1..THEMES.len() { a.theme = i; snap(&mut a, &format!("{name}-{}", THEMES[i].id)); }
+        a.theme = 0;
+        if page == Page::Users { a.key(0x5D, false, false); snap(&mut a, "users-menu"); a.act(Act::No); a.act(Act::Leave(true)); snap(&mut a, "users-out"); a.act(Act::No); }
+        else { for s in [Span::Day, Span::Month] { a.act(Act::Span(s)); snap(&mut a, &format!("history-{s:?}").to_lowercase()); } }
+        a.deep = false;
+        a.cv.resize(1422, 960);
+    }
+    a.act(Act::Page(Page::Details));
+    a.key(0x28, false, false);
     a.deep = true;
     a.cv.resize(1422 + 588, 960);
     snap(&mut a, "details-deep");

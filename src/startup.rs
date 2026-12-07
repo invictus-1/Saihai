@@ -194,6 +194,19 @@ fn package(family: &str) -> Option<(String, String)> {
         (GetPackagePathByFullName(b.as_ptr(), &mut l, p.as_mut_ptr()) == 0).then(|| (utf(&b), utf(&p)))
     }
 }
+/// An installed app's name, program and maker.
+pub fn app(family: &str) -> Option<(String, String, String)> {
+    let (full, dir) = package(family)?;
+    let x = std::fs::read_to_string(format!("{dir}\\AppxManifest.xml")).ok()?;
+    let id = full.split('_').next().unwrap_or(&full);
+    let inner = |t: &str| Some(say(x.split(&format!("<{t}>")).nth(1)?.split('<').next()?, &full, id)).filter(|s| !s.is_empty());
+    let shown = x.find("VisualElements").and_then(|i| tag_at(&x, i)).and_then(|t| attr(&t.replace(['\r', '\n', '\t'], " "), "DisplayName")).map(|s| say(&s, &full, id)).filter(|s| !s.is_empty());
+    let title = shown.or_else(|| inner("DisplayName")).unwrap_or_else(|| id.into());
+    // Of several programs, the one named like the app.
+    let exes: Vec<String> = x.match_indices("<Application ").filter_map(|(i, _)| attr(tag_at(&x, i + 1)?, "Executable")).collect();
+    let exe = exes.iter().find(|e| split(&e.replace('/', "\\")).1.to_lowercase() == format!("{}.exe", title.to_lowercase())).or(exes.first());
+    Some((title, exe.map_or(String::new(), |e| format!("{dir}\\{}", e.replace('/', "\\"))), inner("PublisherDisplayName").unwrap_or_default()))
+}
 fn store() -> Vec<Entry> {
     let mut out = vec![];
     let Some(root) = Reg::open(HKEY_CURRENT_USER, APPS) else { return out };
