@@ -1,7 +1,7 @@
 //! What the Performance page shows: CPU, memory, disks, network and GPUs.
 //! It runs on its own thread, because any driver may take its time to answer.
 #![allow(non_upper_case_globals)] // Windows' own constant names
-use crate::{info::Handle, sys::NtQuerySystemInformation, wide};
+use crate::{info::Handle, sys::NtQuerySystemInformationEx, wide};
 use std::{
     collections::{HashMap, VecDeque},
     ffi::c_void,
@@ -153,11 +153,13 @@ fn cpu_facts() -> CpuFacts {
     f
 }
 fn query<const N: usize>(class: i32) -> Vec<[u64; N]> {
-    let mut b = vec![[0u64; N]; 256];
-    let mut n = 0;
-    let e = unsafe { NtQuerySystemInformation(class, b.as_mut_ptr() as *mut _, (b.len() * N * 8) as u32, &mut n) };
-    b.truncate(if e >= 0 { n as usize / (N * 8) } else { 0 });
-    b
+    // Windows keeps processors in groups of up to 64 and only tells of one at a time.
+    (0..unsafe { GetActiveProcessorGroupCount() }).flat_map(|group| {
+        let (mut b, mut n) = (vec![[0u64; N]; 64], 0);
+        let e = unsafe { NtQuerySystemInformationEx(class, &group as *const u16 as *const _, 2, b.as_mut_ptr() as *mut _, (b.len() * N * 8) as u32, &mut n) };
+        b.truncate(if e >= 0 { n as usize / (N * 8) } else { 0 });
+        b
+    }).collect()
 }
 fn kb(b: u64) -> String { if b % (1 << 20) == 0 { format!("{} MB", b >> 20) } else { format!("{} KB", crate::ui::commas(b >> 10)) } }
 
@@ -374,7 +376,7 @@ impl Disk {
         let letters: Vec<&str> = self.volumes.iter().map(|v| v.0.as_str()).collect();
         let mut more = vec![More::Head("Requests"), More::Kv("Reads", format!("{} a second", crate::ui::commas(ops[0] as u64))), More::Kv("Writes", format!("{} a second", crate::ui::commas(ops[1] as u64))), More::Kv("Waiting", format!("{} right now", b[6] & 0xffff_ffff))];
         if !self.volumes.is_empty() { more.push(More::Head("Drives on it")); }
-        more.extend(self.volumes.iter().map(|(l, free, all)| More::Two(l.clone(), format!("{} free of {}", gb(*free), gb(*all)), format!("{:.0}% full", 100.0 - *free as f64 * 100.0 / (*all).max(1) as f64))));
+        more.extend(self.volumes.iter().map(|(l, free, all)| if *all == 0 { More::Two(l.clone(), "Locked or not readable".into(), String::new()) } else { More::Two(l.clone(), format!("{} free of {}", gb(*free), gb(*all)), format!("{:.0}% full", 100.0 - *free as f64 * 100.0 / *all as f64)) }));
         Some(Dev {
             id, kind: Kind::Disk, name: if letters.is_empty() { format!("Disk {}", self.n) } else { format!("Disk {} ({})", self.n, letters.join(" ")) }, model: self.model.clone(), bar: None,
             value: format!("{}  {}", percent(v[0]), self.kind),

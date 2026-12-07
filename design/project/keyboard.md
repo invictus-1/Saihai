@@ -17,6 +17,7 @@ Every Task Manager key keeps its meaning, so nobody relearns anything. Deep adds
 | Keys | Action |
 |---|---|
 | Ctrl+Tab / Ctrl+Shift+Tab | Next / previous page |
+| Tab / Shift+Tab | Next / previous control; Enter or Space presses it, Esc goes back to the list |
 | Type anything | Filter the list |
 | Esc | Close a menu or dialog; otherwise clear the filter |
 | Alt+N | Run new task |

@@ -435,7 +435,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
 }
 /// The person's own settings, which the administrator's part does not touch.
 fn forget() {
-    if let Some(f) = crate::settings_file() { let _ = std::fs::remove_file(&f); let _ = f.parent().map(std::fs::remove_dir); }
+    if let Some(f) = crate::settings_file() { replace::lowered(|| { let _ = std::fs::remove_file(&f); let _ = f.parent().map(std::fs::remove_dir); }); }
     unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, w!("Software\\Saihai")); }
 }
 

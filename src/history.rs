@@ -151,7 +151,7 @@ unsafe fn text(p: *const u16) -> String {
 /// Reads it all on this thread. `send` gets everything so far after each part; false when there is nothing to be had.
 pub fn read(send: &dyn Fn(Vec<Past>)) -> bool {
     use std::os::windows::process::CommandExt;
-    let Ok(exe) = std::env::current_exe() else { return false };
+    let Some(exe) = crate::replace::me() else { return false };
     let Ok(mut c) = std::process::Command::new(exe).arg("--history").creation_flags(0x0800_0000).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn() else { return false };
     if let Some(o) = c.stdout.take() { parse(BufReader::new(o), send); }
     c.wait().is_ok_and(|s| s.success())

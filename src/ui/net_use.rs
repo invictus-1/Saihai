@@ -14,6 +14,8 @@ pub struct Net {
     /// The session Saihai runs in. Programs of other sessions are known to an administrator only.
     session: u32,
     feed: Option<std::sync::mpsc::Sender<()>>,
+    /// When the helper was lost. It gets a new one after a while.
+    lost: Option<Instant>,
 }
 
 /// A megabit a second is 125,000 bytes.
@@ -23,7 +25,7 @@ impl Net {
     pub(super) fn start(&mut self, w: &Workers) {
         // Nothing is sent while nothing happens, so silence means none.
         if self.at.is_some_and(|a| a.elapsed().as_millis() > 2500) { if let Some(p) = &mut self.procs { p.clear(); } if self.total.is_some() { self.total = Some((0.0, 0.0)); } }
-        if self.feed.is_none() { (self.feed, self.admin) = (Some(w.net()), crate::replace::elevated()); }
+        if self.feed.is_none() && self.lost.is_none_or(|l| l.elapsed().as_secs() >= 10) { (self.feed, self.admin) = (Some(w.net()), crate::replace::elevated()); }
     }
     pub(super) fn stop(&mut self) { if self.feed.is_some() { *self = Net::default(); } }
     /// Returns whether it is the first news: the rest can wait for the next tick.
@@ -34,6 +36,8 @@ impl Net {
     fn take(&mut self, h: Heard, sys: &Sys) -> bool {
         self.at = Some(Instant::now());
         match h {
+            // Nothing is known now, which is not the same as no traffic.
+            Heard::End => { *self = Net { lost: Some(Instant::now()), ..Net::default() }; true }
             Heard::Total(t) => self.total.replace(t).is_none(),
             Heard::Procs(p) => {
                 self.sums.retain(|k, _| sys.procs.contains_key(k));

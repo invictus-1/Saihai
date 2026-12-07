@@ -105,10 +105,11 @@ static WINDOW: AtomicIsize = AtomicIsize::new(0);
 fn window() -> HWND { WINDOW.load(SeqCst) as HWND }
 pub fn text() -> String { std::mem::take(&mut *TEXT.lock().unwrap_or_else(|e| e.into_inner())) }
 fn put(t: Tree) -> (Option<Arc<Tree>>, Arc<Tree>) { let t = Arc::new(t); (TREE.lock().unwrap_or_else(|e| e.into_inner()).replace(t.clone()), t) }
-fn send(what: usize, id: u64) { let mut out = 0; unsafe { SendMessageTimeoutW(window(), WM_ACCESS, what, id as LPARAM, SMTO_ABORTIFHUNG, 500, &mut out); } }
+fn send(what: usize, id: u64) -> bool { let mut out = 0; unsafe { SendMessageTimeoutW(window(), WM_ACCESS, what, id as LPARAM, SMTO_ABORTIFHUNG, 500, &mut out) != 0 } }
 /// The newest description. The window makes a new one only if it has been drawn since the last.
 fn tree() -> Arc<Tree> {
-    if STALE.swap(false, SeqCst) { send(LOOK, 0); }
+    let none = TREE.lock().unwrap_or_else(|e| e.into_inner()).is_none();
+    if (STALE.swap(false, SeqCst) || none) && !send(LOOK, 0) { STALE.store(true, SeqCst); }
     TREE.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_else(|| Arc::new(Tree::new("", R::default())))
 }
 

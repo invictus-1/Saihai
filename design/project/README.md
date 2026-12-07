@@ -29,7 +29,7 @@ It has two modes. **Standard** shows what Task Manager shows. **Deep** keeps tha
 - **Heat** (`heat-1` to `heat-4`) is the ground of a table cell and of nothing else. Thresholds: 5, 25, 50 and 80% of the column's scale. Text on steps 1 to 3 is `ink`; on `heat-4` it is `on-heat`.
 - **Status** (`ok`, `warn`, `danger`) always arrives with a word or an icon. `ok` leans teal, so it never depends on telling red from green. `danger-fill` is for the confirm button of a destructive dialog and the close button on hover.
 - The `flash-new` / `flash-gone` row grounds and the four `kind-…` tag inks belong to the Details page in Deep mode, and nowhere else.
-- Every text colour holds 4.5:1 on the grounds its token note names, in all eight themes (7:1 in High contrast); control edges, focus rings and series lines hold 3:1. `tools/gen-tokens.mjs` checks this on every build.
+- Every text colour holds 4.5:1 on the grounds its token note names, in all twelve themes (7:1 in High contrast); control edges, focus rings and series lines hold 3:1. `tools/gen-tokens.mjs` checks this on every build.
 
 ## Type
 

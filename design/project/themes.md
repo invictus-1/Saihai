@@ -1,8 +1,8 @@
 # Themes
 
-Eight themes share one token set. A theme changes colour, corners, the title face and a little glow or texture. It never changes layout, density, wording or which token means what.
+Twelve themes share one token set. A theme changes colour, corners, the title face and a little glow or texture. It never changes layout, density, wording or which token means what.
 
-## Four to work in
+## Six to work in
 
 | Theme | Idea | Accent | Title face | Corners |
 |---|---|---|---|---|
@@ -10,8 +10,10 @@ Eight themes share one token set. A theme changes colour, corners, the title fac
 | **Washi** | Daylight on paper, indigo ink | indigo | `font-display` | soft |
 | **Graphite** | Neutral and quiet, for people who want it to look like part of Windows | teal | `font-sans` | soft |
 | **High contrast** | Black ground, white ink, every text pair at 7:1, 2px edges, selection outlined | yellow | `font-sans` | soft |
+| **Yoru** | 夜, deep indigo night with moonlight on it | pale blue | `font-sans` | soft |
+| **Matcha** | 抹茶, dark tea green and warm wood | green | `font-sans` | soft |
 
-## Four for fun
+## Six for fun
 
 | Theme | Idea | Accent | Title face | Corners | Extra |
 |---|---|---|---|---|---|
@@ -19,6 +21,8 @@ Eight themes share one token set. A theme changes colour, corners, the title fac
 | **Synthwave** | Sunset grid: violet night, hot pink | pink | `font-retro` | round | glow; heavier area fill |
 | **Phosphor** | A green terminal: everything is mono | green | `font-term`, capitals | square | scan lines in wells; glow |
 | **Beige box** | A 1996 desktop: beige panels, navy title bar, black graph wells with bright traces | navy | `font-sans` | square | bevelled buttons; hard offset shadow |
+| **Sakura** | Blossom in daylight: pale pink paper, deep rose ink | rose | `font-sans` | soft | none |
+| **Blueprint** | White lines on drafting blue | white | `font-sans` | square | none |
 
 ## Rules
 
@@ -27,5 +31,5 @@ Eight themes share one token set. A theme changes colour, corners, the title fac
 - **Resource colours stay on `graph-bg`.** That is what lets Beige box keep a black graph well on a beige window.
 - **Glow and texture are decoration.** They sit on lines, markers and wells, never behind or on text, and they vanish in High contrast.
 - **Only `page-title` and `display` swap face.** Table text stays `font-sans` and `font-mono` in every theme except Phosphor, where the interface is `font-mono` throughout.
-- **A new theme must pass `tools/gen-tokens.mjs`** with no failing pair before it ships. Add it after the existing eight; the working four stay first in the picker.
+- **A new theme must pass `tools/gen-tokens.mjs`** with no failing pair before it ships. Add it after the existing twelve; the working four stay first in the picker.
 - **Follow Windows at first run:** light mode picks Washi, dark picks Jin, a Windows contrast theme picks High contrast. After that the choice is the person's.

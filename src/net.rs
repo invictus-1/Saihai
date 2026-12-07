@@ -2,12 +2,12 @@
 //! administrator for the programs of the signed-in account, and one for everyone else's. The feed is not documented,
 //! so a second, hidden Saihai listens to it, as with app history: whatever a Windows update changes, the window stays up.
 use crate::{history::{figures, Free, Set}, replace};
-use std::{collections::HashMap, ffi::c_void, io::{BufRead, BufReader, Read, Write}, process::*, ptr::null_mut, sync::mpsc};
+use std::{collections::HashMap, ffi::c_void, io::{BufRead, BufReader, Read, Write}, process::*, ptr::null_mut, sync::{atomic::{AtomicBool, Ordering::SeqCst}, mpsc, Arc}};
 use windows_sys::{s, w, Win32::{Foundation::SYSTEMTIME, System::{Com::*, LibraryLoader::*, SystemInformation::GetSystemTime}}};
 
 /// Bytes received and sent in the last second.
 pub type Flow = (f64, f64);
-pub enum Heard { Procs(HashMap<u32, Flow>), /** All of this PC's traffic, Windows' own too. */ Total(Flow) }
+pub enum Heard { Procs(HashMap<u32, Flow>), /** All of this PC's traffic, Windows' own too. */ Total(Flow), /** The helper is gone, though nobody asked it to leave. */ End }
 
 type Register = unsafe extern "system" fn(u32, *const SYSTEMTIME, u32, *mut c_void, unsafe extern "system" fn(*mut c_void, *const Set), *mut *mut c_void, *mut *mut Set) -> u32;
 const MINE: u32 = 1;
@@ -54,12 +54,15 @@ pub fn start(send: impl Fn(Heard) + Send + 'static) -> mpsc::Sender<()> {
     use std::os::windows::process::CommandExt;
     let (tx, rx) = mpsc::channel::<()>();
     let _ = std::thread::Builder::new().spawn(move || {
-        let Ok(exe) = std::env::current_exe() else { return };
+        let Some(exe) = crate::replace::me() else { return };
         let Ok(mut c) = Command::new(exe).arg("--network").creation_flags(0x0800_0000).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else { return };
         let (input, out) = (c.stdin.take(), c.stdout.take());
-        let _ = std::thread::Builder::new().spawn(move || { let _ = rx.recv(); drop(input); });
+        let left = Arc::new(AtomicBool::new(false));
+        let asked = left.clone();
+        let _ = std::thread::Builder::new().spawn(move || { let _ = rx.recv(); asked.store(true, SeqCst); drop(input); });
         if let Some(o) = out { for l in BufReader::new(o).lines().map_while(Result::ok) { if let Some(h) = parse(&l) { send(h); } } }
         let _ = c.wait();
+        if !left.load(SeqCst) { send(Heard::End); }
     });
     tx
 }

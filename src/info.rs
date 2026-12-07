@@ -73,7 +73,7 @@ pub fn file_info(path: &str) -> FileInfo {
             let a = t.0 as *const u16;
             (a.read_unaligned() as u32) << 16 | a.add(1).read_unaligned() as u32
         });
-        let get = |k: &str| q(&format!("\\StringFileInfo\\{lang:08x}\\{k}")).map_or(String::new(), |(v, l)| utf(std::slice::from_raw_parts(v as *const u16, l as usize)).trim().to_string());
+        let get = |k: &str| q(&format!("\\StringFileInfo\\{lang:08x}\\{k}")).map_or(String::new(), |(v, l)| utf(std::slice::from_raw_parts(v as *const u16, (l as usize).min((b.as_ptr() as usize + b.len() * 8).saturating_sub(v as usize) / 2))).trim().to_string());
         FileInfo { desc: get("FileDescription"), company: get("CompanyName"), version: get("ProductVersion") }
     }
 }
@@ -239,11 +239,15 @@ impl Workers {
 }
 
 fn names(v: Vec<(Key, String)>, size: i32, files: &mut Files, send: &dyn Fn(Msg)) {
+    // A network folder may not answer for a long time, so programs from one do not hold up the others.
+    let (far, near): (Vec<_>, Vec<_>) = v.into_iter().map(|(k, exe)| (k, exe, image_path(k))).partition(|x| x.2.as_ref().is_some_and(|p| p.starts_with("\\\\")));
+    for v in [near, far] { if !v.is_empty() { name_all(v, size, files, send); } }
+}
+fn name_all(v: Vec<(Key, String, Option<String>)>, size: i32, files: &mut Files, send: &dyn Fn(Msg)) {
     let mut svc = if v.iter().any(|x| x.1.eq_ignore_ascii_case("svchost.exe")) { services() } else { HashMap::new() };
     // Names first in one batch, then icons, which read far more from disk.
     let mut later = vec![];
-    let batch = v.into_iter().map(|(key, exe)| {
-        let path = image_path(key);
+    let batch = v.into_iter().map(|(key, exe, path)| {
         let f = path.as_ref().map(|p| files.entry(p.clone()).or_insert_with(|| (file_info(p), None)).clone());
         let services = svc.remove(&key.0).unwrap_or_default();
         let stem = if exe.to_lowercase().ends_with(".exe") { exe[..exe.len() - 4].to_string() } else { exe.clone() };
@@ -504,12 +508,21 @@ fn network(pid: u32) -> Vec<Conn> {
     out
 }
 
+fn gone(k: Key) -> bool {
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, k.0);
+        if h.is_null() { return k.0 != 0 && GetLastError() == ERROR_INVALID_PARAMETER; }
+        let (_h, mut c) = (Handle(h), 0);
+        open(k, 0).is_none() || GetExitCodeProcess(h, &mut c) != 0 && c != STILL_ACTIVE as u32
+    }
+}
 pub const DENIED: &str = "Windows did not allow it. Administrator rights may be needed.";
 /// Ends the given processes. Returns how many ended, and why the first failure failed.
 pub fn end(keys: &[Key]) -> (usize, Option<&'static str>) {
     let (mut n, mut why) = (0, None);
-    for k in keys {
-        let r = match open(*k, PROCESS_TERMINATE) {
+    // All of them first: some leave by themselves once their parent is gone.
+    for (k, h) in keys.iter().map(|k| (k, open(*k, PROCESS_TERMINATE))).collect::<Vec<_>>() {
+        let r = match h {
             None => Err(DENIED),
             Some(h) => unsafe {
                 let mut critical = 0;
@@ -517,7 +530,7 @@ pub fn end(keys: &[Key]) -> (usize, Option<&'static str>) {
                 if critical != 0 { Err("Windows would crash without it.") } else if TerminateProcess(h.0, 1) == 0 { Err("Windows did not allow it.") } else { Ok(()) }
             },
         };
-        match r { Ok(()) => n += 1, Err(e) => { why.get_or_insert(e); } }
+        match r { Err(_) if gone(*k) => n += 1, Ok(()) => n += 1, Err(e) => { why.get_or_insert(e); } }
     }
     (n, why)
 }
@@ -533,6 +546,21 @@ pub fn show_file(path: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// With a ping of our own.
+    #[test]
+    fn a_process_that_has_left_counts_as_ended() {
+        let mut c = std::process::Command::new(crate::replace::system().join("PING.EXE")).args(["-n", "30", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+        let mut s = crate::sys::Sys::default();
+        s.refresh(None);
+        let k = s.by_pid()[&c.id()];
+        assert!(!gone(k) && gone((k.0, k.1 + 1)), "another process with its number is not it");
+        assert_eq!(end(&[k]), (1, None));
+        c.wait().unwrap();
+        assert_eq!(end(&[k]), (1, None), "still known, because we hold it");
+        drop(c);
+        assert_eq!(end(&[k]), (1, None), "forgotten");
+        assert!(!gone((0, 0)) && !gone((4, s.by_pid()[&4].1)));
+    }
     fn find(pid: u32) -> Key {
         let mut s = Sys::default();
         s.refresh(None);

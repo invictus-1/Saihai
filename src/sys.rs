@@ -5,11 +5,12 @@ use std::{
     ffi::c_void,
     ptr::null_mut,
 };
-use windows_sys::Win32::{Foundation::*, Graphics::Dwm::*, System::{SystemInformation::*, Time::*}, UI::WindowsAndMessaging::*};
+use windows_sys::Win32::{Foundation::*, Graphics::Dwm::*, System::{SystemInformation::*, Threading::{GetActiveProcessorCount, ALL_PROCESSOR_GROUPS}, Time::*, WindowsProgramming::QueryUnbiasedInterruptTime}, UI::WindowsAndMessaging::*};
 
 #[link(name = "ntdll", kind = "raw-dylib")]
 extern "system" {
     pub fn NtQuerySystemInformation(class: i32, buf: *mut c_void, len: u32, ret: *mut u32) -> i32;
+    pub fn NtQuerySystemInformationEx(class: i32, ask: *const c_void, ask_len: u32, buf: *mut c_void, len: u32, ret: *mut u32) -> i32;
     pub fn NtQueryInformationProcess(h: HANDLE, class: i32, buf: *mut c_void, len: u32, ret: *mut u32) -> i32;
     pub fn NtQueryInformationThread(h: HANDLE, class: i32, buf: *mut c_void, len: u32, ret: *mut u32) -> i32;
     pub fn NtQueryObject(h: HANDLE, class: i32, buf: *mut c_void, len: u32, ret: *mut u32) -> i32;
@@ -55,7 +56,8 @@ pub struct Sys {
     /** Memory in use, in bytes. */
     pub used: u64,
     pub samples: u32,
-    at: i64,
+    /// When the rates were last measured. Not the clock on the wall, which can be set, nor does it run on while the PC sleeps.
+    at: u64,
     pub ncpu: f32,
     /// PIDs that own a real window, and whether that window has stopped responding.
     pub apps: HashMap<u32, bool>,
@@ -107,9 +109,7 @@ impl Sys {
             if self.buf.is_empty() {
                 // 3 MB: too small would mean asking twice, and unused pages are never touched.
                 self.buf = vec![0; 384 << 10];
-                let mut si = std::mem::zeroed();
-                GetNativeSystemInfo(&mut si);
-                self.ncpu = (si.dwNumberOfProcessors as f32).max(1.0);
+                self.ncpu = (GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) as f32).max(1.0);
             }
             loop {
                 let mut need = 0;
@@ -121,12 +121,15 @@ impl Sys {
                 if st < 0 { return; }
                 break;
             }
-            let t = now();
+            let mut t = 0;
+            QueryUnbiasedInterruptTime(&mut t);
             self.apps.clear();
             EnumWindows(Some(each_window), &mut self.apps as *mut _ as LPARAM);
-            let span = (t - self.at).max(1) as f32;
+            let span = t.saturating_sub(self.at).max(1) as f32;
             let first = self.at == 0;
-            self.at = t;
+            // Windows counts CPU time in steps of up to 16 ms, so over a few of them it says nothing: the rates stay.
+            let soon = !first && span < 2e6;
+            if !soon { self.at = t; }
             let share = 100.0 / span / self.ncpu;
             let mut old = std::mem::take(&mut self.procs);
             if self.threads_of != watch {
@@ -139,7 +142,7 @@ impl Sys {
                 let (next, nthreads): (u32, u32) = (rd(p, 0), rd(p, 4));
                 let key: Key = (rd::<usize>(p, 80) as u32, rd(p, 32));
                 let cpu_time = rd::<i64>(p, 40) + rd::<i64>(p, 48);
-                if key.0 == 0 {
+                if key.0 == 0 && !soon {
                     if let Some(o) = old.get(&key) { self.cpu = (100.0 - (cpu_time - o.cpu_time) as f32 * share).clamp(0.0, 100.0); }
                 }
                 let io = rd::<u64>(p, 232).wrapping_add(rd::<u64>(p, 240));
@@ -153,26 +156,26 @@ impl Sys {
                     // A process seen starting has used all its CPU time since the last sample.
                     Proc { key, ppid: rd::<usize>(p, 88) as u32, exe, cpu_time: if first { cpu_time } else { 0 }, io: if first { io } else { 0 }, cpu: 0.0, mem: 0, io_rate: 0.0, threads: 0, handles: 0, status, more: More::default(), hist: VecDeque::new() }
                 });
-                if !first {
+                if !first && !soon {
                     e.cpu = ((cpu_time - e.cpu_time) as f32 * share).clamp(0.0, 100.0);
                     e.io_rate = io.saturating_sub(e.io) as f64 / (span as f64 / 1e7);
                     if e.hist.len() == 60 { e.hist.pop_front(); }
                     e.hist.push_back(e.cpu);
                 }
-                e.cpu_time = cpu_time;
-                e.io = io;
+                if !soon { (e.cpu_time, e.io) = (cpu_time, io); }
                 e.mem = rd::<i64>(p, 8) as u64;
                 e.threads = nthreads;
                 e.handles = rd(p, 96);
                 e.status = status;
                 e.more = More { ws: rd(p, 144), peak: rd(p, 136), commit: rd(p, 200), paged: rd(p, 160), nonpaged: rd(p, 176), faults: rd(p, 128), read: rd(p, 232), written: rd(p, 240), priority: rd(p, 72), session: rd(p, 100) };
                 if watch == Some(key) {
-                    let prev: HashMap<u32, i64> = self.threads.iter().map(|t| (t.tid, t.time)).collect();
+                    let prev: HashMap<u32, (i64, f32)> = self.threads.iter().map(|t| (t.tid, (t.time, t.cpu))).collect();
                     self.threads = threads.iter().map(|t| {
                         let t = t.as_ptr();
                         let tid = rd::<usize>(t, 48) as u32;
                         let time = rd::<i64>(t, 0) + rd::<i64>(t, 8);
-                        Thread { tid, time, cpu: prev.get(&tid).map_or(0.0, |o| (time - o) as f32 * share).max(0.0), state: rd(t, 68), wait: rd(t, 72) }
+                        let (time, cpu) = match prev.get(&tid) { None => (time, 0.0), Some(o) if soon => *o, Some(o) => (time, ((time - o.0) as f32 * share).max(0.0)) };
+                        Thread { tid, time, cpu, state: rd(t, 68), wait: rd(t, 72) }
                     }).collect();
                 }
                 self.procs.insert(key, e);
@@ -184,7 +187,7 @@ impl Sys {
             GlobalMemoryStatusEx(&mut m);
             self.mem = m.dwMemoryLoad as f32;
             self.used = m.ullTotalPhys - m.ullAvailPhys;
-            self.samples += 1;
+            if !soon { self.samples += 1; }
         }
     }
     pub fn by_pid(&self) -> HashMap<u32, Key> { self.procs.keys().map(|k| (k.0, *k)).collect() }
@@ -201,17 +204,19 @@ const CORE: &[&str] = &[
     "fontdrvhost.exe", "dwm.exe", "svchost.exe", "conhost.exe", "spoolsv.exe", "sihost.exe", "taskhostw.exe", "logonui.exe", "ctfmon.exe", "wudfhost.exe", "dashost.exe", "audiodg.exe", "explorer.exe",
 ];
 
+fn is_one(list: &[&str], exe: &str) -> bool { list.iter().any(|n| n.eq_ignore_ascii_case(exe)) }
+
 pub struct Tree { pub roots: Vec<(Key, Group)>, pub kids: HashMap<Key, Vec<Key>> }
 
 pub fn tree(s: &Sys) -> Tree {
     let pids = s.by_pid();
     let (mut roots, mut kids): (Vec<_>, HashMap<Key, Vec<Key>>) = (vec![], HashMap::new());
     for p in s.procs.values().filter(|p| p.key.0 != 0) {
-        let up = s.parent(p, &pids).and_then(|k| s.procs.get(&k)).filter(|q| !LAUNCHERS.contains(&q.exe.to_lowercase().as_str()));
+        let up = s.parent(p, &pids).and_then(|k| s.procs.get(&k)).filter(|q| !is_one(LAUNCHERS, &q.exe));
         match up {
             // A program with its own window is its own app, unless it is another copy of its parent.
             Some(q) if !s.apps.contains_key(&p.key.0) || q.exe == p.exe => kids.entry(q.key).or_default().push(p.key),
-            _ => roots.push((p.key, if s.apps.contains_key(&p.key.0) { Group::App } else if CORE.contains(&p.exe.to_lowercase().as_str()) { Group::Windows } else { Group::Background })),
+            _ => roots.push((p.key, if s.apps.contains_key(&p.key.0) { Group::App } else if is_one(CORE, &p.exe) { Group::Windows } else { Group::Background })),
         }
     }
     let mut t = Tree { roots, kids };
@@ -225,6 +230,7 @@ pub fn tree(s: &Sys) -> Tree {
 impl Tree {
     /// A process and everything below it.
     pub fn all(&self, k: Key) -> Vec<Key> {
+        if !self.kids.contains_key(&k) { return vec![k]; }
         let (mut out, mut seen, mut i) = (vec![k], HashSet::from([k]), 0);
         while i < out.len() {
             for c in self.kids.get(&out[i]).into_iter().flatten() { if seen.insert(*c) { out.push(*c); } }
@@ -253,12 +259,32 @@ pub fn thread_state(state: u32, wait: u32) -> &'static str {
 mod tests {
     use super::*;
     #[test]
+    #[ignore]
+    fn where_a_refresh_goes() {
+        let mut s = Sys::default();
+        s.refresh(None);
+        let mut t = [0.0f64; 3];
+        for _ in 0..60 {
+            let l = std::time::Instant::now();
+            unsafe { let mut n = 0; NtQuerySystemInformation(5, s.buf.as_mut_ptr() as *mut _, (s.buf.len() * 8) as u32, &mut n); }
+            t[0] += l.elapsed().as_secs_f64() * 1000.0 / 60.0;
+            let l = std::time::Instant::now();
+            unsafe { let mut m: HashMap<u32, bool> = HashMap::new(); EnumWindows(Some(each_window), &mut m as *mut _ as LPARAM); }
+            t[1] += l.elapsed().as_secs_f64() * 1000.0 / 60.0;
+            let l = std::time::Instant::now();
+            s.refresh(None);
+            t[2] += l.elapsed().as_secs_f64() * 1000.0 / 60.0;
+        }
+        println!("{} processes. Windows' list {:.2}, windows {:.2}, all of it {:.2} ms", s.procs.len(), t[0], t[1], t[2]);
+    }
+    #[test]
     fn finds_itself_with_sane_numbers() {
         let mut s = Sys::default();
         s.refresh(None);
         let me = s.by_pid()[&std::process::id()];
         s.refresh(Some(me));
         let t = std::time::Instant::now();
+        assert!(s.samples == 1 && s.procs[&me].hist.is_empty(), "too soon to measure");
         while t.elapsed().as_millis() < 300 { std::hint::black_box(t.elapsed()); }
         s.refresh(Some(me));
         let p = &s.procs[&me];

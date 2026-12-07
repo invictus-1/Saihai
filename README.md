@@ -101,7 +101,11 @@ One switch makes Ctrl+Shift+Esc, Ctrl+Alt+Del and the taskbar menu open Saihai. 
 
 ![Settings, with the Replace Task Manager switch](docs/settings.png)
 
-### Comes in eight themes
+### Works without a mouse, and with a screen reader
+
+Tab reaches every control, and the row menu has its own key. Saihai describes its window to Windows, so Narrator and other screen readers can read it and press its buttons. It fits small, upright and heavily scaled screens too.
+
+### Comes in twelve themes
 
 Pick one from the status bar or with Ctrl+T.
 
@@ -111,6 +115,8 @@ Pick one from the status bar or with Ctrl+T.
 | **Graphite**<br>![Graphite theme](docs/themes/graphite.png) | **High contrast**<br>![High contrast theme](docs/themes/contrast.png) |
 | **Netrunner**<br>![Netrunner theme](docs/themes/netrunner.png) | **Synthwave**<br>![Synthwave theme](docs/themes/synthwave.png) |
 | **Phosphor**<br>![Phosphor theme](docs/themes/phosphor.png) | **Beige box**<br>![Beige box theme](docs/themes/beige.png) |
+| **Yoru**<br>![Yoru theme](docs/themes/yoru.png) | **Matcha**<br>![Matcha theme](docs/themes/matcha.png) |
+| **Sakura**<br>![Sakura theme](docs/themes/sakura.png) | **Blueprint**<br>![Blueprint theme](docs/themes/blueprint.png) |
 
 All screenshots show invented programs and hardware.
 
@@ -129,21 +135,21 @@ Setup and Saihai are the same file. Named `Saihai-Setup.exe`, or started with `-
 
 ## How light it is
 
-Measured on one fast desktop PC with a 4K screen and about 570 processes. Yours will differ.
+Measured on one fast desktop PC with a 4K screen and about 1,300 processes. Yours will differ.
 
 | | |
 |---|---|
 | On screen after | about 60 ms |
 | Ready for typing after | about 100 ms |
 | CPU while open | about 2% of one core |
-| Memory | about 15 MB, a little more on the Performance page, and 2 MB for the helper that reads network use |
-| Program size | 1.6 MB, one file |
+| Memory | about 16 MB, 19 MB in Deep mode, and 2 MB for the helper that reads network use |
+| Program size | 1.8 MB, one file |
 
 It is written in Rust and draws its own window, without a browser engine or the GPU. `saihai.exe --bench` measures it on your PC.
 
 ## Where it stands
 
-**This is an early build.** Everything above works. Still missing is screen reader support: the window is drawn by the app and does not describe itself to Windows yet.
+**This is an early build.** Everything above works. Still missing from Task Manager: Run new task, efficiency mode, processor affinity, dump files and Always on top.
 
 ## Keys
 
@@ -151,6 +157,7 @@ It is written in Rust and draws its own window, without a browser engine or the 
 |---|---|
 | Ctrl+Tab, Ctrl+Shift+Tab | Next and previous page |
 | Ctrl+, | Settings |
+| Tab, Shift+Tab | Next and previous control. Enter or Space presses it, Esc goes back to the list |
 | Type | Filter processes, services or app history. From other pages it goes to the process list |
 | Esc | Clear the filter |
 | Space | Pause or resume |
@@ -168,6 +175,8 @@ It is written in Rust and draws its own window, without a browser engine or the 
 ## Replacing Task Manager
 
 Turning the switch on asks for an administrator once. It copies Saihai to Program Files and sets the `Debugger` value for `taskmgr.exe` under Image File Execution Options, as Process Explorer does. It then checks that Windows opens Saihai and that the original can still be opened, and undoes everything if not. Turning it off removes the value.
+
+Windows gives whatever stands in for Task Manager administrator rights without asking, if your account is an administrator. Started that way, Saihai obeys nothing but Task Manager's own arguments, so other programs cannot use it to change your PC.
 
 You always have a way back to the original:
 

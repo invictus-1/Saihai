@@ -4,7 +4,7 @@
 mod scene;
 pub mod window;
 
-use crate::{replace::{self, State}, wide, CLASS};
+use crate::{replace::{self, State}, wide};
 use std::{ffi::c_void, path::{Path, PathBuf}, ptr::{null, null_mut}};
 use windows_sys::{
     core::GUID,
@@ -55,7 +55,7 @@ fn step(h: HWND, n: usize) { if !h.is_null() { unsafe { PostMessageW(h, WM_STEP,
 fn close_open() {
     unsafe {
         for i in 0..60 {
-            let h = FindWindowW(CLASS, null());
+            let h = replace::open_window();
             if h.is_null() { return; }
             if i == 0 { PostMessageW(h, WM_CLOSE, 0, 0); }
             Sleep(50);
@@ -64,7 +64,7 @@ fn close_open() {
 }
 
 pub fn install(h: HWND, place: bool, desktop: bool) -> u32 {
-    let (Some(exe), Ok(me)) = (replace::installed(), std::env::current_exe()) else { return replace::COPY };
+    let (Some(exe), Some(me)) = (replace::installed(), replace::me()) else { return replace::COPY };
     step(h, 0);
     close_open();
     let done = replace::copy_here(&me, &exe);
@@ -92,7 +92,9 @@ pub fn install(h: HWND, place: bool, desktop: bool) -> u32 {
 pub fn remove(h: HWND) -> u32 {
     let Some(exe) = replace::installed() else { return replace::COPY };
     step(h, 0);
-    if !matches!(replace::state(), State::Other(_)) { let c = replace::apply(false); if c != replace::DONE { return c; } }
+    // Another program in Task Manager's place stays there.
+    let c = replace::apply(false);
+    if c != replace::DONE && c != replace::TAKEN { return c; }
     step(h, 1);
     close_open();
     for l in links().into_iter().flatten() { let _ = std::fs::remove_file(l); }

@@ -195,7 +195,7 @@ impl App {
         if self.page == Page::Services { self.load_services(); }
         if self.page == Page::Users { self.load_users(); }
         self.need();
-        if self.toast.as_ref().is_some_and(|t| t.1.elapsed().as_secs() >= 5) { self.toast = None; }
+        self.hush();
         let fresh = match self.tab {
             Tab::Network => true,
             Tab::Threads => self.det.threads.as_ref().is_some_and(|n| self.sys.threads.iter().any(|t| !n.contains_key(&t.tid))),
@@ -204,6 +204,10 @@ impl App {
         if list && fresh && !self.det.pending { self.ask(); }
         self.arrange(false);
     }
+    /// A message has been there long enough.
+    pub fn hush(&mut self) { if self.toast.as_ref().is_some_and(|t| t.1.elapsed().as_secs() >= 5) { self.toast = None; } }
+    /// The rows of a page are known by their place, and a new list is here: until it is drawn, a click on an old place does nothing.
+    fn moved_rows(&mut self, p: Page) -> bool { if self.page == p { self.hits.clear(); self.spoken.clear(); } self.page == p }
     /// Asks for what only some columns show.
     fn need(&mut self) {
         let Some(w) = &self.workers else { return };
@@ -244,12 +248,13 @@ impl App {
                 Msg::Perf(d) => { self.devs = d; perf = true; continue; }
                 Msg::Replaced(s) => { self.set.waiting = false; self.set.said = s; self.set.state = crate::replace::state(); list = true; continue; }
                 Msg::Restarted(ok) => { self.set.waiting = false; if ok { self.after.push(After::Quit) } list = true; continue; }
-                Msg::Startup(v, known) => { self.got_startup(v, known); list = true; continue; }
+                Msg::Startup(v, known) => { self.got_startup(v, known); list |= self.moved_rows(Page::Startup); continue; }
                 Msg::Net(h) => { list |= self.net.heard(h, &self.sys); continue; }
-                Msg::Gpu(g) => { self.gpu = Some(g); list = true; continue; }
-                Msg::Services(v) => { self.got_services(v); list |= self.page == Page::Services; continue; }
+                // Once there is something to show, it is drawn with everything else, a moment later.
+                Msg::Gpu(g) => { list |= self.gpu.replace(g).is_none(); continue; }
+                Msg::Services(v) => { self.got_services(v); list |= self.moved_rows(Page::Services); continue; }
                 Msg::Users(v) => { self.got_users(v); list = true; continue; }
-                Msg::History(v) => { self.got_history(v); list |= self.page == Page::History; continue; }
+                Msg::History(v) => { self.got_history(v); list |= self.moved_rows(Page::History); continue; }
                 Msg::HistoryEnd(ok) => { self.history_end(ok); list |= self.page == Page::History; continue; }
                 Msg::HistoryIcons(v) => { self.got_icons(v); list |= self.page == Page::History; continue; }
                 Msg::Served(why) => { self.done_serving(why); list = true; continue; }
@@ -516,7 +521,7 @@ impl App {
             Act::Tab(t) => if self.tab != t { self.tab = t; self.scroll[1] = (0.0, 0.0, 0); self.inspect(); },
             Act::Yes => if let Some(c) = self.confirm.take() { match c.what { What::Admin => self.restart_as_admin(), What::End(keys, name) => self.finish(&keys, name), What::Serve(name, what) => self.served(name, what), What::Leave(s, out) => self.left(s, out) } },
             Act::No | Act::Shade => { self.confirm = None; self.menu = false; self.pop = None; }
-            Act::Bar(i) => self.drag = Some((i, self.mouse.1, self.scroll[i].0)),
+            Act::Bar(i) => if let Some(s) = self.scroll.get(i) { self.drag = Some((i, self.mouse.1, s.0)); },
         }
     }
     pub fn at(&self, x: i32, y: i32) -> Option<Act> { self.hits.iter().rev().find(|h| h.0.has(x, y)).map(|h| h.1) }
@@ -1218,6 +1223,59 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// A very impatient person: thousands of random clicks, drags and keys on pages of every size. Nothing that would
+    /// reach out of the window is pressed, and nothing here knows a real process.
+    #[test]
+    fn survives_a_monkey() {
+        let mut a = App::new(1.0);
+        a.cv.resize(1200, 700);
+        crate::demo::fill(&mut a);
+        crate::demo::perf(&mut a);
+        crate::demo::startup(&mut a);
+        crate::demo::services(&mut a);
+        crate::demo::users(&mut a);
+        crate::demo::history(&mut a);
+        let mut seed = std::env::var("SAIHAI_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(7u64);
+        let mut roll = |n: usize| { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; (seed >> 8) as usize % n };
+        for i in 0..10_000 {
+            let (w, h) = (a.cv.full().w, a.cv.full().h);
+            // Half the time straight at something, half the time anywhere.
+            let (x, y) = match roll(2) { 0 if !a.hits.is_empty() => { let r = a.hits[roll(a.hits.len())].0; (r.x + r.w / 2, r.y + r.h / 2) } _ => (roll(w as usize) as i32, roll(h as usize) as i32) };
+            let out = matches!(a.at(x, y), Some(Act::Yes | Act::Folder | Act::Properties | Act::Serve(_) | Act::Leave(_) | Act::Priority(_) | Act::StartTurn(_) | Act::Set(_) | Act::Pick(_) | Act::EndAll | Act::End));
+            match roll(12) {
+                0..=3 if !out => { a.mouse_move(x, y); a.mouse_down(x, y, roll(6) == 0); if roll(4) == 0 { a.mouse_move(roll(w as usize) as i32, roll(h as usize) as i32); } let m = a.mouse; if a.at(m.0, m.1) == a.press { a.mouse_up(m.0, m.1); } else { a.mouse_up(-1, -1); } }
+                4 => { a.mouse_move(x, y); }
+                5 => { let vk = [0x09, 0x1B, 0x25, 0x26, 0x27, 0x28, 0x21, 0x22, 0x23, 0x24, 0x08][roll(11)]; let c = roll(4) == 0; a.key(vk, c, roll(4) == 0); }
+                6 => a.typed(['a', 's', 'e', ' ', 'é', '采'][roll(6)]),
+                7 => a.wheel(roll(9) as f32 - 4.0),
+                8 => a.step(0.016),
+                9 if roll(10) == 0 => a.confirm = Some(Confirm { title: "End it?".into(), body: "Unsaved work is lost.".into(), verb: "End task", what: What::Admin, yes: false }),
+                10 if roll(60) == 0 => a.cv.resize(300 + roll(1500) as i32, 200 + roll(900) as i32),
+                _ => {}
+            }
+            a.after.clear();
+            if roll(3) == 0 { a.render(); }
+            if i % 50 == 0 { a.describe(); }
+        }
+    }
+    #[test]
+    #[ignore]
+    fn where_the_time_goes() {
+        let mut a = App::new(1.5);
+        a.cv.resize(1422, 960);
+        a.tick();
+        let mut t = [0.0f64; 5];
+        for _ in 0..60 {
+            let mut lap = Instant::now();
+            let mut next = |i: usize, t: &mut [f64; 5]| { t[i] += lap.elapsed().as_secs_f64() * 1000.0 / 60.0; lap = Instant::now(); };
+            a.sys.refresh(None); next(0, &mut t);
+            a.tree = tree(&a.sys); next(1, &mut t);
+            a.arrange(false); next(2, &mut t);
+            a.render(); next(3, &mut t);
+            a.describe(); next(4, &mut t);
+        }
+        println!("{} processes. refresh {:.2}, tree {:.2}, arrange {:.2}, render {:.2}, describe {:.2} ms", a.sys.procs.len(), t[0], t[1], t[2], t[3], t[4]);
+    }
     /// Every page on every kind of screen: nothing panics, and no two controls lie over each other or stick out.
     /// With SAIHAI_SHOTS set to a folder, also draws them there.
     #[test]
@@ -1339,7 +1397,7 @@ mod tests {
     #[test]
     fn the_chosen_row_is_there_again() {
         let mut a = App::new(1.0);
-        a.cv.resize(900, 360);
+        a.cv.resize(900, 360); a.smooth = false;
         crate::demo::fill(&mut a);
         a.render();
         for _ in 0..7 { a.key(0x28, false, false); }

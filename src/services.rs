@@ -126,6 +126,7 @@ const REFUSED: u32 = 1;
 const SLOW: u32 = 2;
 const NOT_STARTED: u32 = 3;
 const HALF: u32 = 4;
+const LEFT: u32 = 5;
 pub fn explain(code: Option<u32>) -> &'static str {
     match code {
         Some(0) => "",
@@ -133,6 +134,7 @@ pub fn explain(code: Option<u32>) -> &'static str {
         Some(SLOW) => "The service is taking longer than 30 seconds. It may still get there.",
         Some(NOT_STARTED) => "The service did not start.",
         Some(HALF) => "The service restarted, but not every service that needs it did.",
+        Some(LEFT) => "The service did not stop within 30 seconds, so it was not started again. Start it once it has stopped.",
         Some(_) => "Windows refused it.",
     }
 }
@@ -176,7 +178,16 @@ pub fn run(name: &str, what: Do) -> u32 {
     let end = Instant::now() + Duration::from_secs(30);
     unsafe {
         let above = if what == Do::Start { vec![] } else { above(&m, name) };
-        if what != Do::Start { for n in above.iter().map(String::as_str).chain([name]) { let e = stop(&m, n, end); if e != 0 { return e; } } }
+        if what != Do::Start {
+            for (i, n) in above.iter().map(String::as_str).chain([name]).enumerate() {
+                let e = stop(&m, n, end);
+                if e == 0 { continue; }
+                // A restart that cannot go on puts back what it stopped, as far as that goes.
+                let end = Instant::now() + Duration::from_secs(10);
+                if what == Do::Restart { for n in above[..i].iter().rev() { start(&m, n, end); } }
+                return if what == Do::Restart && e == SLOW { LEFT } else { e };
+            }
+        }
         if what == Do::Stop { return 0; }
         let e = start(&m, name, end);
         if e != 0 { return e; }

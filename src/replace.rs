@@ -4,7 +4,7 @@ use crate::{info::Handle, wide};
 use std::{
     path::{Path, PathBuf},
     ptr::{null, null_mut},
-    sync::atomic::{AtomicBool, Ordering::SeqCst},
+    sync::{atomic::{AtomicBool, Ordering::SeqCst}, OnceLock},
     time::Duration,
 };
 use windows_sys::{
@@ -15,7 +15,7 @@ use windows_sys::{
         Security::*,
         Storage::FileSystem::*,
         System::{Diagnostics::Debug::*, Registry::*, SystemInformation::{GetSystemDirectoryW, GetTickCount64}, Threading::*},
-        UI::{Shell::*, WindowsAndMessaging::SW_SHOWNORMAL},
+        UI::{Shell::*, WindowsAndMessaging::{FindWindowExW, GetWindowThreadProcessId, SW_SHOWNORMAL}},
     },
 };
 
@@ -25,6 +25,17 @@ const TASK: &str = "Saihai safety check";
 /// With this argument Saihai tests itself and answers `YES`, which Task Manager never would.
 pub const PROVE: &str = "--saihai-check";
 pub const YES: u32 = 77;
+
+/// Part of the registry value, so it always comes first when Windows starts us in Task Manager's place. What follows
+/// it is whatever the caller gave Task Manager, and Windows gives that start administrator rights without asking.
+const INSTEAD: &str = "--instead";
+/// Whether this is such a start. If so, only what Task Manager itself would obey is left in `args`.
+pub fn instead(args: &mut Vec<String>) -> bool {
+    // Saihai before 1.0 had no such word in the value.
+    let yes = args.get(1).is_some_and(|a| a == INSTEAD || a.to_lowercase().ends_with("taskmgr.exe"));
+    if yes { let mut i = 0; args.retain(|a| { i += 1; i == 1 || a == PROVE || a.eq_ignore_ascii_case("/startup") }); }
+    yes
+}
 
 #[derive(Clone, PartialEq, Debug, Default)]
 pub enum State { #[default] Off, On, /** On, but the installed copy is not this build. */ Older, /** Another program has Task Manager's place. */ Other(String) }
@@ -40,10 +51,14 @@ pub fn installed() -> Option<PathBuf> { Some(PathBuf::from(read(w!("SOFTWARE\\Mi
 
 pub fn state() -> State {
     let Some(v) = read(KEY, w!("Debugger")).filter(|v| !v.trim().is_empty()) else { return State::Off };
-    let Some(exe) = installed().filter(|e| v.trim_matches('"').eq_ignore_ascii_case(&e.to_string_lossy())) else { return State::Other(v) };
-    let me = std::env::current_exe().unwrap_or_default();
+    let Some(exe) = installed() else { return State::Other(v) };
+    let ours = v.eq_ignore_ascii_case(&value(&exe));
+    if !ours && !v.trim_matches('"').eq_ignore_ascii_case(&exe.to_string_lossy()) { return State::Other(v); }
+    if !ours { return State::Older; }
+    let me = me().unwrap_or_default();
     if same(&me, &exe) || std::fs::read(&exe).ok() == std::fs::read(&me).ok() { State::On } else { State::Older }
 }
+fn value(exe: &Path) -> String { format!("\"{}\" {INSTEAD}", exe.display()) }
 fn same(a: &Path, b: &Path) -> bool { a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy()) }
 
 pub fn elevated() -> bool {
@@ -53,6 +68,88 @@ pub fn elevated() -> bool {
         let t = Handle(t);
         let (mut e, mut n) = (0u32, 0);
         GetTokenInformation(t.0, TokenElevation, &mut e as *mut _ as *mut _, 4, &mut n) != 0 && e != 0
+    }
+}
+
+/// This program's file. With administrator rights in a folder that others can write to, the file is held first, so that
+/// nobody can put another in its place before we copy it or start it again; none if somebody already has.
+pub fn me() -> Option<PathBuf> {
+    static ME: OnceLock<Option<(PathBuf, Option<Handle>)>> = OnceLock::new();
+    ME.get_or_init(|| {
+        let exe = std::env::current_exe().ok()?;
+        if !elevated() || installed().is_some_and(|i| same(&i, &exe)) { return Some((exe, None)); }
+        let (path, h) = hold(&exe)?;
+        Some((path, Some(h)))
+    }).as_ref().map(|m| m.0.clone())
+}
+/// Keeps a file from being changed, renamed or removed, if it is the one that is running. Returns its real path.
+fn hold(exe: &Path) -> Option<(PathBuf, Handle)> {
+    unsafe {
+        let h = CreateFileW(wide(&exe.to_string_lossy()).as_ptr(), GENERIC_READ | GENERIC_EXECUTE, FILE_SHARE_READ, null(), OPEN_EXISTING, 0, null_mut());
+        if h == INVALID_HANDLE_VALUE { return None; }
+        let h = Handle(h);
+        const IMAGE_FILE_MAPPING: i32 = 44;
+        if crate::sys::NtQueryInformationProcess(GetCurrentProcess(), IMAGE_FILE_MAPPING, &h.0 as *const _ as *mut _, size_of::<HANDLE>() as u32, null_mut()) != 0 { return None; }
+        let mut b = [0u16; 1024];
+        let n = GetFinalPathNameByHandleW(h.0, b.as_mut_ptr(), 1024, 0) as usize;
+        if n == 0 || n >= 1024 { return None; }
+        let p = text(&b);
+        Some((PathBuf::from(p.strip_prefix(r"\\?\").filter(|p| !p.starts_with("UNC")).unwrap_or(&p)), h))
+    }
+}
+
+/// An administrator may open other people's and Windows' own programs only after saying so, as Task Manager does.
+pub fn use_rights() {
+    if !elevated() { return; }
+    unsafe {
+        let (mut t, mut p): (HANDLE, TOKEN_PRIVILEGES) = (null_mut(), std::mem::zeroed());
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &mut t) == 0 { return; }
+        let t = Handle(t);
+        (p.PrivilegeCount, p.Privileges[0].Attributes) = (1, SE_PRIVILEGE_ENABLED);
+        if LookupPrivilegeValueW(null(), w!("SeDebugPrivilege"), &mut p.Privileges[0].Luid) != 0 { AdjustTokenPrivileges(t.0, 0, &p, 0, null_mut(), null_mut()); }
+    }
+}
+
+/// Does something with the person's own files without our administrator rights, so that a folder which secretly
+/// leads elsewhere cannot make us change what only an administrator may.
+pub fn lowered<T>(f: impl FnOnce() -> T) -> Option<T> { if elevated() { lower(f) } else { Some(f()) } }
+fn lower<T>(f: impl FnOnce() -> T) -> Option<T> {
+    unsafe {
+        let (mut t, mut low) = (null_mut(), null_mut());
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT, &mut t) == 0 { return None; }
+        let t = Handle(t);
+        if CreateRestrictedToken(t.0, LUA_TOKEN, 0, null(), 0, null(), 0, null(), &mut low) == 0 { return None; }
+        let low = Handle(low);
+        // New files belong to the person, not to the administrators.
+        let (mut user, mut n) = ([0u64; 32], 0);
+        if GetTokenInformation(low.0, TokenUser, user.as_mut_ptr() as *mut _, 256, &mut n) == 0 { return None; }
+        let owner = TOKEN_OWNER { Owner: (*(user.as_ptr() as *const TOKEN_USER)).User.Sid };
+        SetTokenInformation(low.0, TokenOwner, &owner as *const _ as *const _, size_of::<TOKEN_OWNER>() as u32);
+        if ImpersonateLoggedOnUser(low.0) == 0 { return None; }
+        let out = f();
+        RevertToSelf();
+        Some(out)
+    }
+}
+
+/// The window of a Saihai that is already open. Any program can make a window that calls itself ours, and one that
+/// did would keep the task manager from opening, so it has to be this file or the installed one.
+pub fn open_window() -> HWND {
+    let ours: Vec<PathBuf> = [std::env::current_exe().ok(), installed()].into_iter().flatten().collect();
+    unsafe {
+        let mut h = null_mut();
+        // It may have been closed while we looked, which would start the search again: not for ever.
+        for _ in 0..100 {
+            h = FindWindowExW(null_mut(), h, crate::CLASS, null());
+            if h.is_null() { break; }
+            let (mut pid, mut b, mut n) = (0, [0u16; 1024], 1024);
+            GetWindowThreadProcessId(h, &mut pid);
+            let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if p.is_null() { continue; }
+            let p = Handle(p);
+            if QueryFullProcessImageNameW(p.0, 0, b.as_mut_ptr(), &mut n) != 0 && ours.iter().any(|o| same(o, Path::new(&text(&b)))) { return h; }
+        }
+        null_mut()
     }
 }
 
@@ -209,6 +306,8 @@ fn release() -> bool {
 }
 fn schtasks(args: &str) -> bool { run(&format!("\"{}\" {args}", system().join("schtasks.exe").display()), 30) == Some(0) }
 
+fn unguard() { schtasks(&format!("/delete /tn \"{TASK}\" /f")); }
+
 /// A scanner may hold a new file for a moment, so a refused change gets five seconds.
 fn patient(mut f: impl FnMut() -> std::io::Result<()>) -> bool {
     for _ in 0..20 { if f().is_ok() { return true; } std::thread::sleep(Duration::from_millis(250)); }
@@ -239,10 +338,10 @@ fn copy(me: &Path, to: &Path, runs: impl Fn(&Path) -> bool) -> u32 {
 /// Turns the switch. The registry value goes in last, after everything it relies on, and comes out again if either check fails.
 pub fn apply(on: bool) -> u32 {
     let now = state();
-    if matches!(now, State::Other(_)) { return TAKEN; }
-    if !on { let ok = release(); schtasks(&format!("/delete /tn \"{TASK}\" /f")); return if ok { DONE } else { WRITE }; }
+    if matches!(now, State::Other(_)) { if !on { unguard(); } return TAKEN; }
+    if !on { let ok = release(); unguard(); return if ok { DONE } else { WRITE }; }
     let Some(exe) = installed() else { return COPY };
-    let Ok(me) = std::env::current_exe() else { return COPY };
+    let Some(me) = me() else { return COPY };
     let done = copy_here(&me, &exe);
     if done != DONE { done } else { take(&exe) }
 }
@@ -254,8 +353,8 @@ pub fn take(exe: &Path) -> u32 {
     let made = std::fs::write(&xml, bytes).is_ok() && schtasks(&format!("/create /tn \"{TASK}\" /xml \"{}\" /f", xml.display()));
     let _ = std::fs::remove_file(&xml);
     if !made { return GUARD; }
-    let undo = |code| { release(); schtasks(&format!("/delete /tn \"{TASK}\" /f")); code };
-    let v = wide(&format!("\"{exe}\""));
+    let undo = |code| { release(); unguard(); code };
+    let v = wide(&value(Path::new(&exe)));
     if unsafe { RegSetKeyValueW(HKEY_LOCAL_MACHINE, KEY, w!("Debugger"), REG_SZ, v.as_ptr() as *const _, (v.len() * 2) as u32) } != 0 { return undo(WRITE); }
     if run(&format!("\"{}\" {PROVE}", system().join("Taskmgr.exe").display()), 30) != Some(YES) { return undo(REDIRECT); }
     if !task_manager(true) { return undo(BACK); }
@@ -264,7 +363,7 @@ pub fn take(exe: &Path) -> u32 {
 
 /// Starts this program again with an administrator prompt. Blocks until the person has answered it.
 pub fn as_admin(args: &str, wait: bool) -> Option<u32> {
-    let exe = wide(&std::env::current_exe().ok()?.to_string_lossy());
+    let exe = wide(&me()?.to_string_lossy());
     let args = wide(args);
     unsafe {
         let mut s: SHELLEXECUTEINFOW = std::mem::zeroed();
@@ -289,6 +388,37 @@ mod tests {
         assert!(leave_note());
         assert!(take_note());
         assert!(!take_note(), "a second start in a row is an ordinary one");
+    }
+
+    /// Windows gives administrator rights to anything that starts Task Manager, so its arguments must not reach our own.
+    #[test]
+    fn a_start_as_task_manager_obeys_nothing_else() {
+        let left = |a: &str| { let mut v: Vec<String> = a.split(' ').map(String::from).collect(); (instead(&mut v), v[1..].join(" ")) };
+        for first in ["--instead", "C:\\Windows\\System32\\Taskmgr.exe", "taskmgr.exe"] {
+            for bad in ["--shot C:\\x", "--replace off", "--startup off 00", "--service stop 00", "--install 0 1 1", "--remove 0", "--uninstall --quiet", "--setup", "--original", "--bench", "--again", "--history", "--network", "--selftest", "/4"] {
+                assert_eq!(left(&format!("saihai.exe {first} {bad}")), (true, String::new()));
+            }
+        }
+        assert_eq!(left("saihai.exe --instead --service --saihai-check"), (true, PROVE.into()));
+        assert_eq!(left("saihai.exe --instead taskmgr.exe /7 /Startup"), (true, "/Startup".into()));
+        assert_eq!(left("saihai.exe --replace off"), (false, "--replace off".into()));
+    }
+    #[test]
+    fn holds_only_the_file_that_runs() {
+        let exe = std::env::current_exe().unwrap();
+        let (p, h) = hold(&exe).expect("it is running");
+        assert!(same(&p, &exe), "{p:?}");
+        assert!(std::fs::rename(&exe, exe.with_extension("moved")).is_err(), "held");
+        assert!(std::fs::read(&p).is_ok(), "but it can be copied");
+        drop(h);
+        assert!(hold(&system().join("PING.EXE")).is_none(), "another file");
+    }
+    #[test]
+    fn files_can_be_written_without_rights() {
+        let f = std::env::temp_dir().join(format!("saihai low {}", std::process::id()));
+        assert!(lower(|| std::fs::write(&f, "x").and_then(|_| std::fs::write(&f, "yy"))).unwrap().is_ok());
+        assert_eq!(std::fs::read(&f).unwrap(), b"yy");
+        std::fs::remove_file(f).unwrap();
     }
 
     /// With plain files; nothing is started.

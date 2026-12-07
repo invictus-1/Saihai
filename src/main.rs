@@ -20,14 +20,14 @@ mod users;
 include!(concat!(env!("OUT_DIR"), "/themes.rs"));
 
 use gfx::R;
-use std::{cell::RefCell, path::PathBuf, ptr::{null, null_mut}, time::Instant};
+use std::{cell::RefCell, path::PathBuf, ptr::{null, null_mut}, sync::atomic::{AtomicBool, Ordering::Relaxed}, time::Instant};
 use ui::{Act, After, App, Col, Grid, Page, Span, Table, COLS, TABLES};
 use windows_sys::{
     w,
     Win32::{
         Foundation::*,
         Graphics::{Dwm::*, Gdi::*},
-        System::{Com::*, LibraryLoader::*, ProcessStatus::*, Threading::*, WindowsProgramming::QueryProcessCycleTime},
+        System::{Com::*, Diagnostics::Debug::*, LibraryLoader::*, ProcessStatus::*, Threading::*, WindowsProgramming::QueryProcessCycleTime},
         UI::{Controls::WM_MOUSELEAVE, HiDpi::*, Input::KeyboardAndMouse::*, Shell::{SHObjectProperties, SHOP_FILEPATH}, WindowsAndMessaging::*},
     },
 };
@@ -70,6 +70,14 @@ unsafe fn work_area(h: HWND) -> RECT {
     GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut m);
     m.rcWork
 }
+/// A window that fits stays where it is, if most of it can be seen. Its side borders are invisible and may stick out.
+fn fit(r: R, work: RECT) -> R {
+    let (ww, wh) = (work.right - work.left, work.bottom - work.top);
+    let edge = 16;
+    if r.x >= work.left - edge && r.right() <= work.right + edge && r.y >= work.top - edge && r.bottom() <= work.bottom + edge { return r; }
+    let (w, h) = (r.w.min(ww), r.h.min(wh));
+    R::new(r.x.clamp(work.left, work.right - w), r.y.clamp(work.top, work.bottom - h), w, h)
+}
 /// Deep mode widens the window to make room for the inspector, so the list itself does not move.
 unsafe fn grow(h: HWND, wider: bool) {
     if IsZoomed(h) != 0 { return; }
@@ -92,9 +100,9 @@ fn saved_theme() -> usize { settings_file().and_then(|p| std::fs::read_to_string
 fn save_theme(id: &str) {
     let Some(f) = settings_file() else { return };
     let rest: String = std::fs::read_to_string(&f).unwrap_or_default().lines().filter(|l| !l.starts_with("theme=")).map(|l| format!("{l}\n")).collect();
-    let _ = f.parent().map(std::fs::create_dir_all);
-    let _ = std::fs::write(f, format!("theme={id}\n{rest}"));
+    put(f, format!("theme={id}\n{rest}"));
 }
+fn put(f: PathBuf, text: String) { replace::lowered(|| { let _ = f.parent().map(std::fs::create_dir_all); let _ = std::fs::write(f, text); }); }
 fn settings_file() -> Option<PathBuf> { Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Saihai").join("settings.txt")) }
 /// Returns the saved window rectangle and whether it was maximized.
 fn load(a: &mut App) -> (Option<R>, bool) {
@@ -133,8 +141,7 @@ unsafe fn save(h: HWND) {
     let max = (p.showCmd == SW_SHOWMAXIMIZED as u32 || p.flags & WPF_RESTORETOMAXIMIZED != 0) as u8;
     let text = with(h, |a| format!("theme={}\ncols=2\ndeep={}\ngb={}\nexact={}\nspan={}\nmax={max}\nrect={},{},{},{}\n{}", THEMES[a.theme].id, a.deep as u8, ui::in_gb() as u8, a.exact.map(|e| if e { '1' } else { '0' }).iter().collect::<String>(), a.past.span as u8, r.left + dx, r.top + dy, r.right - r.left, r.bottom - r.top, a.grids.iter().enumerate().map(|(i, g)| format!("table{i}={}\n", g.save())).collect::<String>()));
     if let (Some(f), Some(t)) = (settings_file(), text) {
-        let _ = f.parent().map(std::fs::create_dir_all);
-        let _ = std::fs::write(f, t);
+        put(f, t);
     }
 }
 
@@ -206,7 +213,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         }
         WM_TIMER if wp == TICK => {
             // The Performance page is redrawn when its figures arrive, a moment later.
-            let list = with(h, |a| { if !a.paused { a.tick() } a.page != Page::Performance || a.paused });
+            let list = with(h, |a| { if a.paused { a.hush() } else { a.tick() } a.page != Page::Performance || a.paused });
             SetCoalescableTimer(h, TICK, 1000, None, 32);
             if list != Some(false) { redraw(h); }
             return 0;
@@ -245,13 +252,15 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             access::drawn(|| with(h, |a| a.describe()));
             return 0;
         }
-        WM_DESTROY => { access::close(h); if !testing() { save(h); } PostQuitMessage(0); return 0; }
+        // Signing out or shutting down: no other message follows.
+        WM_ENDSESSION => { if wp != 0 && !BENCH.load(Relaxed) { save(h); } return 0; }
+        WM_DESTROY => { access::close(h); if !BENCH.load(Relaxed) { save(h); } PostQuitMessage(0); return 0; }
         _ => {}
     }
     DefWindowProcW(h, m, wp, lp)
 }
 
-fn testing() -> bool { std::env::args().any(|a| a == "--bench") }
+static BENCH: AtomicBool = AtomicBool::new(false);
 fn ticks(f: FILETIME) -> i64 { (f.dwHighDateTime as i64) << 32 | f.dwLowDateTime as i64 }
 /// Milliseconds since Windows created this process.
 fn age() -> f64 {
@@ -263,7 +272,13 @@ fn age() -> f64 {
 }
 
 fn main() {
-    let args: Vec<String> = std::env::args().collect();
+    // From System32 only, never beside the exe. The linker's flag for this does not cover libraries loaded later.
+    unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32); }
+    // An empty card reader is no reason for Windows to put up a box.
+    unsafe { SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX); }
+    let mut args: Vec<String> = std::env::args().collect();
+    let instead = replace::instead(&mut args);
+    replace::me(); // held from here on
     if let Some(i) = args.iter().position(|a| a == "--shot") { return shots(PathBuf::from(args.get(i + 1).map_or("shots", |s| s)), args.iter().any(|a| a == "--demo")); }
     let has = |s: &str| args.iter().any(|a| a == s);
     if has(replace::PROVE) || has("--selftest") { std::process::exit(selftest(if has("--selftest") { 0 } else { replace::YES as i32 })); }
@@ -271,28 +286,27 @@ fn main() {
     if let Some(i) = args.iter().position(|a| a == "--startup") { std::process::exit(!startup::from_args(&args[i + 1..]) as i32); }
     if let Some(i) = args.iter().position(|a| a == "--service") { std::process::exit(services::from_args(&args[i + 1..]) as i32); }
     // Helpers that read what Windows does not document: if one ever crashes, it does so quietly.
-    if args.get(1).is_some_and(|a| a == "--history" || a == "--network") { unsafe { windows_sys::Win32::System::Diagnostics::Debug::SetErrorMode(windows_sys::Win32::System::Diagnostics::Debug::SEM_FAILCRITICALERRORS | windows_sys::Win32::System::Diagnostics::Debug::SEM_NOGPFAULTERRORBOX); } }
+    if args.get(1).is_some_and(|a| a == "--history" || a == "--network") { unsafe { SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX); } }
     if args.get(1).is_some_and(|a| a == "--history") { std::process::exit(history::write(&mut std::io::stdout()).is_none() as i32); }
     if args.get(1).is_some_and(|a| a == "--network") { std::process::exit(net::write().is_none() as i32); }
     if let Some(i) = args.iter().position(|a| a == "--shot-setup") { let dir = PathBuf::from(args.get(i + 1).map_or("shots", |s| s)); let _ = std::fs::create_dir_all(&dir); println!("{:.2} ms a frame", setup::window::shots(&dir)); return; }
     if let Some(code) = setup::from_args(&args) { std::process::exit(code as i32); }
     if let Some(m) = std::env::current_exe().ok().and_then(|e| setup::mode(&args[1..], &e)) { std::process::exit(setup::window::run(m, has("--quiet"))); }
-    let bench = testing();
-    // Windows passes the program we stand in for: "saihai.exe" "C:\Windows\System32\Taskmgr.exe" /4
-    let instead = args.get(1).is_some_and(|a| a.to_lowercase().ends_with("taskmgr.exe"));
+    let bench = has("--bench");
+    BENCH.store(bench, Relaxed);
     let page = args.iter().any(|a| a.eq_ignore_ascii_case("/startup")); // Windows' notices ask for this page
     if has(replace::ORIGINAL) { replace::task_manager(false); return; }
     if instead { if replace::second_hop() { return; } replace::net(); }
-    let fail = |s: &str| args.windows(2).any(|a| a[0] == "--fail" && a[1] == s); // to test the net
+    let fail = |s: &str| cfg!(debug_assertions) && std::env::args().collect::<Vec<_>>().windows(2).any(|a| a[0] == "--fail" && a[1] == s); // to test the net
     unsafe {
         // As Task Manager does, so that it still answers when something else has the CPU.
         SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS);
         if fail("crash") { std::ptr::write_volatile(8 as *mut u8, 0); }
         if fail("panic") { panic!("asked to"); }
         if fail("hang") { Sleep(8000); return; }
-        let mut h = FindWindowW(CLASS, null());
+        let mut h = replace::open_window();
         // Restarting as administrator: wait for the first window to close.
-        for _ in 0..100 { if h.is_null() || !has("--again") { break; } Sleep(50); h = FindWindowW(CLASS, null()); }
+        for _ in 0..100 { if h.is_null() || !has("--again") { break; } Sleep(50); h = replace::open_window(); }
         if !bench && !h.is_null() {
             if IsHungAppWindow(h) != 0 { replace::task_manager(false); return; }
             let mut pid = 0;
@@ -302,6 +316,7 @@ fn main() {
             SetForegroundWindow(h);
             return;
         }
+        replace::use_rights();
         let begun = age();
         let mut app = App::new(GetDpiForSystem() as f32 / 96.0);
         let (rect, max) = if bench { app.deep = args.iter().any(|a| a == "--deep"); (None, false) } else { load(&mut app) };
@@ -318,8 +333,13 @@ fn main() {
         SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut work as *mut _ as *mut _, 0);
         let (ww, wh) = (work.right - work.left, work.bottom - work.top);
         let (dw, dh) = ((((if app.deep { WIDTH + ui::INSPECTOR } else { WIDTH }) * s) as i32).min(ww), ((640.0 * s) as i32).min(wh));
-        let r = rect.filter(|r| { let q = RECT { left: r.x, top: r.y, right: r.right(), bottom: r.bottom() }; !MonitorFromRect(&q, MONITOR_DEFAULTTONULL).is_null() })
-            .unwrap_or(R::new(work.left + (ww - dw) / 2, work.top + (wh - dh) / 2, dw, dh));
+        // Where it was, unless that screen is gone or has become smaller.
+        let r = rect.and_then(|r| {
+            let m = MonitorFromRect(&RECT { left: r.x, top: r.y, right: r.right(), bottom: r.bottom() }, MONITOR_DEFAULTTONULL);
+            let mut i: MONITORINFO = std::mem::zeroed();
+            i.cbSize = size_of::<MONITORINFO>() as u32;
+            (GetMonitorInfoW(m, &mut i) != 0).then(|| fit(r, i.rcWork))
+        }).unwrap_or(R::new(work.left + (ww - dw) / 2, work.top + (wh - dh) / 2, dw, dh));
         let h = CreateWindowExW(0, CLASS, w!("Saihai"), WS_OVERLAPPEDWINDOW | if max { WS_MAXIMIZE } else { 0 }, r.x, r.y, r.w, r.h, null_mut(), null_mut(), inst, null());
         if h.is_null() { if instead { replace::task_manager(false); } return; }
         ChangeWindowMessageFilterEx(h, WM_COME, MSGFLT_ALLOW, null_mut());
@@ -563,4 +583,17 @@ fn shots(dir: PathBuf, fake: bool) {
     a.cv.resize(1440, 960);
     snap(&mut a, "perf-narrow");
     for i in 1..THEMES.len() { a.theme = i; snap(&mut a, &format!("perf-theme-{}", THEMES[i].id)); }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_window_from_a_larger_screen_fits() {
+        let work = RECT { left: 0, top: 0, right: 1920, bottom: 1032 };
+        let same = |a: R, b: R| assert_eq!((a.x, a.y, a.w, a.h), (b.x, b.y, b.w, b.h));
+        same(fit(R::new(-8, 0, 968, 1040), work), R::new(-8, 0, 968, 1040)); // snapped to the left half
+        same(fit(R::new(300, 200, 3000, 1800), work), R::new(0, 0, 1920, 1032));
+        same(fit(R::new(1900, 900, 900, 640), work), R::new(1020, 392, 900, 640));
+    }
 }
