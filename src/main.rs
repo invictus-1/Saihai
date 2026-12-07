@@ -63,18 +63,25 @@ fn frame_colors(h: HWND) {
     unsafe { DwmSetWindowAttribute(h, DWMWA_BORDER_COLOR as u32, &c as *const _ as *const _, 4); }
 }
 
+/// The part of the window's screen that the taskbar leaves free.
+unsafe fn work_area(h: HWND) -> RECT {
+    let mut m: MONITORINFO = std::mem::zeroed();
+    m.cbSize = size_of::<MONITORINFO>() as u32;
+    GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut m);
+    m.rcWork
+}
 /// Deep mode widens the window to make room for the inspector, so the list itself does not move.
 unsafe fn grow(h: HWND, wider: bool) {
     if IsZoomed(h) != 0 { return; }
-    let (mut r, mut m): (RECT, MONITORINFO) = std::mem::zeroed();
+    let mut r: RECT = std::mem::zeroed();
     GetWindowRect(h, &mut r);
-    m.cbSize = size_of::<MONITORINFO>() as u32;
-    GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut m);
+    let work = work_area(h);
     let scale = GetDpiForWindow(h) as f32 / 96.0;
     let by = (ui::INSPECTOR * scale) as i32;
-    let (room, min) = (m.rcWork.right - m.rcWork.left, (MIN_W * scale) as i32);
+    let room = work.right - work.left;
+    let min = ((MIN_W * scale) as i32).min(room);
     let w = (r.right - r.left + if wider { by } else { -by }).min(room).max(min);
-    let x = if wider { r.left.min(m.rcWork.right - w).max(m.rcWork.left.min(r.left)) } else { r.left };
+    let x = if wider { r.left.min(work.right - w).max(work.left.min(r.left)) } else { r.left };
     SetWindowPos(h, null_mut(), x, r.top, w, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
 }
 const MIN_W: f32 = 688.0;
@@ -224,7 +231,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         WM_GETMINMAXINFO => {
             let s = GetDpiForWindow(h) as f32 / 96.0;
             let w = if with(h, |a| a.deep) == Some(true) { 960.0 } else { MIN_W };
-            (*(lp as *mut MINMAXINFO)).ptMinTrackSize = POINT { x: (w * s) as i32, y: (360.0 * s) as i32 };
+            // A small screen with large scaling has less room than that.
+            let work = work_area(h);
+            (*(lp as *mut MINMAXINFO)).ptMinTrackSize = POINT { x: ((w * s) as i32).min(work.right - work.left), y: ((360.0 * s) as i32).min(work.bottom - work.top) };
             return 0;
         }
         WM_ERASEBKGND => return 1,

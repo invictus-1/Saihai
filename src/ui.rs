@@ -118,6 +118,8 @@ pub struct App {
     pub press: Option<Act>,
     moved: Option<Instant>,
     table: R,
+    /// The list was out of sight when a row in it was chosen: scroll to it at the next drawing.
+    follow: bool,
     side: R,
     /// Scroll position, where it is heading, and the content height: list, side panel, device cards, device, startup apps, services, app history, settings.
     scroll: [(f32, f32, i32); 8],
@@ -161,7 +163,7 @@ impl App {
             page: Page::Processes, set: Settings::default(), starts: Starts::default(), devs: vec![], dev: String::new(), cards: R::default(), body: R::default(),
             cv: Canvas::new(scale), sys: Sys::default(), names: HashMap::new(), workers: None, theme: 0, deep: false, paused: false, grids: TABLES.map(Grid::new), wide: 0, pull: None, pop: None, svcs: Svcs::default(), users: Users::default(), past: History::default(), gpu: None, net: Net::default(), exact: [false; 3], sel: None, filter: String::new(),
             tab: Tab::Overview, det: Det::default(), open: HashSet::new(), shut: HashSet::new(), lines: vec![], tree: Tree { roots: vec![], kids: HashMap::new() }, order: HashMap::new(), hits: vec![], ring: None, spoken: vec![], totals: vec![], side_items: vec![], line: String::new(), empty: String::new(),
-            mouse: (-1, -1), hot: None, press: None, moved: None, table: R::default(), side: R::default(), scroll: [(0.0, 0.0, 0); 8], drag: None, smooth: true, confirm: None, menu: false, toast: None,
+            mouse: (-1, -1), hot: None, press: None, moved: None, table: R::default(), follow: false, side: R::default(), scroll: [(0.0, 0.0, 0); 8], drag: None, smooth: true, confirm: None, menu: false, toast: None,
             after: vec![], maximized: false, focused: true, me: std::process::id(),
         }
     }
@@ -395,6 +397,7 @@ impl App {
         }
     }
     fn reveal(&mut self) {
+        if self.table.h <= 0 { self.follow = true; return; }
         let mut y = 0;
         for l in &self.lines {
             let h = self.line_h(l);
@@ -645,6 +648,7 @@ impl App {
         self.table = if list { R::new(rail, title + bar + head, wide, full.h - title - bar - head - status) } else { R::default() };
         let tabs = title + p(if list && self.user().is_none() { 96.0 } else { 54.0 });
         self.side = R::new(left + 1, tabs, (insp - 1).max(0), full.h - tabs - status);
+        if list && std::mem::take(&mut self.follow) { self.reveal(); self.scroll[0].0 = self.scroll[0].1; }
         self.bound();
         self.cv.fill(full, t.bg);
         self.cv.fill(R::new(rail, title, wide, full.h - title - status), t.surface);
@@ -702,14 +706,16 @@ impl App {
     fn button(&mut self, right: i32, y: i32, icon: &'static str, label: &str, key: &str, a: Act, on: bool) -> i32 {
         let t = self.th();
         let (p6, p10, p16, h) = (self.cv.px(6.0), self.cv.px(10.0), self.cv.px(16.0), self.cv.px(30.0));
-        let (lw, kw) = (self.cv.width(F::Body, label), if key.is_empty() { 0 } else { self.cv.width(F::Small, key) + p10 });
-        let b = R::new(right - (p10 * 2 + p16 + p6 + lw + kw), y, p10 * 2 + p16 + p6 + lw + kw, h);
+        // A narrow list leaves room for the icons only.
+        let (label, key) = if self.wide < self.cv.px(450.0) { ("", "") } else if self.wide < self.cv.px(560.0) { (label, "") } else { (label, key) };
+        let (lw, kw) = (if label.is_empty() { 0 } else { p6 + self.cv.width(F::Body, label) }, if key.is_empty() { 0 } else { self.cv.width(F::Small, key) + p10 });
+        let b = R::new(right - (p10 * 2 + p16 + lw + kw), y, p10 * 2 + p16 + lw + kw, h);
         let hot = on && self.hit(b, a);
         let rad = self.rad(6.0);
         if hot { self.cv.round(b, rad, t.surface_raised); }
         let ink = if on { t.ink } else { t.line_strong };
         self.cv.icon(icon, b.x + p10, b.y + (h - p16) / 2, p16, ink);
-        self.cv.text(F::Body, R::new(b.x + p10 + p16 + p6, b.y, lw + 2, h), ink, label);
+        if lw > 0 { self.cv.text(F::Body, R::new(b.x + p10 + p16 + p6, b.y, lw - p6 + 2, h), ink, label); }
         if kw > 0 { self.cv.text_r(F::Small, R::new(b.x, b.y, b.w - p10, h), if on { t.ink_muted } else { t.line_strong }, key); }
         b.x
     }
@@ -723,9 +729,18 @@ impl App {
         let t = self.th();
         let k1 = self.cv.scale;
         let p = move |v: f32| (v * k1).round() as i32;
-        let (p4, p16, sw, sh) = (p(4.0), p(16.0), p(34.0), p(18.0));
-        self.cv.text(F::Title, R::new(r.x + p16, r.y, p(160.0), r.h), t.ink, perf_page::PAGES.iter().find(|p| p.0 == self.page).map_or("", |p| p.1));
-        if self.page == Page::Settings { return; }
+        let (p4, p16) = (p(4.0), p(16.0));
+        let left = if self.page == Page::Settings { r.right() } else { self.draw_commands(r) };
+        let name = perf_page::PAGES.iter().find(|p| p.0 == self.page).map_or("", |p| p.1);
+        // Whole or not at all: the rail says it too.
+        let room = left - r.x - p16 - p4;
+        if self.cv.width(F::Title, name) <= room { self.cv.text(F::Title, R::new(r.x + p16, r.y, room, r.h), t.ink, name); }
+    }
+    /// The page's buttons, from the right. Returns where they begin.
+    fn draw_commands(&mut self, r: R) -> i32 {
+        let k1 = self.cv.scale;
+        let p = move |v: f32| (v * k1).round() as i32;
+        let (p4, sw, sh) = (p(4.0), p(34.0), p(18.0));
         let y = r.y + (r.h - p(30.0)) / 2;
         // The Deep switch sits at the end of the list's own bar, so it stays under the pointer when the window grows.
         let s = R::new(r.right() - p(12.0) - sw, r.y + (r.h - sh) / 2, sw, sh);
@@ -734,26 +749,23 @@ impl App {
         self.draw_switch(s, self.deep);
         if self.page == Page::Startup {
             let on = self.turn_label();
-            self.button(x - p4, y, ic::STARTUP, if on == Some(false) { "Turn on" } else { "Turn off" }, "Enter", Act::StartTurn(None), on.is_some());
-            return;
+            return self.button(x - p4, y, ic::STARTUP, if on == Some(false) { "Turn on" } else { "Turn off" }, "Enter", Act::StartTurn(None), on.is_some());
         }
         if self.page == Page::History { return self.draw_spans(x - p4, y); }
         if self.user().is_some() {
             let x = self.button(x - p4, y, ic::LEAVE, "Sign out", "", Act::Leave(true), true);
-            self.button(x - p4, y, ic::SCREEN, "Disconnect", "", Act::Leave(false), true);
-            return;
+            return self.button(x - p4, y, ic::SCREEN, "Disconnect", "", Act::Leave(false), true);
         }
         if self.page == Page::Services {
             let up = self.svc().is_some_and(|s| s.running());
             let x = self.button(x - p4, y, ic::RESTART, "Restart", "", Act::Serve(Do::Restart), self.can_serve(Do::Restart));
             let what = if up { Do::Stop } else { Do::Start };
-            self.button(x - p4, y, if up { ic::END } else { ic::PLAY }, if up { "Stop" } else { "Start" }, "", Act::Serve(what), self.can_serve(what));
-            return;
+            return self.button(x - p4, y, if up { ic::END } else { ic::PLAY }, if up { "Stop" } else { "Start" }, "", Act::Serve(what), self.can_serve(what));
         }
         let x = self.button(x - p4, y, if self.paused { ic::PLAY } else { ic::PAUSE }, if self.paused { "Resume" } else { "Pause" }, if r.w > p(700.0) { "Space" } else { "" }, Act::Pause, true);
-        if !self.listing() { return; }
+        if !self.listing() { return x; }
         let on = self.row().is_some();
-        self.button(x - p4, y, ic::END, "End task", if r.w > p(700.0) { "Del" } else { "" }, Act::End, on);
+        self.button(x - p4, y, ic::END, "End task", if r.w > p(700.0) { "Del" } else { "" }, Act::End, on)
     }
 
     /// CPU, memory or GPU memory of the whole PC, as an amount or a percentage.
@@ -1009,13 +1021,18 @@ impl App {
         self.cv.text(F::Title, R::new(x, r.y + p(6.0), r.right() - x - p16, p(22.0)), t.ink, &title);
         self.cv.text(F::Small, R::new(x, r.y + p(28.0), r.right() - x - p16, p(18.0)), t.ink_muted, &format!("{exe} · PID {}", k.0));
         let (mut x, y, h) = (r.x + p16, r.y + p(60.0), p(34.0));
+        // A narrow panel brings them closer together, then makes them smaller.
+        let (room, all) = (r.w - p16 * 2, TABS.iter().map(|t| self.cv.width(F::Bold, t.1)).sum::<i32>());
+        let (bold, body) = if all + p(10.0) * 4 > room { (F::Small, F::Small) } else { (F::Bold, F::Body) };
+        let all = if bold == F::Small { TABS.iter().map(|t| self.cv.width(F::Small, t.1)).sum::<i32>() } else { all };
+        let gap = ((room - all) / 4).clamp(p(4.0), p20);
         for (tab, name) in TABS {
             let on = self.tab == tab;
-            let w = self.cv.width(if on { F::Bold } else { F::Body }, name);
-            let hot = self.hit(R::new(x - p(9.0), y, w + p(18.0), h), Act::Tab(tab));
-            self.cv.text(if on { F::Bold } else { F::Body }, R::new(x, y, w + 2, h), if on || hot { t.ink } else { t.ink_muted }, name);
+            let w = self.cv.width(if on { bold } else { body }, name);
+            let hot = self.hit(R::new(x - (gap - 1) / 2, y, w + (gap - 1) / 2 * 2, h), Act::Tab(tab));
+            self.cv.text(if on { bold } else { body }, R::new(x, y, w + 2, h), if on || hot { t.ink } else { t.ink_muted }, name);
             if on { self.cv.fill(R::new(x, y + h - p(2.0), w, p(2.0)), t.accent); }
-            x += w + p20;
+            x += w + gap;
         }
         self.cv.fill(R::new(r.x, y + h, r.w, 1), t.line);
         self.draw_items(self.items(k), Some(k));
@@ -1201,6 +1218,48 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Every page on every kind of screen: nothing panics, and no two controls lie over each other or stick out.
+    /// With SAIHAI_SHOTS set to a folder, also draws them there.
+    #[test]
+    fn every_size_of_screen() {
+        // Window in points, and Windows' scaling: from a small tablet at 200% to a wall of a monitor.
+        let sizes = [(640, 312, 2.0), (688, 360, 1.0), (853, 432, 1.5), (910, 464, 1.5), (960, 360, 1.25), (1024, 720, 1.0), (1093, 566, 1.25), (1080, 1872, 1.0), (1280, 672, 3.0), (1536, 816, 1.25), (1920, 1032, 1.0), (1707, 912, 2.25), (3440, 1392, 1.0), (5120, 1392, 1.0)];
+        let dir = std::env::var_os("SAIHAI_SHOTS").map(std::path::PathBuf::from);
+        let mut bad = vec![];
+        for (w, h, scale) in sizes {
+            let mut a = App::new(scale);
+            a.cv.resize((w as f32 * scale) as i32, (h as f32 * scale) as i32);
+            crate::demo::fill(&mut a);
+            crate::demo::perf(&mut a);
+            crate::demo::startup(&mut a);
+            crate::demo::services(&mut a);
+            crate::demo::users(&mut a);
+            crate::demo::history(&mut a);
+            a.smooth = false;
+            for deep in [false, true] {
+                a.deep = deep;
+                for (page, name, _) in perf_page::PAGES {
+                    a.go_page(page);
+                    a.key(0x28, false, false);
+                    for over in 0..4 {
+                        match over { 1 => a.act(Act::Themes), 2 => a.key(0x5D, false, false), 3 => a.confirm = Some(Confirm { title: "End everything?".into(), body: "This ends 12 processes: ".to_string() + &"program.exe, ".repeat(30), verb: "End task", what: What::Admin, yes: false }), _ => {} }
+                        a.render();
+                        a.render();
+                        let at = format!("{w}x{h} at {:.0}%, {name}{}{}", scale * 100.0, if deep { ", Deep" } else { "" }, ["", ", themes", ", menu", ", dialog"][over]);
+                        let full = a.cv.full();
+                        let v: Vec<(R, Act)> = a.hits.iter().filter(|h| h.0.w > 0 && h.0.h > 0 && !matches!(h.1, Act::Edge(..) | Act::Slide(_) | Act::Bar(_) | Act::Shade | Act::Twist(_) | Act::UserTwist(_) | Act::StartTurn(Some(_)))).copied().collect();
+                        for (i, (r, x)) in v.iter().enumerate() {
+                            if r.and(full) != *r { bad.push(format!("{at}: {x:?} sticks out: {r:?}")); }
+                            for (q, y) in &v[..i] { let o = r.and(*q); if o.w > 0 && o.h > 0 && !(*x == Act::Deep && *y == Act::Deep) { bad.push(format!("{at}: {x:?} lies over {y:?}")); } }
+                        }
+                        if let Some(d) = &dir { if over == 0 || page == Page::Processes { a.cv.png(&d.join(format!("{}.png", at.replace(", ", "-").replace([' ', '%'], "")))); } }
+                        (a.menu, a.pop, a.confirm) = (false, None, None);
+                    }
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{} problems:\n{}", bad.len(), bad[..bad.len().min(40)].join("\n"));
+    }
     /// Everything that can be clicked has a name, on every page, and Tab gets to it.
     #[test]
     fn a_screen_reader_hears_everything() {
@@ -1275,6 +1334,19 @@ mod tests {
         assert_eq!((commas(7).as_str(), commas(1234567).as_str()), ("7", "1,234,567"));
         assert_eq!((size(1048576).as_str(), size(1300 << 20).as_str()), ("1.0 MB", "1,300 MB"));
         assert_eq!((ago(3), ago(60), ago(7300)), ("just now".into(), "1 minute ago".into(), "2 hours ago".into()));
+    }
+    /// From a page without the list back to it, the chosen row is in sight.
+    #[test]
+    fn the_chosen_row_is_there_again() {
+        let mut a = App::new(1.0);
+        a.cv.resize(900, 360);
+        crate::demo::fill(&mut a);
+        a.render();
+        for _ in 0..7 { a.key(0x28, false, false); }
+        let k = a.sel.unwrap();
+        for p in [Page::Performance, Page::Processes, Page::Settings, Page::Details, Page::Processes] { a.go_page(p); a.render(); }
+        let seen = a.hits.iter().find(|h| h.1 == Act::Row(k)).expect("in sight").0;
+        assert!(seen.h == a.line_h(&Line::Proc(a.row().unwrap().clone())), "all of it: {seen:?}");
     }
     #[test]
     fn list_filter_and_folding() {

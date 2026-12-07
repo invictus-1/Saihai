@@ -411,9 +411,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         }
         WM_ACTIVATE => { with(|s| s.focused = wp & 0xffff != 0); }
         WM_DPICHANGED => {
-            with(|s| s.sized((wp & 0xffff) as f32 / 96.0));
+            let size = with(|s| { s.sized(fitting(h, (wp & 0xffff) as f32 / 96.0)); (s.cv.w, s.cv.h) });
             let r = &*(lp as *const RECT);
-            SetWindowPos(h, null_mut(), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+            if let Some((w, t)) = size { SetWindowPos(h, null_mut(), r.left, r.top, w, t, SWP_NOZORDER | SWP_NOACTIVATE); }
             return 0;
         }
         WM_ERASEBKGND => return 1,
@@ -439,6 +439,15 @@ fn forget() {
     unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, w!("Software\\Saihai")); }
 }
 
+/// The scaling to draw at: Windows' own, unless the window would not fit the screen then.
+unsafe fn fitting(h: HWND, scale: f32) -> f32 {
+    let mut m: MONITORINFO = std::mem::zeroed();
+    m.cbSize = size_of::<MONITORINFO>() as u32;
+    if GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTOPRIMARY), &mut m) == 0 { return scale; }
+    let r = m.rcWork;
+    scale.min((r.right - r.left) as f32 / W).min((r.bottom - r.top) as f32 / H).max(0.5)
+}
+
 pub fn run(mode: Mode, quiet: bool) -> i32 {
     let (had, state) = (is_installed(), replace::state());
     let (place, desktop) = (matches!(state, State::On | State::Older), !had || on_desktop());
@@ -447,7 +456,7 @@ pub fn run(mode: Mode, quiet: bool) -> i32 {
         return replace::as_admin(&args, true).map_or(1, |c| c as i32);
     }
     unsafe {
-        let scale = GetDpiForSystem() as f32 / 96.0;
+        let scale = fitting(null_mut(), GetDpiForSystem() as f32 / 96.0);
         let mut s = Setup::new(mode, scale, crate::saved_theme());
         (s.had, s.place, s.desktop, s.other) = (had, place, desktop, matches!(state, State::Other(_)));
         let mut anim = 1;

@@ -58,7 +58,9 @@ impl App {
 
     /// Pages from the top; Settings at the bottom.
     fn rail_item(&self, r: R, i: usize) -> R {
-        let (p4, h) = (self.cv.px(4.0), self.cv.px(36.0));
+        let p4 = self.cv.px(4.0);
+        // A very low window has them closer together.
+        let h = self.cv.px(36.0).min((r.h - p4) / PAGES.len() as i32 - p4);
         R::new(r.x + p4, if i + 1 == PAGES.len() { r.bottom() - p4 - h } else { r.y + p4 + i as i32 * (h + p4) }, r.w - p4 * 2, h)
     }
     pub(super) fn draw_rail(&mut self, r: R) {
@@ -88,7 +90,8 @@ impl App {
     pub(super) fn draw_perf(&mut self, r: R) {
         let t = self.th();
         if self.devs.is_empty() { return self.draw_empty(r, "Reading the hardware…".into()); }
-        let cw = self.cv.px(if r.w >= self.cv.px(640.0) { 236.0 } else { 196.0 });
+        // On a very narrow page the cards are graphs only.
+        let cw = self.cv.px(if r.w >= self.cv.px(640.0) { 236.0 } else if r.w >= self.cv.px(420.0) { 196.0 } else { 68.0 });
         self.cards = R::new(r.x, r.y, cw, r.h);
         self.body = R::new(r.x + cw + 1, r.y, r.w - cw - 1, r.h);
         self.scroll[2].2 = self.cv.px(16.0) + self.devs.len() as i32 * self.cv.px(CARD + 2.0);
@@ -119,6 +122,7 @@ impl App {
             if let Some((plot, (_, l))) = d.plots.first().and_then(|p| Some((p, p.lines.first()?))) { let c = self.tone(d.kind); self.cv.graph(g.inset(p(1.0).max(1)), l, SLOTS, plot.top, c, true); }
             let x = g.right() + p(10.0);
             let w = b.right() - x - p(6.0);
+            if w < p(40.0) { continue; }
             self.cv.text(F::Bold, R::new(x, b.y + p8, w, p(20.0)), t.ink, &d.name);
             self.cv.text(F::Small, R::new(x, b.y + p(28.0), w, p(18.0)), t.ink_muted, &d.value);
         }

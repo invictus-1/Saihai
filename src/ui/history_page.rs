@@ -129,9 +129,9 @@ impl App {
         if self.past.reading { format!("{s}. Reading…") } else { s }
     }
     /// Day, Week and Month, ending at `right`.
-    pub(super) fn draw_spans(&mut self, right: i32, y: i32) {
+    pub(super) fn draw_spans(&mut self, right: i32, y: i32) -> i32 {
         let t = self.th();
-        let (p10, h, rad) = (self.cv.px(10.0), self.cv.px(30.0), self.rad(6.0));
+        let (p10, h, rad) = (self.cv.px(if self.wide < self.cv.px(450.0) { 5.0 } else { 10.0 }), self.cv.px(30.0), self.rad(6.0));
         let mut x = right;
         for (s, name, _) in SPANS.into_iter().rev() {
             let on = self.past.span == s;
@@ -142,6 +142,7 @@ impl App {
             if on { self.cv.round(b, rad, t.accent_soft); } else if hot { self.cv.round(b, rad, t.surface_raised); }
             self.cv.text_c(if on { F::Bold } else { F::Body }, b, if on || hot { t.ink } else { t.ink_muted }, name);
         }
+        x
     }
     pub(super) fn draw_history(&mut self, r: R) {
         let t = self.th();
