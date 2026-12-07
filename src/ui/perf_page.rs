@@ -4,8 +4,8 @@ use super::*;
 use crate::perf::{Dev, Kind, More, Plot, SLOTS};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Page { Processes, Performance, Startup, Settings }
-pub(super) const PAGES: [(Page, &str, &str); 4] = [(Page::Processes, "Processes", ic::PROCESSES), (Page::Performance, "Performance", ic::PERFORMANCE), (Page::Startup, "Startup apps", ic::STARTUP), (Page::Settings, "Settings", ic::SETTINGS)];
+pub enum Page { Processes, Performance, Startup, Details, Services, Settings }
+pub(super) const PAGES: [(Page, &str, &str); 6] = [(Page::Processes, "Processes", ic::PROCESSES), (Page::Performance, "Performance", ic::PERFORMANCE), (Page::Startup, "Startup apps", ic::STARTUP), (Page::Details, "Details", ic::DETAILS), (Page::Services, "Services", ic::SERVICES), (Page::Settings, "Settings", ic::SETTINGS)];
 
 const CARD: f32 = 56.0;
 
@@ -16,9 +16,14 @@ impl App {
 
     pub fn go_page(&mut self, p: Page) {
         if self.page == p { return; }
+        let list = self.listing();
         self.page = p;
         self.scroll[1] = (0.0, 0.0, 0);
-        match p { Page::Processes => { self.arrange(true); self.inspect(); } Page::Settings => self.open_settings(), Page::Startup => self.open_startup(), _ => {} }
+        if !self.filter.is_empty() { self.filter.clear(); self.sort_services(); }
+        match p {
+            Page::Processes | Page::Details => { if list { self.scroll[0] = (0.0, 0.0, 0); } self.need(); self.arrange(true); self.inspect(); self.reveal(); }
+            Page::Services => self.load_services(),
+            Page::Settings => self.open_settings(), Page::Startup => self.open_startup(), _ => {} }
     }
     /// Ctrl+Tab goes round the pages, leaving out Settings.
     pub(super) fn next_page(&mut self, back: bool) {

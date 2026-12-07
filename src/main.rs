@@ -2,10 +2,12 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 mod demo;
 mod gfx;
+mod gpu;
 mod icons;
 mod info;
 mod perf;
 mod replace;
+mod services;
 mod setup;
 mod sign;
 mod startup;
@@ -15,14 +17,14 @@ include!(concat!(env!("OUT_DIR"), "/themes.rs"));
 
 use gfx::R;
 use std::{cell::RefCell, path::PathBuf, ptr::{null, null_mut}, time::Instant};
-use ui::{Act, After, App, Col, Page, COLS};
+use ui::{Act, After, App, Col, Grid, Page, Table, COLS, TABLES};
 use windows_sys::{
     w,
     Win32::{
         Foundation::*,
         Graphics::{Dwm::*, Gdi::*},
-        System::{LibraryLoader::*, ProcessStatus::*, Threading::*, WindowsProgramming::QueryProcessCycleTime},
-        UI::{Controls::WM_MOUSELEAVE, HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+        System::{Com::*, LibraryLoader::*, ProcessStatus::*, Threading::*, WindowsProgramming::QueryProcessCycleTime},
+        UI::{Controls::WM_MOUSELEAVE, HiDpi::*, Input::KeyboardAndMouse::*, Shell::{SHObjectProperties, SHOP_FILEPATH}, WindowsAndMessaging::*},
     },
 };
 
@@ -40,6 +42,7 @@ fn with<T>(h: HWND, f: impl FnOnce(&mut App) -> T) -> Option<T> {
             match a {
                 After::Command(c) => { PostMessageW(h, WM_SYSCOMMAND, c as usize, 0); }
                 After::Title => frame_colors(h),
+                After::Properties(f) => { CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32); SHObjectProperties(h, SHOP_FILEPATH as u32, wide(&f).as_ptr(), null()); }
                 After::Quit => { PostMessageW(h, WM_CLOSE, 0, 0); }
                 After::Grow(wider) => grow(h, wider),
             }
@@ -90,8 +93,10 @@ fn load(a: &mut App) -> (Option<R>, bool) {
         match k {
             "theme" => a.theme = THEMES.iter().position(|t| t.id == v).unwrap_or(0),
             "deep" => a.deep = v == "1",
-            "sort" => a.sort = v.parse().ok().and_then(|i: usize| COLS.get(i).copied()).unwrap_or(Col::Mem),
-            "desc" => a.desc = v == "1",
+            // These two are from before every table had its own.
+            "sort" => if let Some(c) = v.parse().ok().and_then(|i: usize| COLS[..6].get(i).copied()) { a.grids[0].sort = c; },
+            "desc" => a.grids[0].desc = v == "1",
+            "table0" | "table1" | "table2" | "table3" => { let i = (k.as_bytes()[5] - b'0') as usize; a.grids[i] = Grid::load(TABLES[i], v); }
             "max" => max = v == "1",
             "rect" => { let n: Vec<i32> = v.split(',').filter_map(|n| n.parse().ok()).collect(); if n.len() == 4 { rect = Some(R::new(n[0], n[1], n[2], n[3])); } }
             _ => {}
@@ -110,7 +115,7 @@ unsafe fn save(h: HWND) {
     GetMonitorInfoW(MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST), &mut m);
     let (dx, dy) = (m.rcWork.left - m.rcMonitor.left, m.rcWork.top - m.rcMonitor.top);
     let max = (p.showCmd == SW_SHOWMAXIMIZED as u32 || p.flags & WPF_RESTORETOMAXIMIZED != 0) as u8;
-    let text = with(h, |a| format!("theme={}\ndeep={}\nsort={}\ndesc={}\nmax={max}\nrect={},{},{},{}\n", THEMES[a.theme].id, a.deep as u8, a.sort as u8, a.desc as u8, r.left + dx, r.top + dy, r.right - r.left, r.bottom - r.top));
+    let text = with(h, |a| format!("theme={}\ndeep={}\nmax={max}\nrect={},{},{},{}\n{}", THEMES[a.theme].id, a.deep as u8, r.left + dx, r.top + dy, r.right - r.left, r.bottom - r.top, a.grids.iter().enumerate().map(|(i, g)| format!("table{i}={}\n", g.save())).collect::<String>()));
     if let (Some(f), Some(t)) = (settings_file(), text) {
         let _ = f.parent().map(std::fs::create_dir_all);
         let _ = std::fs::write(f, t);
@@ -142,7 +147,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             GetClientRect(h, &mut c);
             let f = frame(h);
             if IsZoomed(h) == 0 && y < f { return if x < f { HTTOPLEFT } else if x >= c.right - f { HTTOPRIGHT } else { HTTOP } as isize; }
-            let hit = with(h, |a| (a.at(x, y), y < a.cv.px(40.0) && a.confirm.is_none() && !a.menu));
+            let hit = with(h, |a| (a.at(x, y), y < a.cv.px(40.0) && !a.busy()));
             return match hit { Some((Some(Act::Max), _)) => HTMAXBUTTON, Some((None, true)) => HTCAPTION, _ => HTCLIENT } as isize;
         }
         WM_NCMOUSEMOVE => {
@@ -163,7 +168,15 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             return 0;
         }
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => { SetCapture(h); let (x, y) = xy(lp); with(h, |a| a.mouse_down(x, y, m == WM_LBUTTONDBLCLK)); redraw(h); return 0; }
-        WM_LBUTTONUP => { ReleaseCapture(); let (x, y) = xy(lp); with(h, |a| a.mouse_up(x, y)); redraw(h); return 0; }
+        WM_LBUTTONUP => { let (x, y) = xy(lp); with(h, |a| a.mouse_up(x, y)); ReleaseCapture(); redraw(h); return 0; }
+        // Something else took the mouse in the middle of a drag.
+        WM_CAPTURECHANGED => { with(h, |a| a.mouse_lost()); redraw(h); return 0; }
+        WM_RBUTTONUP => { let (x, y) = xy(lp); with(h, |a| a.mouse_right(x, y)); redraw(h); return 0; }
+        WM_MOUSEHWHEEL => { with(h, |a| a.wheel_side((wp >> 16) as i16 as f32 / 120.0)); redraw(h); return 1; }
+        WM_MOUSEWHEEL if wp & 4 != 0 => { with(h, |a| a.wheel_side((wp >> 16) as i16 as f32 / -120.0)); redraw(h); return 0; }
+        WM_SETCURSOR if lp as u32 & 0xffff == HTCLIENT && with(h, |a| a.sizing()) == Some(true) => { SetCursor(LoadCursorW(null_mut(), IDC_SIZEWE)); return 1; }
+        // Shift+F10 is the keyboard's right click.
+        WM_SYSKEYDOWN if wp as u16 == VK_F10 && down(VK_SHIFT) => { with(h, |a| a.key(VK_APPS as u32, false, false)); redraw(h); return 0; }
         WM_MOUSEWHEEL => { with(h, |a| a.wheel((wp >> 16) as i16 as f32 / 120.0)); redraw(h); return 0; }
         WM_KEYDOWN => { with(h, |a| a.key(wp as u32, down(VK_CONTROL), down(VK_SHIFT))); redraw(h); return 0; }
         WM_CHAR => { if let Some(c) = char::from_u32(wp as u32) { with(h, |a| a.typed(c)); redraw(h); } return 0; }
@@ -230,6 +243,7 @@ fn main() {
     if has(replace::PROVE) || has("--selftest") { std::process::exit(selftest(if has("--selftest") { 0 } else { replace::YES as i32 })); }
     if let Some(i) = args.iter().position(|a| a == "--replace") { std::process::exit(match args.get(i + 1).map(String::as_str) { Some("on") => replace::apply(true), Some("off") => replace::apply(false), _ => 1 } as i32); }
     if let Some(i) = args.iter().position(|a| a == "--startup") { std::process::exit(!startup::from_args(&args[i + 1..]) as i32); }
+    if let Some(i) = args.iter().position(|a| a == "--service") { std::process::exit(services::from_args(&args[i + 1..]) as i32); }
     if let Some(i) = args.iter().position(|a| a == "--shot-setup") { let dir = PathBuf::from(args.get(i + 1).map_or("shots", |s| s)); let _ = std::fs::create_dir_all(&dir); println!("{:.2} ms a frame", setup::window::shots(&dir)); return; }
     if let Some(code) = setup::from_args(&args) { std::process::exit(code as i32); }
     if let Some(m) = std::env::current_exe().ok().and_then(|e| setup::mode(&args[1..], &e)) { std::process::exit(setup::window::run(m, has("--quiet"))); }
@@ -338,7 +352,7 @@ fn main() {
     }
 }
 
-/// `--bench [--deep] [--perf]`: how long opening took, then scrolling cost, then six idle seconds.
+/// `--bench [--deep] [--perf] [--gpu]`: how long opening took, then scrolling cost, then six idle seconds.
 struct Bench { on: bool, t: Instant, stage: u8, frames: Vec<f64>, cycles: u64, tsc: u64 }
 impl Bench {
     fn new(on: bool) -> Bench { Bench { on, t: Instant::now(), stage: 0, frames: vec![], cycles: 0, tsc: 0 } }
@@ -354,7 +368,7 @@ impl Bench {
             (1, 1500..) => {
                 if std::env::args().any(|a| a == "--perf") {
                     with(h, |a| { a.act(Act::Page(Page::Performance)); a.render(); let t = Instant::now(); for _ in 0..50 { a.render(); } println!("Performance page: {:.2} ms to draw", t.elapsed().as_secs_f64() * 20.0); });
-                } else { with(h, |a| { if a.deep { a.key(VK_DOWN as u32, false, false); } a.wheel(-12.0) }); }
+                } else { with(h, |a| { if std::env::args().any(|a| a == "--gpu") { for c in [Col::Gpu, Col::GpuMem, Col::Engine] { a.act(Act::Toggle(Table::Procs, c)); } } if a.deep { a.key(VK_DOWN as u32, false, false); } a.wheel(-12.0) }); }
                 self.stage = 2;
             }
             (2, 2500..) => {
@@ -447,6 +461,49 @@ fn shots(dir: PathBuf, fake: bool) {
     snap(&mut a, "startup-deep");
     for i in 1..THEMES.len() { a.theme = i; snap(&mut a, &format!("startup-{}", THEMES[i].id)); }
     a.theme = 0;
+    a.deep = false;
+    a.cv.resize(1422, 960);
+    a.act(Act::Page(Page::Processes));
+    for c in [Col::Gpu, Col::GpuMem] { a.act(Act::Toggle(Table::Procs, c)); }
+    if fake { demo::gpu(&mut a); } else { for _ in 0..3 { a.tick(); settle(&mut a); } }
+    snap(&mut a, "columns");
+    a.mouse_right(1000, 170);
+    snap(&mut a, "columns-menu");
+    for i in 1..THEMES.len() { a.theme = i; snap(&mut a, &format!("columns-{}", THEMES[i].id)); }
+    a.theme = 0;
+    a.act(Act::No);
+    a.key(0x24, false, false);
+    a.key(0x28, false, false);
+    a.key(0x5D, false, false);
+    snap(&mut a, "row-menu");
+    a.act(Act::No);
+    a.act(Act::Page(Page::Details));
+    if !fake { settle(&mut a); }
+    snap(&mut a, "details");
+    for c in [Col::Path, Col::Cmd, Col::Threads, Col::Started] { a.act(Act::Toggle(Table::Details, c)); }
+    if !fake { a.tick(); settle(&mut a); }
+    a.wheel_side(1.0);
+    snap(&mut a, "details-wide");
+    a.mouse_right(900, 170);
+    snap(&mut a, "details-menu");
+    a.act(Act::No);
+    a.deep = true;
+    a.cv.resize(1422 + 588, 960);
+    snap(&mut a, "details-deep");
+    a.act(Act::Page(Page::Services));
+    if fake { demo::services(&mut a); } else { settle(&mut a); }
+    for _ in 0..2 { a.key(0x28, false, false); }
+    snap(&mut a, "services-deep");
+    a.deep = false;
+    a.cv.resize(1422, 960);
+    snap(&mut a, "services");
+    a.key(0x5D, false, false);
+    snap(&mut a, "services-menu");
+    a.act(Act::No);
+    for i in 1..THEMES.len() { a.theme = i; snap(&mut a, &format!("services-{}", THEMES[i].id)); }
+    a.theme = 0;
+    for _ in 0..5 { a.key(0x28, false, false); }
+    if fake { a.act(Act::Serve(services::Do::Stop)); snap(&mut a, "services-stop"); a.act(Act::No); }
     a.act(Act::Page(Page::Performance));
     a.act(Act::Dev(0));
     a.cv.resize(1440, 960);

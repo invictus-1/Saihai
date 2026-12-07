@@ -2,8 +2,6 @@
 use super::*;
 use crate::{replace, startup::{self, Entry, Impact, Place}};
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Scol { Name, By, Now, Impact, On }
 const LINE: f32 = 32.0;
 type Id = (Place, String);
 
@@ -15,14 +13,12 @@ pub struct Starts {
     /// Sort the next list that arrives. Otherwise rows stay where they are, so a switch never moves from under the pointer.
     fresh: bool,
     sel: Option<Id>,
-    sort: Scol,
-    desc: bool,
     pub(super) view: R,
     busy: bool,
     pub signed: Option<(Id, Signed)>,
 }
 impl Default for Starts {
-    fn default() -> Starts { Starts { list: vec![], known: false, loaded: false, fresh: true, sel: None, sort: Scol::Name, desc: false, view: R::default(), busy: false, signed: None } }
+    fn default() -> Starts { Starts { list: vec![], known: false, loaded: false, fresh: true, sel: None, view: R::default(), busy: false, signed: None } }
 }
 impl Starts { pub(super) fn blind(&self) -> bool { self.loaded && !self.known } }
 fn id(e: &Entry) -> Id { (e.place, e.name.clone()) }
@@ -41,27 +37,22 @@ impl App {
         if s.sel.as_ref().is_some_and(|i| !s.list.iter().any(|e| id(e) == *i)) { s.sel = None; }
         if std::mem::take(&mut s.fresh) { self.sort_startup(); }
     }
-    fn sort_startup(&mut self) {
+    pub(super) fn sort_startup(&mut self) {
         let now: Vec<u64> = self.running().into_iter().map(|r| r.map_or(0, |r| r.1)).collect();
         let mut v: Vec<(Entry, u64)> = std::mem::take(&mut self.starts.list).into_iter().zip(now).collect();
-        let (sort, desc) = (self.starts.sort, self.starts.desc);
+        let (sort, desc) = (self.grid(Table::Startup).sort, self.grid(Table::Startup).desc);
         v.sort_by(|(a, x), (b, y)| {
             let o = match sort {
-                Scol::Name => std::cmp::Ordering::Equal,
-                Scol::By => a.file.company.to_lowercase().cmp(&b.file.company.to_lowercase()),
-                Scol::Now => x.cmp(y),
-                Scol::Impact => a.impact.cmp(&b.impact),
-                Scol::On => a.on.cmp(&b.on),
+                Col::By => a.file.company.to_lowercase().cmp(&b.file.company.to_lowercase()),
+                Col::Now => x.cmp(y),
+                Col::Impact => a.impact.cmp(&b.impact),
+                Col::On => a.on.cmp(&b.on),
+                _ => std::cmp::Ordering::Equal,
             };
             let name = a.title.to_lowercase().cmp(&b.title.to_lowercase());
-            if sort == Scol::Name && desc { name.reverse() } else { (if desc { o.reverse() } else { o }).then(name) }
+            if sort == Col::Name && desc { name.reverse() } else { (if desc { o.reverse() } else { o }).then(name) }
         });
         self.starts.list = v.into_iter().map(|e| e.0).collect();
-    }
-    pub(super) fn sort_startup_by(&mut self, c: Scol) {
-        let s = &mut self.starts;
-        if s.sort == c { s.desc = !s.desc } else { s.sort = c; s.desc = !matches!(c, Scol::Name | Scol::By); }
-        self.sort_startup();
     }
     /// For each entry, how many processes it has now and their memory, with everything they started.
     /// Nothing for programs that only run something else, as they may be running for another reason.
@@ -76,7 +67,8 @@ impl App {
         }).collect()
     }
 
-    fn start_at(&self) -> Option<usize> { let s = self.starts.sel.as_ref()?; self.starts.list.iter().position(|e| id(e) == *s) }
+    pub(super) fn start_path(&self) -> Option<String> { self.start_at().map(|i| &self.starts.list[i]).filter(|e| !e.gone && !e.path.is_empty()).map(|e| e.path.clone()) }
+    pub(super) fn start_at(&self) -> Option<usize> { let s = self.starts.sel.as_ref()?; self.starts.list.iter().position(|e| id(e) == *s) }
     pub(super) fn pick_startup(&mut self, i: usize) {
         let Some(e) = self.starts.list.get(i) else { return };
         let new = Some(id(e));
@@ -126,17 +118,6 @@ impl App {
 
     // ---- drawing ----
 
-    fn start_cols(&self, r: R) -> Vec<(Scol, R)> {
-        let mut x = r.right() - self.cv.px(10.0);
-        let mut out = vec![];
-        for (c, w) in [(Scol::On, 96.0), (Scol::Impact, 104.0), (Scol::Now, 116.0), (Scol::By, 190.0)] {
-            if c == Scol::By && r.w < self.cv.px(700.0) { continue; }
-            x -= self.cv.px(w);
-            out.push((c, R::new(x, r.y, self.cv.px(w), r.h)));
-        }
-        out.push((Scol::Name, R::new(r.x, r.y, x - r.x, r.h)));
-        out
-    }
     pub(super) fn draw_startup(&mut self, r: R) {
         let t = self.th();
         let k1 = self.cv.scale;
@@ -158,18 +139,20 @@ impl App {
             let on = sel.as_ref().is_some_and(|s| s.0 == e.place && s.1 == e.name);
             let hot = self.hit(row.and(v), Act::Start(i));
             if on || hot { self.cv.fill(row, if on { t.accent_soft } else { t.surface_raised }); }
-            for (c, cr) in self.start_cols(row) {
+            let side = self.beside(Table::Startup, row);
+            for (c, cr) in self.cols(Table::Startup, row) {
+                let old = self.cv.clip(if c == Col::Name { row } else { side });
                 let tr = R::new(cr.x + p8, cr.y, cr.w - p8 * 2, cr.h);
                 match c {
-                    Scol::Name => {
+                    Col::Name => {
                         let (s, x) = (self.icon_px(), cr.x + p16);
                         self.draw_tile(e.icon.clone(), &e.title, x, cr.y + (cr.h - s) / 2, s);
                         let x = x + s + p(10.0);
                         let w = self.cv.text(F::Body, R::new(x, cr.y, cr.right() - x - p8, cr.h), if e.on { t.ink } else { t.ink_muted }, &e.title);
                         if e.gone { self.cv.text(F::Small, R::new(x + w + p12, cr.y, (cr.right() - x - w - p12 - p8).max(0), cr.h), t.warn, "File is gone"); }
                     }
-                    Scol::By => { self.cv.text(F::Body, tr, t.ink_muted, &e.file.company); }
-                    Scol::Now => match now.get(i).copied().flatten() {
+                    Col::By => { self.cv.text(F::Body, tr, t.ink_muted, &e.file.company); }
+                    Col::Now => match now.get(i).copied().flatten() {
                         Some((n, m)) if n > 0 => {
                             let level = heat(m as f64 / 1048576.0, [100.0, 500.0, 2000.0, 8000.0]);
                             if level > 0 { self.cv.fill(cr, [t.heat_1, t.heat_2, t.heat_3, t.heat_4][level - 1]); }
@@ -178,17 +161,19 @@ impl App {
                         Some(_) => { self.cv.text_r(F::Body, tr, t.ink_muted, "No"); }
                         None => { self.cv.text_r(F::Body, tr, t.ink_muted, "–"); }
                     },
-                    Scol::Impact => {
+                    Col::Impact => {
                         let (s, ink) = match e.impact { Some(Impact::High) => ("High", t.danger), Some(Impact::Medium) => ("Medium", t.ink), Some(Impact::Low) => ("Low", t.ink_muted), None if self.starts.known => ("Not measured", t.ink_muted), None => ("–", t.ink_muted) };
                         self.cv.text(F::Body, R::new(tr.x + p8, tr.y, tr.w, tr.h), ink, s);
                     }
-                    Scol::On => {
+                    Col::On => {
                         let (sw, sh) = (p(34.0), p(18.0));
                         let s = R::new(cr.right() - p8 - sw, cr.y + (cr.h - sh) / 2, sw, sh);
-                        if !e.locked { self.hit(cr.and(v), Act::StartTurn(Some(i))); self.draw_switch(s, e.on); }
+                        if !e.locked { self.hit(cr.and(v).and(side), Act::StartTurn(Some(i))); self.draw_switch(s, e.on); }
                         self.cv.text_r(F::Body, R::new(cr.x, cr.y, if e.locked { cr.w - p8 } else { s.x - cr.x - p8 }, cr.h), if e.on { t.ink } else { t.ink_muted }, if e.on { "On" } else { "Off" });
                     }
+                    _ => {}
                 }
+                self.cv.unclip(old);
             }
             if on { self.cv.fill(R::new(row.x, row.y, p3, row.h), t.accent); }
         }
@@ -198,28 +183,11 @@ impl App {
         }
         self.cv.unclip(old);
         // The header, with what everything together costs now.
-        let hr = R::new(r.x, r.y, r.w, head);
-        for (c, cr) in self.start_cols(hr) {
-            let hot = self.hit(cr, Act::StartSort(c));
-            if hot { self.cv.fill(cr, t.surface_raised); }
-            let (name, top) = match c { Scol::Name => ("Name", String::new()), Scol::By => ("Made by", String::new()), Scol::Now => ("Running now", size(total)), Scol::Impact => ("Impact", String::new()), Scol::On => ("Starts", format!("{} on", list.iter().filter(|e| e.on).count())) };
-            let lo = R::new(cr.x + p8, cr.y + cr.h / 2, cr.w - p8 * 2, cr.h / 2 - p3);
-            let on = self.starts.sort == c;
-            let ink = if on { t.accent_ink } else { t.ink_muted };
-            let arrow = if self.starts.desc { ic::DOWN } else { ic::UP };
-            if matches!(c, Scol::Now | Scol::On) {
-                let w = self.cv.text_r(F::Small, lo, ink, name);
-                if on { self.cv.icon(arrow, lo.right() - w - p12 - p8 / 2, lo.y + (lo.h - p12) / 2, p12, ink); }
-                self.cv.text_r(F::NumBold, R::new(lo.x, cr.y + p(4.0), lo.w, cr.h / 2 - p(2.0)), t.ink, &top);
-            } else {
-                let lo = if c == Scol::By { lo } else { R::new(lo.x + p8, lo.y, lo.w - p8, lo.h) };
-                let w = self.cv.text(F::Small, lo, ink, name);
-                if on { self.cv.icon(arrow, lo.x + w + p8 / 2, lo.y + (lo.h - p12) / 2, p12, ink); }
-            }
-        }
-        self.cv.fill(R::new(hr.x, hr.bottom() - 1, hr.w, 1), t.line);
+        let on = list.iter().filter(|e| e.on).count();
+        self.draw_head(Table::Startup, R::new(r.x, r.y, r.w, head), |c| match c { Col::Now => size(total), Col::On => format!("{on} on"), _ => String::new() });
         self.starts.list = list;
         self.draw_scroll(4);
+        self.draw_slide(Table::Startup, v);
     }
 
     /// Deep mode: everything about the chosen entry, in sentences first.

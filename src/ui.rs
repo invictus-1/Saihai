@@ -1,13 +1,17 @@
 //! Everything on screen: the list, the Deep inspector, and what clicks and keys do to them.
 //! Drawn in one pass per change; each thing that can be clicked records its rectangle as it is drawn.
 mod perf_page;
+mod services_page;
 mod settings_page;
 mod startup_page;
+mod table;
 pub use perf_page::Page;
 pub use settings_page::{Set, Settings};
-pub use startup_page::{Scol, Starts};
+pub use services_page::Svcs;
+pub use startup_page::Starts;
+pub use table::{Col, Grid, Pop, Pull, Table, COLS, TABLES};
 
-use crate::{gfx::*, icons as ic, info::*, sign::Signed, sys::*, Theme, THEMES};
+use crate::{gfx::*, gpu::Gpus, icons as ic, info::*, services::Do, sign::Signed, sys::*, Theme, THEMES};
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
@@ -24,21 +28,17 @@ pub const INSPECTOR: f32 = 392.0;
 pub const RAIL: f32 = 48.0;
 const TABS: [(Tab, &str); 5] = [(Tab::Overview, "Overview"), (Tab::Threads, "Threads"), (Tab::Modules, "Modules"), (Tab::Handles, "Handles"), (Tab::Network, "Network")];
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Col { Name, Pid, Status, Cpu, Mem, Io }
-pub const COLS: [Col; 6] = [Col::Name, Col::Pid, Col::Status, Col::Cpu, Col::Mem, Col::Io];
-
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Act { Min, Max, Close, Deep, Pause, End, Themes, Theme(usize), Filter, Sort(Col), Group(Group), Row(Key), Twist(Key), Tab(Tab), Yes, No, Bar(usize), Shade, Page(Page), Dev(usize), Set(Set), Start(usize), StartSort(Scol), StartTurn(Option<usize>) }
+pub enum Act { Min, Max, Close, Deep, Pause, End, Themes, Theme(usize), Filter, Sort(Table, Col), Edge(Table, Col), Slide(Table), Columns(Table), Toggle(Table, Col), Reset(Table), Pick(usize), EndAll, Priority(u32), Go(Page), Folder, Properties, Svc(usize), Serve(Do), Group(Group), Row(Key), Twist(Key), Tab(Tab), Yes, No, Bar(usize), Shade, Page(Page), Dev(usize), Set(Set), Start(usize), StartTurn(Option<usize>) }
 
-pub enum After { Quit, Grow(bool), Command(u32), Title }
+pub enum After { Quit, Grow(bool), Command(u32), Title, Properties(String) }
 
 #[derive(Clone)]
-pub struct Row { pub key: Key, depth: i32, kids: usize, open: bool, group: Group, cpu: f32, mem: u64, io: f64, status: Status }
+pub struct Row { pub key: Key, depth: i32, kids: usize, open: bool, group: Group, cpu: f32, mem: u64, io: f64, gpu: f32, gmem: u64, engine: String, threads: u32, handles: u32, status: Status }
 pub enum Line { Head(Group, usize), Proc(Row) }
 
 #[derive(Default)]
-pub struct Named { pub title: String, /** In small letters. */ pub path: String, pub services: Vec<String>, pub icon: Option<Arc<Icon>> }
+pub struct Named { pub title: String, /** In small letters. */ pub path: String, /** The same as Windows writes it. */ pub file: String, pub company: String, /** Only read for columns that show it. */ pub own: Option<Own>, pub asked: bool, pub services: Vec<String>, pub icon: Option<Arc<Icon>> }
 
 /// What the inspector knows about the selected process.
 #[derive(Default)]
@@ -52,8 +52,8 @@ pub struct Det {
     pub network: Option<Vec<Conn>>,
     pub pending: bool,
 }
-/// Ending `keys`, called `name`; with no keys, restarting as administrator.
-pub struct Confirm { title: String, body: String, name: String, keys: Vec<Key>, yes: bool }
+pub struct Confirm { title: String, body: String, /** What the button says. */ verb: &'static str, what: What, yes: bool }
+pub enum What { End(Vec<Key>, String), Admin, Serve(String, Do) }
 
 /// One entry in the inspector.
 enum It { Head(String), Say(Option<(&'static str, u32)>, String), Note(String), Figures, Graph, Kv(&'static str, String, bool), Two(String, String, String), Cores(Vec<f32>) }
@@ -74,8 +74,14 @@ pub struct App {
     pub theme: usize,
     pub deep: bool,
     pub paused: bool,
-    pub sort: Col,
-    pub desc: bool,
+    pub grids: [Grid; 4],
+    /// How wide the page is, without the rail and the side panel.
+    wide: i32,
+    pull: Option<Pull>,
+    pub pop: Option<Pop>,
+    pub svcs: Svcs,
+    /// GPU use by process, while a column shows it.
+    pub gpu: Option<Gpus>,
     pub sel: Option<Key>,
     pub filter: String,
     pub tab: Tab,
@@ -92,8 +98,8 @@ pub struct App {
     moved: Option<Instant>,
     table: R,
     side: R,
-    /// Scroll position, where it is heading, and the content height: list, side panel, device cards, device, startup apps.
-    scroll: [(f32, f32, i32); 5],
+    /// Scroll position, where it is heading, and the content height: list, side panel, device cards, device, startup apps, services.
+    scroll: [(f32, f32, i32); 6],
     drag: Option<(usize, i32, f32)>,
     pub smooth: bool,
     pub confirm: Option<Confirm>,
@@ -128,20 +134,25 @@ impl App {
     pub fn new(scale: f32) -> App {
         App {
             page: Page::Processes, set: Settings::default(), starts: Starts::default(), devs: vec![], dev: String::new(), cards: R::default(), body: R::default(),
-            cv: Canvas::new(scale), sys: Sys::default(), names: HashMap::new(), workers: None, theme: 0, deep: false, paused: false, sort: Col::Mem, desc: true, sel: None, filter: String::new(),
+            cv: Canvas::new(scale), sys: Sys::default(), names: HashMap::new(), workers: None, theme: 0, deep: false, paused: false, grids: TABLES.map(Grid::new), wide: 0, pull: None, pop: None, svcs: Svcs::default(), gpu: None, sel: None, filter: String::new(),
             tab: Tab::Overview, det: Det::default(), open: HashSet::new(), shut: HashSet::new(), lines: vec![], tree: Tree { roots: vec![], kids: HashMap::new() }, order: HashMap::new(), hits: vec![],
-            mouse: (-1, -1), hot: None, press: None, moved: None, table: R::default(), side: R::default(), scroll: [(0.0, 0.0, 0); 5], drag: None, smooth: true, confirm: None, menu: false, toast: None,
+            mouse: (-1, -1), hot: None, press: None, moved: None, table: R::default(), side: R::default(), scroll: [(0.0, 0.0, 0); 6], drag: None, smooth: true, confirm: None, menu: false, toast: None,
             after: vec![], maximized: false, focused: true, me: std::process::id(),
         }
     }
     fn th(&self) -> &'static Theme { &THEMES[self.theme] }
     fn rad(&self, r: f32) -> i32 { if matches!(self.th().id, "netrunner" | "phosphor" | "beige") { 0 } else { self.cv.px(r) } }
+    fn rail(&self) -> i32 { self.cv.px(RAIL) }
+    /// Whether the page is one of the two that list processes.
+    fn listing(&self) -> bool { matches!(self.page, Page::Processes | Page::Details) }
+    /// Whether something is open over the page.
+    pub fn busy(&self) -> bool { self.confirm.is_some() || self.menu || self.pop.is_some() }
     fn icon_px(&self) -> i32 { self.cv.px(16.0) }
 
     // ---- data ----
 
     pub fn tick(&mut self) {
-        let list = self.page == Page::Processes;
+        let list = self.listing();
         self.sys.refresh(self.sel.filter(|_| list && self.deep && self.tab == Tab::Threads));
         if self.sys.samples > 1 { self.ask_perf(); } // not on the first: opening must not wait for it
         self.names.retain(|k, _| self.sys.procs.contains_key(k));
@@ -151,6 +162,8 @@ impl App {
         if let Some(k) = self.sel {
             if !self.sys.procs.contains_key(&k) { self.sel = None; if list { self.say("The selected process has ended.".into()); } }
         }
+        if self.page == Page::Services { self.load_services(); }
+        self.need();
         if self.toast.as_ref().is_some_and(|t| t.1.elapsed().as_secs() >= 5) { self.toast = None; }
         let fresh = match self.tab {
             Tab::Network => true,
@@ -159,6 +172,15 @@ impl App {
         };
         if list && fresh && !self.det.pending { self.ask(); }
         self.arrange(false);
+    }
+    /// Asks for what only some columns show.
+    fn need(&mut self) {
+        let Some(w) = &self.workers else { return };
+        if !self.listing() { return; }
+        if self.shows(&[Col::Gpu, Col::GpuMem, Col::Engine]) { if self.sys.samples > 1 { w.gpu(); } } else { self.gpu = None; }
+        if !self.shows(&[Col::Cmd, Col::User, Col::Arch, Col::Admin]) { return; }
+        let keys: Vec<Key> = self.names.iter_mut().filter_map(|(k, n)| (!std::mem::replace(&mut n.asked, true)).then_some(*k)).collect();
+        if !keys.is_empty() { w.later(move || Msg::Own(keys.into_iter().map(|k| (k, own(k))).collect())); }
     }
     pub fn new_scale(&mut self, s: f32) {
         self.cv.set_scale(s);
@@ -190,6 +212,10 @@ impl App {
                 Msg::Replaced(s) => { self.set.waiting = false; self.set.said = s; self.set.state = crate::replace::state(); list = true; continue; }
                 Msg::Restarted(ok) => { self.set.waiting = false; if ok { self.after.push(After::Quit) } list = true; continue; }
                 Msg::Startup(v, known) => { self.got_startup(v, known); list = true; continue; }
+                Msg::Gpu(g) => { self.gpu = Some(g); list = true; continue; }
+                Msg::Services(v) => { self.got_services(v); list |= self.page == Page::Services; continue; }
+                Msg::Served(why) => { self.done_serving(why); list = true; continue; }
+                Msg::Own(v) => { for (k, o) in v { if let Some(n) = self.names.get_mut(&k) { n.own = Some(o); } } list = true; continue; }
                 Msg::StartSigned(id, s) => { self.starts.signed = Some((id, s)); list = true; continue; }
                 Msg::Turned(why) => { self.turned(why); list = true; continue; }
                 _ => {}
@@ -199,7 +225,7 @@ impl App {
             match m {
                 Msg::Names(v) => for n in v {
                     let Some(e) = self.names.get_mut(&n.key) else { continue };
-                    if !n.title.is_empty() { e.title = n.title; e.path = n.path; e.services = n.services; }
+                    if !n.title.is_empty() { e.title = n.title; e.path = n.path; e.file = n.file; e.company = n.company; e.services = n.services; }
                     if n.icon.is_some() { e.icon = n.icon; }
                 },
                 Msg::Facts(k, f) => if here(k) { self.det.facts = Some(f); },
@@ -220,6 +246,8 @@ impl App {
             _ => self.sys.procs.get(&k).map_or(String::new(), |p| p.exe.trim_end_matches(".exe").to_string()),
         }
     }
+    /// Its name in the list: Details goes by the program file.
+    fn called(&self, k: Key) -> String { match self.sys.procs.get(&k) { Some(p) if self.page == Page::Details => p.exe.clone(), _ => self.title(k) } }
     /// Rebuilds the visible rows. While the pointer is busy over the list the order holds still,
     /// so a row never slides away from under a click.
     pub fn arrange(&mut self, force: bool) {
@@ -230,28 +258,26 @@ impl App {
         let total = |k: Key, group: Group, depth: i32| {
             let all = self.tree.all(k);
             let open = self.open.contains(&k) || (!want.is_empty() && !hit(k));
-            let mut r = Row { key: k, depth, kids: all.len() - 1, open, group, cpu: 0.0, mem: 0, io: 0.0, status: self.sys.procs[&k].status };
-            for p in all.iter().filter_map(|k| self.sys.procs.get(k)) { r.cpu += p.cpu; r.mem += p.mem; r.io += p.io_rate; if p.status == Status::Hung { r.status = Status::Hung; } }
+            let mut r = self.sum(k, &all, group);
+            (r.depth, r.kids, r.open) = (depth, all.len() - 1, open);
             r
         };
-        let sorted = |mut v: Vec<Row>| {
-            v.sort_by(|a, b| {
+        let (sort, desc) = { let g = self.grid(if self.page == Page::Details { Table::Details } else { Table::Procs }); (g.sort, g.desc) };
+        let sorted = |v: Vec<Row>| -> Vec<Row> {
+            let mut v: Vec<(table::Rank, Row)> = v.into_iter().map(|r| (self.by(&r, sort), r)).collect();
+            v.sort_by(|(x, a), (y, b)| {
                 if hold { if let (Some(x), Some(y)) = (self.order.get(&a.key), self.order.get(&b.key)) { return x.cmp(y); } return self.order.contains_key(&b.key).cmp(&self.order.contains_key(&a.key)).then(a.key.cmp(&b.key)); }
-                let o = match self.sort {
-                    Col::Name => self.title(a.key).to_lowercase().cmp(&self.title(b.key).to_lowercase()),
-                    Col::Pid => a.key.0.cmp(&b.key.0),
-                    Col::Status => (a.status as u8).cmp(&(b.status as u8)),
-                    Col::Cpu => a.cpu.total_cmp(&b.cpu),
-                    Col::Mem => a.mem.cmp(&b.mem),
-                    Col::Io => a.io.total_cmp(&b.io),
-                };
-                (if self.desc { o.reverse() } else { o }).then(b.mem.cmp(&a.mem)).then(a.key.cmp(&b.key))
+                let o = x.cmp(y);
+                (if desc { o.reverse() } else { o }).then(b.mem.cmp(&a.mem)).then(a.key.cmp(&b.key))
             });
-            v
+            v.into_iter().map(|r| r.1).collect()
         };
         let any = |k: Key| want.is_empty() || self.tree.all(k).into_iter().any(&hit);
         let mut lines = vec![];
-        for g in [Group::App, Group::Background, Group::Windows] {
+        if self.page == Page::Details {
+            let all = self.tree.roots.iter().flat_map(|r| self.tree.all(r.0).into_iter().map(|k| (k, r.1)));
+            lines.extend(sorted(all.filter(|k| hit(k.0)).map(|(k, g)| self.sum(k, &[k], g)).collect()).into_iter().map(Line::Proc));
+        } else { for g in [Group::App, Group::Background, Group::Windows] {
             let roots = sorted(self.tree.roots.iter().filter(|r| r.1 == g && any(r.0)).map(|r| total(r.0, g, 0)).collect());
             if roots.is_empty() { continue; }
             lines.push(Line::Head(g, roots.len()));
@@ -262,24 +288,37 @@ impl App {
                     let own = hit(r.key);
                     let kids = self.tree.kids.get(&r.key).into_iter().flatten().filter(|k| own || any(**k)).map(|k| total(*k, g, r.depth + 1)).collect();
                     stack.extend(sorted(kids).into_iter().rev());
-                    let p = &self.sys.procs[&r.key];
-                    (r.cpu, r.mem, r.io, r.status) = (p.cpu, p.mem, p.io_rate, p.status);
+                    r = Row { depth: r.depth, kids: r.kids, open: true, ..self.sum(r.key, &[r.key], g) };
                 }
                 lines.push(Line::Proc(r));
             }
-        }
+        } }
         self.order = lines.iter().enumerate().filter_map(|(i, l)| match l { Line::Proc(r) => Some((r.key, i)), _ => None }).collect();
         self.lines = lines;
         self.scroll[0].2 = self.lines.iter().map(|l| self.line_h(l)).sum::<i32>() + self.cv.px(8.0);
         self.bound();
     }
+    /// A row for `k` that adds up everything in `all`.
+    fn sum(&self, k: Key, all: &[Key], group: Group) -> Row {
+        let mut r = Row { key: k, depth: 0, kids: 0, open: false, group, cpu: 0.0, mem: 0, io: 0.0, gpu: 0.0, gmem: 0, engine: String::new(), threads: 0, handles: 0, status: self.sys.procs[&k].status };
+        let mut top = 0.0;
+        for p in all.iter().filter_map(|k| self.sys.procs.get(k)) {
+            r.cpu += p.cpu; r.mem += p.mem; r.io += p.io_rate; r.threads += p.threads; r.handles += p.handles;
+            if p.status == Status::Hung { r.status = Status::Hung; }
+            let Some(g) = self.gpu.as_ref().and_then(|g| g.procs.get(&p.key.0)) else { continue };
+            r.gpu = (r.gpu + g.busy).min(100.0);
+            r.gmem += g.mem;
+            if g.busy > top { top = g.busy; r.engine = g.engine.clone(); }
+        }
+        r
+    }
     fn line_h(&self, l: &Line) -> i32 { self.cv.px(if matches!(l, Line::Head(..)) { GROUP } else { ROW }) }
 
     // ---- scrolling ----
 
-    fn view(&self, i: usize) -> R { [self.table, self.side, self.cards, self.body, self.starts.view][i] }
+    fn view(&self, i: usize) -> R { [self.table, self.side, self.cards, self.body, self.starts.view, self.svcs.view][i] }
     fn bound(&mut self) {
-        for i in 0..5 {
+        for i in 0..6 {
             let max = (self.scroll[i].2 - self.view(i).h).max(0) as f32;
             let s = &mut self.scroll[i];
             s.0 = s.0.clamp(0.0, max);
@@ -287,12 +326,14 @@ impl App {
         }
     }
     pub fn wheel(&mut self, notches: f32) {
-        if self.confirm.is_some() || self.menu { return; }
-        let i = if self.side.w > 0 && self.mouse.0 >= self.side.x { 1 } else if self.page == Page::Processes { 0 } else if self.page == Page::Startup { 4 } else if self.mouse.0 < self.cards.right() { 2 } else { 3 };
+        if self.busy() { return; }
+        let i = if self.side.w > 0 && self.mouse.0 >= self.side.x { 1 } else if self.listing() { 0 } else if self.page == Page::Startup { 4 } else if self.page == Page::Services { 5 } else if self.mouse.0 < self.cards.right() { 2 } else { 3 };
         self.scroll[i].1 -= notches * self.cv.px(ROW * 3.0) as f32;
         if !self.smooth { self.scroll[i].0 = self.scroll[i].1; }
         self.bound();
     }
+    /// Sideways, for tables wider than the window.
+    pub fn wheel_side(&mut self, notches: f32) { if !self.busy() { self.slide((notches * self.cv.px(ROW * 3.0) as f32) as i32); } }
     pub fn moving(&self) -> bool { self.scroll.iter().any(|s| s.0 != s.1) }
     pub fn step(&mut self, dt: f32) {
         for s in &mut self.scroll {
@@ -333,32 +374,55 @@ impl App {
     /// Asks first when that reaches beyond one program, or into Windows itself.
     fn end_task(&mut self, whole: bool) {
         let Some(r) = self.row().cloned() else { return };
-        let keys = if whole || !r.open { self.tree.all(r.key) } else { vec![r.key] };
+        let keys = if whole || !r.open && self.page != Page::Details { self.tree.all(r.key) } else { vec![r.key] };
         let mut exes: Vec<String> = keys.iter().filter_map(|k| self.sys.procs.get(k)).map(|p| p.exe.clone()).collect();
         exes.sort();
         exes.dedup();
-        let title = self.title(r.key);
+        let title = self.called(r.key);
         if r.group != Group::Windows && exes.len() == 1 && !(whole && keys.len() > 1) { return self.finish(&keys, title); }
         let mut body = if keys.len() > 1 { format!("This ends {} processes: {}. ", keys.len(), exes.join(", ")) } else { String::new() };
         body += if r.group == Group::Windows { "Windows uses this. Ending it can make the PC unstable or sign you out." } else { "Unsaved work in them is lost." };
-        self.confirm = Some(Confirm { title: format!("End {title}?"), body, name: title, keys, yes: false });
+        self.confirm = Some(Confirm { title: format!("End {title}?"), body, verb: "End task", what: What::End(keys, title), yes: false });
     }
     fn finish(&mut self, keys: &[Key], title: String) {
         let (n, why) = end(keys);
         if n == 0 && why == Some(DENIED) && !crate::replace::elevated() {
-            self.confirm = Some(Confirm { title: "Restart as administrator?".into(), body: format!("{title} runs with more rights than Saihai, so only an administrator can end it. Windows will ask you."), name: title, keys: vec![], yes: false });
+            self.confirm = Some(Confirm { title: "Restart as administrator?".into(), body: format!("{title} runs with more rights than Saihai, so only an administrator can end it. Windows will ask you."), verb: "Restart", what: What::Admin, yes: false });
             return;
         }
         self.say(match why { None => format!("Ended {title}."), Some(w) if n == 0 => format!("Could not end {title}. {w}"), Some(w) => format!("Ended {n} of {}. {w}", keys.len()) });
         self.sel = None;
         self.tick();
     }
+    /// The file behind the chosen row.
+    fn file(&self) -> Option<String> {
+        if self.page == Page::Startup { return self.start_path(); }
+        self.sel.and_then(|k| self.names.get(&k)).map(|n| n.file.clone()).filter(|f| !f.is_empty())
+    }
+    /// From one page's chosen row to the same thing on another.
+    fn go_to(&mut self, p: Page) {
+        match (self.page, p) {
+            (_, Page::Services) => return self.go_services(),
+            (Page::Services, _) => {
+                let Some(k) = self.svc().and_then(|s| self.sys.by_pid().get(&s.pid).copied()) else { return };
+                self.go_page(p);
+                self.select(k);
+            }
+            _ => self.go_page(p),
+        }
+        // Opens whatever the row is folded into.
+        let Some(mut k) = self.sel.filter(|_| p == Page::Processes) else { return self.reveal() };
+        while let Some(up) = self.tree.kids.iter().find(|t| t.1.contains(&k)).map(|t| *t.0) { if !self.open.insert(up) && up == k { break; } k = up; }
+        if let Some(g) = self.tree.roots.iter().find(|r| r.0 == k).map(|r| r.1) { self.shut.remove(&g); }
+        self.arrange(true);
+        self.reveal();
+    }
     pub fn act(&mut self, a: Act) {
         match a {
             Act::Min => self.after.push(After::Command(0xF020)),
             Act::Max => self.after.push(After::Command(if self.maximized { 0xF120 } else { 0xF030 })),
             Act::Close => self.after.push(After::Command(0xF060)),
-            Act::Deep => if self.page != Page::Settings { self.deep = !self.deep; self.after.push(After::Grow(self.deep)); match self.page { Page::Processes => self.inspect(), Page::Startup => self.look_startup(), _ => {} } }
+            Act::Deep => if self.page != Page::Settings { self.deep = !self.deep; self.after.push(After::Grow(self.deep)); match self.page { Page::Processes | Page::Details => self.inspect(), Page::Startup => self.look_startup(), _ => {} } }
             Act::Pause => self.paused = !self.paused,
             Act::End => self.end_task(false),
             Act::Themes => self.menu = !self.menu,
@@ -367,16 +431,28 @@ impl App {
             Act::Dev(i) => self.pick_dev(i),
             Act::Set(s) => self.change(s),
             Act::Start(i) => self.pick_startup(i),
-            Act::StartSort(c) => self.sort_startup_by(c),
             Act::StartTurn(i) => self.turn_startup(i),
-            Act::Filter => { self.go_page(Page::Processes); if !self.filter.is_empty() { self.filter.clear(); self.arrange(true); } }
-            Act::Sort(c) => { if self.sort == c { self.desc = !self.desc } else { self.sort = c; self.desc = !matches!(c, Col::Name | Col::Pid); } self.arrange(true); }
+            Act::Filter => { if !self.listing() && self.page != Page::Services { self.go_page(Page::Processes); } if !self.filter.is_empty() { self.filter.clear(); self.arrange(true); self.sort_services(); } }
+            Act::Sort(t, c) => if c == Col::Name { self.sort_by(t, c) } else { self.pull = Some(Pull::Col(t, c, self.mouse.0, false)) },
+            Act::Edge(t, c) => self.grab_edge(t, c),
+            Act::Slide(t) => self.grab_bar(t),
+            Act::Columns(t) => self.columns(t),
+            Act::Toggle(t, c) => self.toggle(t, c),
+            Act::Reset(t) => self.reset(t),
+            Act::Pick(i) => self.pick(i),
+            Act::EndAll => self.end_task(true),
+            Act::Priority(c) => if let Some(k) = self.sel { let name = table::PRIORITIES.iter().find(|p| p.0 == c).map_or("", |p| p.1); let s = if set_priority(k, c) { format!("{} now has {} priority.", self.called(k), name.to_lowercase()) } else { format!("Could not change its priority. {DENIED}") }; self.say(s); self.tick(); },
+            Act::Go(p) => self.go_to(p),
+            Act::Folder => if let Some(f) = self.file() { show_file(&f) },
+            Act::Properties => if let Some(f) = self.file() { self.after.push(After::Properties(f)) },
+            Act::Svc(i) => self.pick_service(i),
+            Act::Serve(d) => self.serve(d),
             Act::Group(g) => { if !self.shut.remove(&g) { self.shut.insert(g); } self.arrange(true); }
             Act::Row(k) => self.select(k),
             Act::Twist(k) => self.twist(k),
             Act::Tab(t) => if self.tab != t { self.tab = t; self.scroll[1] = (0.0, 0.0, 0); self.inspect(); },
-            Act::Yes => if let Some(c) = self.confirm.take() { if c.keys.is_empty() { self.restart_as_admin() } else { self.finish(&c.keys, c.name) } },
-            Act::No | Act::Shade => { self.confirm = None; self.menu = false; }
+            Act::Yes => if let Some(c) = self.confirm.take() { match c.what { What::Admin => self.restart_as_admin(), What::End(keys, name) => self.finish(&keys, name), What::Serve(name, what) => self.served(name, what) } },
+            Act::No | Act::Shade => { self.confirm = None; self.menu = false; self.pop = None; }
             Act::Bar(i) => self.drag = Some((i, self.mouse.1, self.scroll[i].0)),
         }
     }
@@ -386,6 +462,9 @@ impl App {
         if (x, y) == self.mouse { return false; }
         self.mouse = (x, y);
         if self.table.has(x, y) { self.moved = Some(Instant::now()); }
+        // "The pointer left" is not a place to drag to.
+        if (x, y) == (-1, -1) && (self.pull.is_some() || self.drag.is_some()) { return false; }
+        if self.pull.is_some() { return self.pulling(x); }
         if let Some((i, y0, s0)) = self.drag {
             let v = self.view(i).h.max(1) as f32;
             let s = s0 + (y - y0) as f32 * self.scroll[i].2 as f32 / v;
@@ -400,7 +479,8 @@ impl App {
     pub fn mouse_down(&mut self, x: i32, y: i32, double: bool) {
         self.mouse = (x, y);
         match self.at(x, y) {
-            Some(a @ (Act::Set(_) | Act::StartTurn(_) | Act::End | Act::Yes | Act::No | Act::Min | Act::Max | Act::Close)) => self.press = Some(a),
+            Some(Act::Edge(t, c)) if double => self.fit(t, c),
+            Some(a @ (Act::Set(_) | Act::StartTurn(_) | Act::Serve(_) | Act::Pick(_) | Act::End | Act::Yes | Act::No | Act::Min | Act::Max | Act::Close)) => self.press = Some(a),
             Some(Act::Row(k)) if double => if self.row().is_some_and(|r| r.kids > 0) { self.twist(k) },
             Some(a) => self.act(a),
             None => {}
@@ -408,18 +488,21 @@ impl App {
     }
     pub fn mouse_up(&mut self, x: i32, y: i32) {
         self.drag = None;
+        self.let_go();
         if let Some(a) = self.press.take() { if self.at(x, y) == Some(a) { self.act(a); } }
     }
     pub fn typed(&mut self, c: char) {
-        if self.confirm.is_some() || self.menu { return; }
+        if self.busy() { return; }
+        let (list, finds) = (self.listing(), self.listing() || self.page == Page::Services);
         match c {
-            ' ' if matches!(self.page, Page::Settings | Page::Startup) => return,
-            '\u{8}' if self.page == Page::Processes => { self.filter.pop(); }
-            ' ' if self.filter.is_empty() || self.page != Page::Processes => { self.paused = !self.paused; return; }
+            ' ' if matches!(self.page, Page::Settings | Page::Startup) || self.page == Page::Services && self.filter.is_empty() => return,
+            '\u{8}' if finds => { self.filter.pop(); }
+            ' ' if list && self.filter.is_empty() || !finds => { self.paused = !self.paused; return; }
             c if c.is_control() => return,
-            // Typing finds a process from any page, starting afresh.
-            c => { if self.page != Page::Processes { self.filter.clear(); self.go_page(Page::Processes); } self.filter.push(c) }
+            // Typing finds a process from any page without a filter of its own, starting afresh.
+            c => { if !finds { self.filter.clear(); self.go_page(Page::Processes); } self.filter.push(c) }
         }
+        if self.page == Page::Services { self.scroll[5].0 = 0.0; self.scroll[5].1 = 0.0; return self.sort_services(); }
         self.scroll[0] = (0.0, 0.0, self.scroll[0].2);
         self.arrange(true);
     }
@@ -442,17 +525,20 @@ impl App {
             }
             return;
         }
+        if self.pop.is_some() { return self.pop_key(vk); }
         let page = (self.table.h / self.cv.px(ROW).max(1) - 1).max(1);
         match vk {
+            0x5D => self.menu_key(),
             0x44 if ctrl => self.act(Act::Deep),
             0x54 if ctrl => self.act(Act::Themes),
             0x09 if ctrl => self.next_page(shift),
             0xBC if ctrl => self.go_page(Page::Settings),
-            0x74 if self.page != Page::Processes => { self.tick(); if self.page == Page::Startup { self.load_startup(); } }
+            0x74 if !self.listing() => { self.tick(); if self.page == Page::Startup { self.load_startup(); } }
             _ if self.page == Page::Settings => self.settings_key(vk),
             _ if self.page == Page::Startup => self.startup_key(vk),
+            _ if self.page == Page::Services => self.services_key(vk),
             // Nothing below may reach the list while it is out of sight, End task least of all.
-            _ if self.page != Page::Processes => self.perf_key(vk),
+            _ if !self.listing() => self.perf_key(vk),
             0x31..=0x35 if ctrl && self.deep => self.act(Act::Tab(TABS[vk as usize - 0x31].0)),
             0x1B => self.act(Act::Filter),
             0x74 => { self.tick(); self.arrange(true); self.inspect(); }
@@ -463,7 +549,7 @@ impl App {
             0x24 => self.go(-100_000),
             0x23 => self.go(100_000),
             0x27 | 0x25 => if let Some((k, kids, open)) = self.row().map(|r| (r.key, r.kids, r.open)) {
-                if kids > 0 && open == (vk == 0x25) { self.twist(k) } else if vk == 0x27 && open { self.go(1) }
+                if kids > 0 && open == (vk == 0x25) { self.twist(k) } else if vk == 0x27 && open { self.go(1) } else if kids == 0 { self.slide(if vk == 0x27 { page } else { -page } * 4); }
             },
             0x2E => self.end_task(shift),
             _ => {}
@@ -480,10 +566,11 @@ impl App {
         let p = move |v: f32| (v * k1).round() as i32;
         let (title, bar, head, status) = (p(TITLE), p(BAR), p(HEAD), p(STATUS));
         let insp = if self.deep && self.page != Page::Settings { p(INSPECTOR).min(full.w / 2) } else { 0 };
-        let (rail, left, list) = (p(RAIL), full.w - insp, self.page == Page::Processes);
+        let (rail, left, list) = (p(RAIL), full.w - insp, self.listing());
         let wide = left - rail;
+        self.wide = wide;
         self.hits.clear();
-        (self.cards, self.body, self.starts.view) = (R::default(), R::default(), R::default());
+        (self.cards, self.body, self.starts.view, self.svcs.view) = (R::default(), R::default(), R::default(), R::default());
         self.table = if list { R::new(rail, title + bar + head, wide, full.h - title - bar - head - status) } else { R::default() };
         let tabs = title + p(if list { 96.0 } else { 54.0 });
         self.side = R::new(left + 1, tabs, (insp - 1).max(0), full.h - tabs - status);
@@ -495,17 +582,18 @@ impl App {
             self.draw_header(R::new(rail, title + bar, wide, head));
         } else {
             let r = R::new(rail, title + bar, wide, full.h - title - bar - status);
-            match self.page { Page::Settings => self.draw_settings(r), Page::Startup => self.draw_startup(r), _ => self.draw_perf(r) }
+            match self.page { Page::Settings => self.draw_settings(r), Page::Startup => self.draw_startup(r), Page::Services => self.draw_services(r), _ => self.draw_perf(r) }
         }
         self.draw_bar(R::new(rail, title, wide, bar));
         let rails = R::new(0, title, rail, full.h - title - status);
         self.draw_rail(rails);
         let panel = R::new(left, title, insp, full.h - title - status);
-        if insp > 0 { match self.page { Page::Processes => self.draw_inspector(panel), Page::Startup => self.draw_started(panel), _ => self.draw_more(panel) } }
+        if insp > 0 { match self.page { Page::Processes | Page::Details => self.draw_inspector(panel), Page::Startup => self.draw_started(panel), Page::Services => self.draw_served(panel), _ => self.draw_more(panel) } }
         self.draw_status(R::new(0, full.h - status, full.w, status));
         self.draw_title(R::new(0, 0, full.w, title));
         self.draw_rail_label(rails);
         if self.menu { self.draw_menu(); }
+        if self.pop.is_some() { self.draw_pop(); }
         if self.confirm.is_some() { self.draw_confirm(); }
         self.hot = self.at(self.mouse.0, self.mouse.1);
     }
@@ -577,54 +665,31 @@ impl App {
             self.button(x - p4, y, ic::STARTUP, if on == Some(false) { "Turn on" } else { "Turn off" }, "Enter", Act::StartTurn(None), on.is_some());
             return;
         }
+        if self.page == Page::Services {
+            let up = self.svc().is_some_and(|s| s.running());
+            let x = self.button(x - p4, y, ic::RESTART, "Restart", "", Act::Serve(Do::Restart), self.can_serve(Do::Restart));
+            let what = if up { Do::Stop } else { Do::Start };
+            self.button(x - p4, y, if up { ic::END } else { ic::PLAY }, if up { "Stop" } else { "Start" }, "", Act::Serve(what), self.can_serve(what));
+            return;
+        }
         let x = self.button(x - p4, y, if self.paused { ic::PLAY } else { ic::PAUSE }, if self.paused { "Resume" } else { "Pause" }, if r.w > p(700.0) { "Space" } else { "" }, Act::Pause, true);
-        if self.page != Page::Processes { return; }
+        if !self.listing() { return; }
         let on = self.row().is_some();
         self.button(x - p4, y, ic::END, "End task", if r.w > p(700.0) { "Del" } else { "" }, Act::End, on);
     }
 
-    fn cols(&self, r: R) -> Vec<(Col, R)> {
-        let mut x = r.right() - self.cv.px(10.0);
-        let mut out = vec![];
-        for (c, w) in [(Col::Io, 92.0), (Col::Mem, 92.0), (Col::Cpu, 72.0), (Col::Status, 112.0), (Col::Pid, 64.0)] {
-            if (c == Col::Pid && !self.deep) || (c == Col::Status && r.w < self.cv.px(540.0)) { continue; }
-            x -= self.cv.px(w);
-            out.push((c, R::new(x, r.y, self.cv.px(w), r.h)));
-        }
-        out.push((Col::Name, R::new(r.x, r.y, x - r.x, r.h)));
-        out
-    }
     fn draw_header(&mut self, r: R) {
-        let t = self.th();
-        let (p8, p12, p16) = (self.cv.px(8.0), self.cv.px(12.0), self.cv.px(16.0));
-        self.cv.fill(r, t.surface);
-        let io: f64 = self.sys.procs.values().map(|p| p.io_rate).sum();
-        for (c, cr) in self.cols(r) {
-            let hot = self.hit(cr, Act::Sort(c));
-            if hot { self.cv.fill(cr, t.surface_raised); }
-            let (name, total) = match c {
-                Col::Name => ("Name", String::new()),
-                Col::Pid => ("PID", String::new()),
-                Col::Status => ("Status", String::new()),
-                Col::Cpu => ("CPU", if self.sys.samples < 2 { "–".into() } else { format!("{:.0}%", self.sys.cpu) }),
-                Col::Mem => ("Memory", format!("{:.0}%", self.sys.mem)),
-                Col::Io => ("I/O", if self.sys.samples < 2 { "–".into() } else { rate(io) }),
-            };
-            let lo = R::new(cr.x + p8, cr.y + cr.h / 2, cr.w - p8 * 2, cr.h / 2 - self.cv.px(3.0));
-            let on = self.sort == c;
-            let ink = if on { t.accent_ink } else { t.ink_muted };
-            let arrow = if self.desc { ic::DOWN } else { ic::UP };
-            if matches!(c, Col::Name | Col::Status) {
-                let lo = if c == Col::Name { R::new(cr.x + p16, lo.y, lo.w - p16, lo.h) } else { lo };
-                let w = self.cv.text(F::Small, lo, ink, name);
-                if on { self.cv.icon(arrow, lo.x + w + p8 / 2, lo.y + (lo.h - p12) / 2, p12, ink); }
-            } else {
-                let w = self.cv.text_r(F::Small, lo, ink, name);
-                if on { self.cv.icon(arrow, lo.right() - w - p12 - p8 / 2, lo.y + (lo.h - p12) / 2, p12, ink); }
-                self.cv.text_r(F::NumBold, R::new(lo.x, cr.y + self.cv.px(4.0), lo.w, cr.h / 2 - self.cv.px(2.0)), t.ink, &total);
-            }
-        }
-        self.cv.fill(R::new(r.x, r.bottom() - 1, r.w, 1), t.line);
+        let (known, io): (_, f64) = (self.sys.samples > 1, self.sys.procs.values().map(|p| p.io_rate).sum());
+        let (cpu, mem, gpu) = (self.sys.cpu, self.sys.mem, self.gpu.as_ref().map(|g| (g.busy, g.procs.values().map(|p| p.mem).sum::<u64>())));
+        self.draw_head(if self.page == Page::Details { Table::Details } else { Table::Procs }, r, |c| match c {
+            Col::Cpu | Col::Io if !known => "–".into(),
+            Col::Cpu => format!("{cpu:.0}%"),
+            Col::Mem => format!("{mem:.0}%"),
+            Col::Io => rate(io),
+            Col::Gpu => gpu.map_or("–".into(), |g| format!("{:.0}%", g.0)),
+            Col::GpuMem => gpu.map_or("–".into(), |g| size(g.1)),
+            _ => String::new(),
+        });
     }
 
     fn draw_list(&mut self) {
@@ -648,6 +713,7 @@ impl App {
         self.lines = lines;
         self.cv.unclip(old);
         self.draw_scroll(0);
+        self.draw_slide(if self.page == Page::Details { Table::Details } else { Table::Procs }, v);
     }
     fn draw_group(&mut self, r: R, g: Group, n: usize) {
         let t = self.th();
@@ -669,25 +735,13 @@ impl App {
         let hot = self.hit(clip, Act::Row(k));
         let back = if sel { t.accent_soft } else if hot { t.surface_raised } else { t.surface };
         self.cv.fill(r, back);
-        let known = self.sys.samples > 1;
-        for (c, cr) in self.cols(r) {
-            let tr = R::new(cr.x + p8, cr.y, cr.w - p8 * 2, cr.h);
-            let num = |me: &mut App, level: usize, zero: bool, s: &str| {
-                if level > 0 { me.cv.fill(R::new(cr.x, cr.y, cr.w, cr.h), [t.heat_1, t.heat_2, t.heat_3, t.heat_4][level - 1]); }
-                me.cv.text_r(F::Num, tr, if level == 4 { t.on_heat } else if zero { t.ink_faint } else { t.ink }, s);
-            };
+        let flat = self.page == Page::Details;
+        let tb = if flat { Table::Details } else { Table::Procs };
+        let side = self.beside(tb, r);
+        for (c, cr) in self.cols(tb, r) {
             match c {
-                Col::Cpu => { let s = if known { pct(row.cpu) } else { "–".into() }; num(self, heat(row.cpu as f64, [0.5, 5.0, 15.0, 40.0]), row.cpu < 0.05, &s) }
-                Col::Mem => num(self, heat(row.mem as f64 / 1048576.0, [100.0, 500.0, 2000.0, 8000.0]), false, &size(row.mem)),
-                Col::Io => { let s = if known { rate(row.io) } else { "–".into() }; num(self, heat(row.io / 1048576.0, [0.1, 10.0, 100.0, 500.0]), row.io < 52428.0, &s) }
-                Col::Pid => { self.cv.text_r(F::Num, tr, t.ink_muted, &k.0.to_string()); }
-                Col::Status => match row.status {
-                    Status::Hung => { self.cv.text(F::Body, tr, t.danger, "Not responding"); }
-                    Status::Suspended => { self.cv.text(F::Body, tr, t.ink_muted, "Suspended"); }
-                    Status::None => {}
-                },
                 Col::Name => {
-                    let x = r.x + self.cv.px(10.0) + row.depth.min(8) * self.cv.px(18.0);
+                    let x = r.x + if flat { -self.cv.px(4.0) } else { self.cv.px(10.0) + row.depth.min(8) * self.cv.px(18.0) };
                     if row.kids > 0 {
                         let tw = R::new(x, r.y, self.cv.px(18.0), r.h);
                         let hot = self.hit(tw.and(self.table), Act::Twist(k));
@@ -697,15 +751,16 @@ impl App {
                     let x = x + self.cv.px(20.0);
                     self.draw_icon(k, x, r.y + (r.h - s) / 2, s);
                     let x = x + s + p8;
-                    let title = self.title(k);
+                    let title = self.called(k);
                     let mut w = self.cv.text(F::Body, R::new(x, r.y, cr.right() - x - p6, r.h), t.ink, &title);
                     if row.kids > 0 && !row.open { w += p6 + self.cv.text(F::Body, R::new(x + w + p6, r.y, cr.right() - x - w - p6 * 2, r.h), t.ink_muted, &format!("({})", row.kids + 1)); }
                     let rest = cr.right() - x - w - p12 - p6;
-                    if self.deep && rest > self.cv.px(48.0) {
+                    if self.deep && !flat && rest > self.cv.px(48.0) {
                         let exe = self.sys.procs.get(&k).map_or(String::new(), |p| p.exe.clone());
                         self.cv.text(F::Small, R::new(x + w + p12, r.y, rest, r.h), t.ink_muted, &exe);
                     }
                 }
+                _ => { let old = self.cv.clip(side); self.draw_cell(row, c, cr); self.cv.unclip(old); }
             }
         }
         if sel { self.cv.fill(R::new(r.x, r.y, p3, r.h), t.accent); }
@@ -755,6 +810,7 @@ impl App {
                 let n = self.sys.procs.len().saturating_sub(1);
                 let mut s = plural(n, "process", "processes");
                 if self.deep { s += &format!(", {}", plural(threads as usize, "thread", "threads")); }
+                if self.page == Page::Services { s = self.services_line(); }
                 if self.page == Page::Startup && self.starts.blind() { s = "Impact is only shown to an administrator. Settings can restart Saihai as one.".into(); }
                 if self.paused { s += ". Paused: Space resumes."; }
                 self.cv.text(F::Small, l, t.ink_muted, &s);
@@ -786,7 +842,7 @@ impl App {
         let t = self.th();
         let f = self.cv.full();
         let Some(c) = &self.confirm else { return };
-        let (title, body, yes, admin) = (c.title.clone(), c.body.clone(), c.yes, c.keys.is_empty());
+        let (title, body, yes, verb, mild) = (c.title.clone(), c.body.clone(), c.yes, c.verb, !matches!(c.what, What::End(..) | What::Serve(_, Do::Stop)));
         self.hits.clear();
         self.hit(f, Act::Shade);
         self.cv.dim(0, 140);
@@ -801,7 +857,7 @@ impl App {
         self.cv.text(F::Title, R::new(b.x + p20, b.y + p20, w - p20 * 2, self.cv.px(22.0)), t.ink, &title);
         for (i, l) in text.iter().enumerate() { self.cv.text(F::Body, R::new(b.x + p20, b.y + p20 + self.cv.px(30.0) + i as i32 * lh, w - p20 * 2, lh), t.ink_muted, l); }
         let mut x = b.right() - p20;
-        for (a, s, fill, ink, on) in [if admin { (Act::Yes, "Restart", t.accent, t.on_accent, yes) } else { (Act::Yes, "End task", t.danger_fill, t.on_danger, yes) }, (Act::No, "Cancel", t.surface_raised, t.ink, !yes)] {
+        for (a, s, fill, ink, on) in [if mild { (Act::Yes, verb, t.accent, t.on_accent, yes) } else { (Act::Yes, verb, t.danger_fill, t.on_danger, yes) }, (Act::No, "Cancel", t.surface_raised, t.ink, !yes)] {
             let bw = self.cv.width(F::Bold, s) + p20 * 2;
             x -= bw;
             let r = R::new(x, b.bottom() - p20 - bh, bw, bh);
@@ -827,7 +883,7 @@ impl App {
         let t = self.th();
         match s {
             None => It::Say(Some((ic::SHIELD_CHECK, t.ink_faint)), "Checking the signature…".into()),
-            Some(Signed::By(n)) => It::Say(Some((ic::SHIELD_CHECK, t.ok)), format!("Signed by {n}.")),
+            Some(Signed::By(n)) => It::Say(Some((ic::SHIELD_CHECK, t.ok)), format!("Signed by {}.", n.trim_end_matches('.'))),
             Some(Signed::Bad(n)) => It::Say(Some((ic::WARN, t.danger)), format!("Claims to be signed by {n}, but the signature does not check out.")),
             Some(Signed::No) => It::Say(Some((ic::WARN, t.warn)), "Not signed, so nothing proves who made it.".into()),
             Some(Signed::Unknown) => It::Say(Some((ic::SHIELD_CHECK, t.ink_faint)), "The signature could not be checked.".into()),
@@ -884,7 +940,7 @@ impl App {
                     for l in self.cv.wrap(F::Body, s, w - pad, 4) { self.cv.text(F::Body, R::new(x + pad, y, w - pad, lh), t.ink, &l); y += lh; }
                     y += p(6.0);
                 }
-                It::Note(s) => { for l in self.cv.wrap(F::Body, s, w, 6) { self.cv.text(F::Body, R::new(x, y + p(4.0), w, lh), t.ink_muted, &l); y += lh; } y += p8; }
+                It::Note(s) => { for l in self.cv.wrap(F::Body, s, w, 30) { self.cv.text(F::Body, R::new(x, y + p(4.0), w, lh), t.ink_muted, &l); y += lh; } y += p8; }
                 It::Figures => {
                     let Some(pr) = self.sys.procs.get(&k) else { continue };
                     let f = [("CPU", if self.sys.samples < 2 { "–".into() } else { pct(pr.cpu) }), ("Memory", size(pr.mem)), ("Threads", commas(pr.threads as u64)), ("Handles", commas(pr.handles as u64))];
@@ -1093,7 +1149,8 @@ mod tests {
         a.key(0x23, false, false);
         let sel = a.sel;
         a.key(0x09, true, true);
-        assert!(a.page == Page::Startup, "Ctrl+Shift+Tab goes back round");
+        assert!(a.page == Page::Services, "Ctrl+Shift+Tab goes back round");
+        a.go_page(Page::Startup);
         a.render();
         let on = |a: &App| a.starts.list.iter().map(|e| e.on).collect::<Vec<_>>();
         let was = on(&a);
@@ -1104,10 +1161,116 @@ mod tests {
         a.key(0x20, false, false);
         a.typed(' ');
         assert!(on(&a)[0] != was[0] && on(&a)[1..] == was[1..] && !a.paused);
-        a.act(Act::StartSort(Scol::Now));
+        a.sort_by(Table::Startup, Col::Now);
         assert_eq!(a.starts.list[0].title, "Web Browser", "the one using most memory");
-        a.key(0x09, true, false);
+        for _ in 0..3 { a.key(0x09, true, false); }
         assert!(a.page == Page::Processes);
+    }
+    #[test]
+    fn columns_come_go_grow_and_move() {
+        let mut a = App::new(1.0);
+        a.cv.resize(1200, 600);
+        crate::demo::fill(&mut a);
+        a.render();
+        let t = Table::Procs;
+        let seen = |a: &App| a.cols(t, R::new(a.rail(), 0, a.wide, 1));
+        let names = |a: &App| seen(a).iter().map(|c| c.0).collect::<Vec<_>>();
+        let place = |a: &App, c| seen(a).iter().find(|x| x.0 == c).unwrap().1;
+        let was = names(&a);
+        assert!(!was.contains(&Col::Gpu));
+        // A right click on the header, then the GPU line.
+        let head = TITLE as i32 + BAR as i32 + 30;
+        a.mouse_right(place(&a, Col::Cpu).x + 20, head);
+        a.render();
+        a.act(Act::Toggle(t, Col::Gpu));
+        assert!(a.pop.is_some() && names(&a).contains(&Col::Gpu));
+        a.key(0x1B, false, false);
+        a.key(0x44, true, false);
+        a.cv.resize(1600, 600);
+        a.render();
+        assert!(names(&a).contains(&Col::Pid) && names(&a).contains(&Col::Gpu), "Deep only adds");
+        a.key(0x44, true, false);
+        a.cv.resize(1200, 600);
+        a.render();
+        // Dragging an edge: it follows the pointer, and the table fills the window again afterwards.
+        let r = place(&a, Col::Cpu);
+        a.mouse_move(r.right() - 1, head);
+        a.mouse_down(r.right() - 1, head, false);
+        a.mouse_move(r.right() + 39, head);
+        assert_eq!((place(&a, Col::Cpu).x, place(&a, Col::Cpu).w), (r.x, r.w + 40));
+        a.mouse_up(r.right() + 39, head);
+        assert_eq!((place(&a, Col::Cpu).w, place(&a, Col::Gpu).right()), (r.w + 40, a.rail() + a.wide - 10));
+        // Dragging a column past its neighbour moves it; a plain click sorts.
+        a.render();
+        let (cpu, mem) = (place(&a, Col::Cpu), place(&a, Col::Mem));
+        a.mouse_down(cpu.x + 20, head, false);
+        a.mouse_move(mem.right() - 10, head);
+        a.mouse_up(mem.right() - 10, head);
+        assert!(place(&a, Col::Cpu).x > place(&a, Col::Mem).x && a.grid(t).sort == Col::Mem);
+        a.render();
+        let x = place(&a, Col::Cpu).x + 20;
+        a.mouse_down(x, head, false);
+        a.mouse_up(x, head);
+        assert_eq!(a.grid(t).sort, Col::Cpu);
+        // All of it survives a restart; nonsense does not.
+        let g = Grid::load(t, &a.grid(t).save());
+        assert_eq!(g.save(), a.grid(t).save());
+        assert_eq!(Grid::load(t, "x").save(), Grid::new(t).save());
+        assert!(Grid::load(t, "On,1,NaN;Cpu:99999;Cpu:50;Impact:90;Mem:nan").save().ends_with(",1,0;Cpu:1200"));
+        a.act(Act::Reset(t));
+        assert_eq!(names(&a), was);
+    }
+    #[test]
+    fn a_wide_table_slides_under_its_names() {
+        let mut a = App::new(1.0);
+        a.cv.resize(800, 600);
+        crate::demo::fill(&mut a);
+        a.go_page(Page::Details);
+        for c in [Col::Path, Col::Cmd, Col::Threads] { a.act(Act::Toggle(Table::Details, c)); }
+        a.render();
+        let first = |a: &App| { let c = a.cols(Table::Details, R::new(a.rail(), 0, a.wide, 1)); (c[0].1.x, c.last().unwrap().1.x) };
+        let was = first(&a);
+        a.wheel_side(2.0);
+        assert!(first(&a).0 < was.0 && first(&a).1 == was.1);
+        a.wheel_side(-99.0);
+        assert_eq!(first(&a), was);
+        a.render();
+    }
+    #[test]
+    fn details_are_flat_and_end_one_process() {
+        let mut a = App::new(1.0);
+        a.cv.resize(948, 600);
+        crate::demo::fill(&mut a);
+        let k = a.sys.by_pid()[&2010];
+        a.select(k);
+        a.act(Act::Go(Page::Details));
+        assert_eq!(a.lines.len(), a.sys.procs.len() - 1);
+        assert_eq!(a.row().unwrap().key, k);
+        a.act(Act::Go(Page::Processes));
+        assert!(a.row().is_some_and(|r| r.depth == 1), "its parent was opened");
+        let root = a.sys.by_pid()[&4];
+        a.act(Act::Go(Page::Details));
+        a.select(root);
+        a.key(0x2E, false, false);
+        assert!(matches!(&a.confirm, Some(Confirm { what: What::End(k, _), .. }) if k.len() == 1));
+    }
+    #[test]
+    fn stopping_a_service_asks_and_names_what_goes_with_it() {
+        let mut a = App::new(1.0);
+        a.cv.resize(948, 600);
+        crate::demo::fill(&mut a);
+        crate::demo::services(&mut a);
+        a.go_page(Page::Services);
+        for c in "sound m".chars() { a.typed(c); }
+        a.render();
+        a.key(0x28, false, false);
+        assert_eq!(a.svc().unwrap().title, "Sound Mixer");
+        a.act(Act::Serve(Do::Start));
+        assert!(a.confirm.is_none(), "it runs already");
+        a.act(Act::Serve(Do::Stop));
+        assert!(a.confirm.as_ref().is_some_and(|c| !c.yes && c.body.contains("Sound Effects")));
+        a.key(0x0D, false, false);
+        assert!(a.confirm.is_none() && a.svc().unwrap().running());
     }
     #[test]
     fn ending_windows_processes_asks_first_and_enter_means_cancel() {

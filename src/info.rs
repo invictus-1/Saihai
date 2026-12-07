@@ -39,9 +39,20 @@ pub fn open(k: Key, access: u32) -> Option<Handle> {
     }
 }
 fn image_path(k: Key) -> Option<String> {
-    let h = open(k, 0)?;
+    let Some(h) = open(k, 0) else { return closed_path(k.0) };
     let (mut b, mut n) = ([0u16; 1024], 1024);
     (unsafe { QueryFullProcessImageNameW(h.0, 0, b.as_mut_ptr(), &mut n) } != 0).then(|| utf(&b[..n as usize]))
+}
+/// The same for a process that may not be opened without administrator rights: Windows tells it by PID.
+fn closed_path(pid: u32) -> Option<String> {
+    #[repr(C)]
+    struct Ask { pid: usize, len: u16, max: u16, text: *mut u16 }
+    static DRIVES: std::sync::OnceLock<Vec<(String, String)>> = std::sync::OnceLock::new();
+    let mut b = [0u16; 1024];
+    let mut a = Ask { pid: pid as usize, len: 0, max: 2046, text: b.as_mut_ptr() };
+    if pid < 8 || unsafe { NtQuerySystemInformation(88, &mut a as *mut _ as *mut _, size_of::<Ask>() as u32, null_mut()) } < 0 { return None; }
+    let s = utf(&b[..(a.len as usize / 2).min(1023)]);
+    DRIVES.get_or_init(drives).iter().find_map(|(dev, d)| s.strip_prefix(dev.as_str()).map(|rest| format!("{d}{rest}")))
 }
 
 #[derive(Default, Clone)]
@@ -126,12 +137,16 @@ fn services() -> HashMap<u32, Vec<String>> {
 }
 
 /// A name message with an empty title only brings an icon.
-pub struct Name { pub key: Key, pub title: String, pub path: String, pub services: Vec<String>, pub icon: Option<Arc<Icon>> }
+pub struct Name { pub key: Key, pub title: String, pub path: String, pub file: String, pub company: String, pub services: Vec<String>, pub icon: Option<Arc<Icon>> }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum Tab { Overview, Threads, Modules, Handles, Network }
 #[derive(Default, Clone)]
 pub struct Facts { pub path: String, pub cmd: String, pub file: FileInfo, pub user: String, pub integrity: &'static str, pub elevated: Option<bool>, pub arch: &'static str }
+/// What the Details columns show and only the process itself can tell.
+#[derive(Default, Clone)]
+pub struct Own { pub cmd: String, pub user: String, pub arch: &'static str, pub admin: Option<bool> }
+pub fn own(k: Key) -> Own { let mut f = Facts::default(); ask_process(k, &mut f); Own { cmd: f.cmd, user: f.user, arch: f.arch, admin: f.elevated } }
 pub struct Module { pub name: String, pub dir: String, pub size: u32, pub windows: bool }
 pub struct Obj { pub kind: &'static str, pub name: String, pub dir: String }
 pub struct Conn { pub udp: bool, pub local: String, pub remote: String, pub state: &'static str }
@@ -147,6 +162,11 @@ pub enum Msg {
     Handles(Key, Option<(Vec<Obj>, usize)>),
     Network(Key, Vec<Conn>),
     Perf(Vec<crate::perf::Dev>),
+    Gpu(crate::gpu::Gpus),
+    Own(Vec<(Key, Own)>),
+    Services(Vec<crate::services::Svc>),
+    /// What went wrong when changing a service, if anything.
+    Served(&'static str),
     /// What came of turning the Task Manager switch.
     Replaced(&'static str),
     /// Whether Saihai was started again as administrator.
@@ -160,8 +180,8 @@ pub enum Msg {
 pub enum Ask { Names(Vec<(Key, String)>, i32), Detail(Key, Tab, Vec<u32>) }
 pub const WM_DATA: u32 = WM_APP + 1;
 
-/// Three workers: names and icons, Deep details, and the Performance page's hardware.
-pub struct Workers { names: mpsc::Sender<Ask>, detail: mpsc::Sender<Ask>, perf: mpsc::Sender<crate::perf::Ask>, tx: mpsc::Sender<Msg>, hwnd: usize, pub rx: mpsc::Receiver<Msg> }
+/// Four workers: names and icons, Deep details, the Performance page's hardware, and GPU use by process.
+pub struct Workers { names: mpsc::Sender<Ask>, detail: mpsc::Sender<Ask>, perf: mpsc::Sender<crate::perf::Ask>, gpu: mpsc::Sender<()>, tx: mpsc::Sender<Msg>, hwnd: usize, pub rx: mpsc::Receiver<Msg> }
 type Files = HashMap<String, (FileInfo, Option<Arc<Icon>>)>;
 
 impl Workers {
@@ -188,13 +208,16 @@ impl Workers {
         };
         let (own, to) = (tx.clone(), hwnd as usize);
         let perf = crate::perf::start(move |d| { let _ = own.send(Msg::Perf(d)); unsafe { PostMessageW(to as HWND, WM_DATA, 0, 0); } });
-        Workers { names: spawn(tx.clone()), detail: spawn(tx.clone()), perf, tx, hwnd: to, rx }
+        let own = tx.clone();
+        let gpu = crate::gpu::start(move |g| { let _ = own.send(Msg::Gpu(g)); unsafe { PostMessageW(to as HWND, WM_DATA, 0, 0); } });
+        Workers { names: spawn(tx.clone()), detail: spawn(tx.clone()), perf, gpu, tx, hwnd: to, rx }
     }
     /// Runs something slow once, on a thread of its own.
     pub fn later(&self, f: impl FnOnce() -> Msg + Send + 'static) {
         let (tx, hwnd) = (self.tx.clone(), self.hwnd);
         let _ = std::thread::Builder::new().spawn(move || { let _ = tx.send(f()); unsafe { PostMessageW(hwnd as HWND, WM_DATA, 0, 0); } });
     }
+    pub fn gpu(&self) { let _ = self.gpu.send(()); }
     pub fn perf(&self, a: crate::perf::Ask) { let _ = self.perf.send(a); }
     pub fn ask(&self, a: Ask) { let _ = match a { Ask::Names(..) => self.names.send(a), _ => self.detail.send(a) }; }
 }
@@ -213,16 +236,18 @@ fn names(v: Vec<(Key, String)>, size: i32, files: &mut Files, send: &dyn Fn(Msg)
         } else {
             f.as_ref().map(|f| f.0.desc.clone()).filter(|d| !d.is_empty()).unwrap_or(stem)
         };
+        let company = f.as_ref().map_or(String::new(), |f| f.0.company.clone());
         let icon = f.and_then(|f| f.1).filter(|i| i.size == size);
         let low = path.as_ref().map_or(String::new(), |p| p.to_lowercase());
+        let file = path.clone().unwrap_or_default();
         if let (None, Some(p)) = (&icon, path) { later.push((key, p)); }
-        Name { key, title, path: low, services, icon }
+        Name { key, title, path: low, file, company, services, icon }
     }).collect();
     send(Msg::Names(batch));
     let icons: Vec<Name> = later.into_iter().filter_map(|(key, p)| {
         let e = files.get_mut(&p)?;
         if e.1.as_ref().map_or(true, |i| i.size != size) { e.1 = file_icon(&p, size).map(Arc::new); }
-        Some(Name { key, title: String::new(), path: String::new(), services: vec![], icon: Some(e.1.clone()?) })
+        Some(Name { key, title: String::new(), path: String::new(), file: String::new(), company: String::new(), services: vec![], icon: Some(e.1.clone()?) })
     }).collect();
     if !icons.is_empty() { send(Msg::Names(icons)); }
 }
@@ -268,14 +293,19 @@ unsafe fn ustr(p: *const u8) -> String {
 fn facts(k: Key) -> Facts {
     let mut f = Facts { path: image_path(k).unwrap_or_default(), ..Default::default() };
     if !f.path.is_empty() { f.file = file_info(&f.path); }
-    let Some(h) = open(k, 0) else { return f };
+    ask_process(k, &mut f);
+    f
+}
+/// Fills in what the process itself can tell.
+fn ask_process(k: Key, f: &mut Facts) {
+    let Some(h) = open(k, 0) else { return };
     unsafe {
         let mut b = vec![0u64; 9 << 10];
         if NtQueryInformationProcess(h.0, 60, b.as_mut_ptr() as *mut _, (b.len() * 8) as u32, null_mut()) >= 0 { f.cmd = ustr(b.as_ptr() as *const u8); }
         let (mut pm, mut nm) = (0, 0);
         if IsWow64Process2(h.0, &mut pm, &mut nm) != 0 { f.arch = if pm == 0x14c { "32-bit" } else { "64-bit" }; }
         let mut t = null_mut();
-        if OpenProcessToken(h.0, TOKEN_QUERY, &mut t) == 0 { return f; }
+        if OpenProcessToken(h.0, TOKEN_QUERY, &mut t) == 0 { return; }
         let t = Handle(t);
         let mut b = [0u64; 64];
         let q = |c, b: &mut [u64; 64]| { let mut n = 0; GetTokenInformation(t.0, c, b.as_mut_ptr() as *mut _, if c == TokenElevation { 4 } else { 512 }, &mut n) != 0 };
@@ -290,7 +320,6 @@ fn facts(k: Key) -> Facts {
             if LookupAccountSidW(null(), (*(b.as_ptr() as *const TOKEN_USER)).User.Sid, nm.as_mut_ptr(), &mut a, dm.as_mut_ptr(), &mut d, &mut u) != 0 { f.user = utf(&nm); }
         }
     }
-    f
 }
 
 /// Each module's path, base address and size.
@@ -477,6 +506,14 @@ pub fn end(keys: &[Key]) -> (usize, Option<&'static str>) {
     (n, why)
 }
 
+pub fn set_priority(k: Key, class: u32) -> bool { open(k, PROCESS_SET_INFORMATION).is_some_and(|h| unsafe { SetPriorityClass(h.0, class) } != 0) }
+/// Opens the folder with the file chosen in it.
+pub fn show_file(path: &str) {
+    use std::os::windows::process::CommandExt;
+    if path.contains('"') { return; } // no real path has one
+    let _ = std::process::Command::new(win_dir() + "explorer.exe").raw_arg(format!("/select,\"{path}\"")).spawn();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -484,6 +521,11 @@ mod tests {
         let mut s = Sys::default();
         s.refresh(None);
         s.by_pid()[&pid]
+    }
+    #[test]
+    fn paths_of_closed_processes() {
+        assert_eq!(closed_path(std::process::id()).map(|p| p.to_lowercase()), std::env::current_exe().ok().map(|p| p.to_string_lossy().to_lowercase()));
+        assert_eq!(closed_path(4), None);
     }
     #[test]
     fn own_details() {
@@ -511,6 +553,7 @@ mod tests {
     #[test]
     fn ends_a_child() {
         let mut c = std::process::Command::new("ping").args(["-n", "30", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+        assert!(set_priority(find(c.id()), BELOW_NORMAL_PRIORITY_CLASS));
         assert_eq!(end(&[find(c.id())]).0, 1);
         assert_eq!(c.wait().unwrap().code(), Some(1));
     }

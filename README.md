@@ -31,6 +31,12 @@ A *saihai* (采配) is the baton a Japanese commander used to direct troops.
 
 Apps, background and Windows processes are grouped, and the cells that use the most light up. Type to filter, press Del to end a task. Saihai asks first before it ends part of Windows or more than one program at once.
 
+### Shows the columns you want
+
+Right-click a column title to choose columns, GPU and GPU memory among them. Drag an edge to resize a column, double-click it to fit, or drag a title to move the column. Every table works this way and remembers its layout.
+
+![The process list with GPU columns and the column menu open](docs/columns.png)
+
 ### Goes deep when you ask
 
 Ctrl+D turns on **Deep mode**. The list stays as it was, and a panel opens beside it. It tells you in plain words who started a program, who it runs as and who signed it, then lists its threads, modules, handles and connections.
@@ -62,6 +68,16 @@ The Startup apps page lists everything that starts when you sign in, who made it
 ![Startup apps in Deep mode, with a panel about the chosen app](docs/startup-deep.png)
 
 Windows only shows the impact on your last sign-in to an administrator. Settings can restart Saihai as one.
+
+### Lists every process and service
+
+The Details page shows each process on its own line, with up to 31 columns and a right-click menu for priority, file location and properties.
+
+![The Details page](docs/details.png)
+
+The Services page starts, stops and restarts Windows' services. Before it stops one, it tells you which others stop with it. Deep mode adds what a service is for and what it needs.
+
+![The Services page in Deep mode, with a panel about the chosen service](docs/services-deep.png)
 
 ### Takes Task Manager's place, if you want
 
@@ -105,7 +121,7 @@ Measured on one fast desktop PC with a 4K screen and about 570 processes. Yours 
 | Ready for typing after | about 100 ms |
 | CPU while open | about 2% of one core |
 | Memory | about 13 MB, 16 MB on the Performance page |
-| Program size | 1.2 MB, one file |
+| Program size | 1.4 MB, one file |
 
 It is written in Rust and draws its own window, without a browser engine or the GPU. `saihai.exe --bench` measures it on your PC.
 
@@ -113,8 +129,8 @@ It is written in Rust and draws its own window, without a browser engine or the 
 
 **This is an early build.** Everything above works. These are still missing:
 
-- App history, Users, Details and Services pages. Until then, Settings has a button that opens Windows' Task Manager.
-- Network and GPU use per process
+- App history and Users pages. Until then, Settings has a button that opens Windows' Task Manager.
+- Network use per process. Windows only tells that to an administrator.
 - Screen reader support: the window is drawn by the app and does not describe itself to Windows yet
 
 ## Keys
@@ -123,13 +139,15 @@ It is written in Rust and draws its own window, without a browser engine or the 
 |---|---|
 | Ctrl+Tab, Ctrl+Shift+Tab | Next and previous page |
 | Ctrl+, | Settings |
-| Type | Filter the process list, from any page |
+| Type | Filter processes or services. From other pages it goes to the process list |
 | Esc | Clear the filter |
 | Space | Pause or resume |
 | Arrows, Page Up/Down, Home, End | Move; Right and Left open and close a row. On Performance, Up and Down pick a device |
 | Enter or Space | On Startup apps: turn the chosen one on or off |
-| Del | End task |
+| Del | End task. On Details, only that one process |
 | Shift+Del | End the whole tree |
+| Menu key, Shift+F10 | The row's menu, with the column chooser |
+| Shift+wheel | Scroll a wide table sideways |
 | Ctrl+D | Deep mode |
 | Ctrl+1 to Ctrl+5 | Inspector tabs |
 | Ctrl+T | Themes |
@@ -158,7 +176,7 @@ Needs Rust and the Visual Studio C++ build tools.
 cargo build --release
 ```
 
-- `saihai.exe --bench [--deep] [--perf]` opens a window, prints how long that took, then measures drawing and idle cost. `--perf` measures the Performance page.
+- `saihai.exe --bench [--deep] [--perf] [--gpu]` opens a window, prints how long that took, then measures drawing and idle cost. `--perf` measures the Performance page, `--gpu` the list with GPU columns.
 - `saihai.exe --shot <folder> --demo` draws every view to PNG files with invented data. Without `--demo` it uses your real processes, so do not share those.
 
 ## Design

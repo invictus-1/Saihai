@@ -52,4 +52,4 @@ Every Task Manager key keeps its meaning, so nobody relearns anything. Deep adds
 - Every action in a menu or the command bar shows its key, in the menu's `kbd` slot or the button's hint.
 - Tab order follows the window: filter, rail, command bar, table, inspector, status bar. Inside a table the arrows move, not Tab.
 - A destructive key always meets a confirm dialog when it would end a tree, more than one program, or a part of Windows. Cancel has the focus, so Enter alone never ends anything.
-- Nothing is reachable only by mouse. Column resize, reorder and the column chooser all have keys in the header's menu.
+- Nothing is reachable only by mouse. The row's menu (Menu key or Shift+F10) opens the column chooser. Resizing and reordering columns still need a mouse.

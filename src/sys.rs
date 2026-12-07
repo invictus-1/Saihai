@@ -5,7 +5,7 @@ use std::{
     ffi::c_void,
     ptr::null_mut,
 };
-use windows_sys::Win32::{Foundation::*, Graphics::Dwm::*, System::SystemInformation::*, UI::WindowsAndMessaging::*};
+use windows_sys::Win32::{Foundation::*, Graphics::Dwm::*, System::{SystemInformation::*, Time::*}, UI::WindowsAndMessaging::*};
 
 #[link(name = "ntdll", kind = "raw-dylib")]
 extern "system" {
@@ -23,6 +23,10 @@ pub enum Group { App, Background, Windows }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Status { None, Suspended, Hung }
 
+/// What Windows says about each process that only the Details page shows. Sizes are in bytes.
+#[derive(Clone, Copy, Default)]
+pub struct More { pub ws: u64, pub peak: u64, pub commit: u64, pub paged: u64, pub nonpaged: u64, pub faults: u32, pub read: u64, pub written: u64, pub priority: i32, pub session: u32 }
+
 #[derive(Clone)]
 pub struct Proc {
     pub key: Key,
@@ -36,6 +40,7 @@ pub struct Proc {
     pub threads: u32,
     pub handles: u32,
     pub status: Status,
+    pub more: More,
     pub hist: VecDeque<f32>,
 }
 #[derive(Clone)]
@@ -61,6 +66,16 @@ pub fn now() -> i64 {
         let mut f = std::mem::zeroed();
         GetSystemTimePreciseAsFileTime(&mut f);
         (f.dwHighDateTime as i64) << 32 | f.dwLowDateTime as i64
+    }
+}
+/// A Windows time as local date and time.
+pub fn clock(t: i64) -> String {
+    unsafe {
+        let f = FILETIME { dwLowDateTime: t as u32, dwHighDateTime: (t >> 32) as u32 };
+        let (mut u, mut l): (SYSTEMTIME, SYSTEMTIME) = std::mem::zeroed();
+        FileTimeToSystemTime(&f, &mut u);
+        SystemTimeToTzSpecificLocalTime(std::ptr::null(), &u, &mut l);
+        format!("{}-{:02}-{:02} {:02}:{:02}", l.wYear, l.wMonth, l.wDay, l.wHour, l.wMinute)
     }
 }
 unsafe fn rd<T: Copy>(p: *const u8, o: usize) -> T { (p.add(o) as *const T).read_unaligned() }
@@ -134,7 +149,7 @@ impl Sys {
                     let s: *const u16 = rd(p, 64);
                     let exe = if key.0 == 0 { "Idle".into() } else if len == 0 || s.is_null() { "System".into() } else { String::from_utf16_lossy(std::slice::from_raw_parts(s, len)) };
                     // A process seen starting has used all its CPU time since the last sample.
-                    Proc { key, ppid: rd::<usize>(p, 88) as u32, exe, cpu_time: if first { cpu_time } else { 0 }, io: if first { io } else { 0 }, cpu: 0.0, mem: 0, io_rate: 0.0, threads: 0, handles: 0, status, hist: VecDeque::new() }
+                    Proc { key, ppid: rd::<usize>(p, 88) as u32, exe, cpu_time: if first { cpu_time } else { 0 }, io: if first { io } else { 0 }, cpu: 0.0, mem: 0, io_rate: 0.0, threads: 0, handles: 0, status, more: More::default(), hist: VecDeque::new() }
                 });
                 if !first {
                     e.cpu = ((cpu_time - e.cpu_time) as f32 * share).clamp(0.0, 100.0);
@@ -148,6 +163,7 @@ impl Sys {
                 e.threads = nthreads;
                 e.handles = rd(p, 96);
                 e.status = status;
+                e.more = More { ws: rd(p, 144), peak: rd(p, 136), commit: rd(p, 200), paged: rd(p, 160), nonpaged: rd(p, 176), faults: rd(p, 128), read: rd(p, 232), written: rd(p, 240), priority: rd(p, 72), session: rd(p, 100) };
                 if watch == Some(key) {
                     let prev: HashMap<u32, i64> = self.threads.iter().map(|t| (t.tid, t.time)).collect();
                     self.threads = threads.iter().map(|t| {
@@ -244,6 +260,7 @@ mod tests {
         s.refresh(Some(me));
         let p = &s.procs[&me];
         assert!(p.mem > 200_000 && p.mem < 1 << 30, "memory {}", p.mem);
+        assert!(p.more.ws >= p.mem / 2 && p.more.peak >= p.more.ws && p.more.commit > 200_000 && (1..=15).contains(&p.more.priority), "the same process, seen another way");
         assert!(p.cpu * s.ncpu > 30.0, "a busy loop should show, got {}", p.cpu);
         assert!(p.threads > 0 && p.threads as usize == s.threads.len());
         assert!(s.threads.iter().map(|t| t.cpu).sum::<f32>() * s.ncpu > 30.0);

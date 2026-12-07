@@ -30,9 +30,9 @@ pub fn fill(a: &mut App) {
         let key = (pid, start + pid as i64);
         let hist = (0..60).map(|i| (cpu * (0.75 + 0.2 * (i as f32 * 0.6 + pid as f32).sin() + 0.12 * (i as f32 * 1.9).cos())).max(0.0)).collect();
         let status = match pid { 2300 => Status::Hung, 2400 => Status::Suspended, _ => Status::None };
-        a.sys.procs.insert(key, Proc { key, ppid, exe: exe.into(), cpu_time: 0, io: 0, cpu, mem: mem * MB, io_rate: io * MB as f64, threads, handles, status, hist });
+        a.sys.procs.insert(key, Proc { key, ppid, exe: exe.into(), cpu_time: 0, io: 0, cpu, mem: mem * MB, io_rate: io * MB as f64, threads, handles, status, hist, more: More { ws: mem * MB * 5 / 4, peak: mem * MB * 3 / 2, commit: mem * MB * 11 / 10, paged: MB / 3, nonpaged: MB / 20, faults: pid * 37, read: mem * MB / 2, written: mem * MB / 9, priority: if pid == 1200 { 13 } else { 8 }, session: (pid >= 1200) as u32 } });
         if window { a.sys.apps.insert(pid, status == Status::Hung); }
-        a.names.insert(key, Named { title: title.into(), path: format!("c:\\program files\\{}\\{exe}", title.to_lowercase()), services: if pid == 940 { vec!["DHCP Client".into(), "Event Log".into()] } else { vec![] }, icon: None });
+        a.names.insert(key, Named { title: title.into(), path: format!("c:\\program files\\{}\\{exe}", title.to_lowercase()), file: format!("C:\\Program Files\\{title}\\{exe}"), company: if pid < 2000 { "Microsoft Corporation" } else { "Example Software" }.into(), own: Some(Own { cmd: format!("\"C:\\Program Files\\{title}\\{exe}\""), user: if pid < 1300 { "SYSTEM" } else { "sample" }.into(), arch: if pid == 3100 { "32-bit" } else { "64-bit" }, admin: Some(pid < 1300) }), services: if pid == 940 { vec!["DHCP Client".into(), "Event Log".into()] } else { vec![] }, icon: None, ..Default::default() });
     }
     (a.sys.cpu, a.sys.mem, a.sys.samples) = (53.0, 41.0, 9);
     a.arrange(true);
@@ -62,6 +62,30 @@ pub fn inspect(a: &mut App) {
         network: Some(vec![conn(false, "192.0.2.10:50112", "198.51.100.7:443", "Connected"), conn(false, "192.0.2.10:50140", "203.0.113.25:443", "Connected"), conn(true, "0.0.0.0:5353", "", "Listening")]),
         ..Default::default()
     };
+}
+
+/// GPU use for the invented processes.
+pub fn gpu(a: &mut App) {
+    use crate::gpu::{Gpus, Use};
+    let list = [(1200, 4.2, 310, "3D"), (2000, 0.6, 120, "3D"), (2010, 8.4, 540, "Video decode"), (2100, 0.3, 96, "3D"), (2300, 22.7, 2300, "3D"), (2200, 0.0, 18, "")];
+    a.gpu = Some(Gpus { busy: 31.0, procs: list.into_iter().map(|(pid, busy, mem, e)| (pid, Use { busy, engine: e.into(), mem: mem * MB })).collect() });
+    a.arrange(true);
+}
+
+/// Invented services.
+pub fn services(a: &mut App) {
+    use crate::services::Svc;
+    let s = |name: &str, title: &str, pid, starts, needs: &[&str], about: &str| Svc { name: name.into(), title: title.into(), pid, state: if pid == 0 { 1 } else { 4 }, stoppable: name != "BaseCalls", starts, group: if pid == 940 { "LocalServices" } else { "" }.into(), about: about.into(), path: format!("C:\\Program Files\\Example\\{name}.exe"), user: "LocalSystem".into(), needs: needs.iter().map(|n| n.to_string()).collect(), known: true };
+    a.got_services(vec![
+        s("BaseCalls", "Base Calls", 900, "Automatic", &[], "Lets programs on this PC call each other. Almost everything needs it."),
+        s("SoundMixer", "Sound Mixer", 940, "Automatic", &["BaseCalls"], "Mixes the sound of all programs. Without it, the PC is silent."),
+        s("SoundEffects", "Sound Effects", 940, "Automatic, delayed", &["SoundMixer"], "Adds effects to sound."),
+        s("PrintQueue", "Print Queue", 3200, "Automatic", &["BaseCalls"], "Keeps documents in order until the printer is ready for them."),
+        s("UpdateCheck", "Update Check", 0, "When needed", &["BaseCalls"], "Looks for updates and installs them."),
+        s("FileSync", "File Sync Helper", 3000, "Manual", &["BaseCalls"], "Keeps files the same on all your devices."),
+        s("FaxLine", "Fax Line", 0, "Manual", &["PrintQueue"], "Sends and receives faxes."),
+        s("RemoteKeys", "Remote Keys", 0, "Disabled", &[], "Lets other PCs change this PC's settings."),
+    ]);
 }
 
 /// Invented startup apps. Some of them are the invented processes above.
