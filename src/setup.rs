@@ -57,7 +57,7 @@ fn close_open() {
         for i in 0..60 {
             let h = replace::open_window();
             if h.is_null() { return; }
-            if i == 0 { PostMessageW(h, WM_CLOSE, 0, 0); }
+            if i == 0 { PostMessageW(h, WM_CLOSE, crate::QUIT, 0); }
             Sleep(50);
         }
     }

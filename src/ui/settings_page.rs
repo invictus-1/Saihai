@@ -3,8 +3,8 @@ use super::*;
 use crate::replace::{self, State};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Set { Replace, Original, Admin, Gb, /** CPU, memory or GPU memory, side by side. */ Exact(usize), Theme }
-const ROWS: [Set; 8] = [Set::Replace, Set::Original, Set::Admin, Set::Gb, Set::Exact(0), Set::Exact(1), Set::Exact(2), Set::Theme];
+pub enum Set { Replace, Original, Admin, Top, Tray, Zoom, Gb, /** CPU, memory or GPU memory, side by side. */ Exact(usize), Theme }
+const ROWS: [Set; 11] = [Set::Replace, Set::Original, Set::Admin, Set::Top, Set::Tray, Set::Zoom, Set::Gb, Set::Exact(0), Set::Exact(1), Set::Exact(2), Set::Theme];
 enum Control { Switch(bool), Button(&'static str), None }
 
 #[derive(Default)]
@@ -46,6 +46,9 @@ impl App {
             }
             Set::Original => if self.workers.is_some() && !replace::task_manager(false) { self.set.said = "Windows' Task Manager did not start."; },
             Set::Admin => self.restart_as_admin(),
+            Set::Top => { self.top = !self.top; self.after.push(After::Top(self.top)); }
+            Set::Tray => self.tray = !self.tray,
+            Set::Zoom => self.set_zoom(Some(1), true),
             Set::Gb => set_gb(!in_gb()),
             Set::Exact(i) => self.exact[i] = !self.exact[i],
             Set::Theme => self.act(Act::Themes),
@@ -69,6 +72,9 @@ impl App {
             Set::Original => ("Windows' Task Manager", "Opens the original, whenever you want it.".into(), Control::Button("Open")),
             Set::Admin if self.set.admin => ("Administrator rights", "Saihai has them now, until you close it.".into(), Control::None),
             Set::Admin => ("Administrator rights", "Needed to end or look inside programs that run as administrator.".into(), Control::Button("Restart with them")),
+            Set::Top => ("Always on top", "Keeps Saihai in front of other windows.".into(), Control::Switch(self.top)),
+            Set::Tray => ("Keep in the notification area", "Closing the window hides Saihai beside the clock, where it does nothing until you open it again.".into(), Control::Switch(self.tray)),
+            Set::Zoom => ("Text and button size", format!("{}%. Ctrl+Plus and Ctrl+Minus change it on any page, Ctrl+0 sets it back.", self.zoom), Control::Button("Change")),
             Set::Gb => ("Memory in GB", "Writes a gigabyte and more as GB: 4.9 GB instead of 5,000 MB. GPU memory too.".into(), Control::Switch(in_gb())),
             Set::Exact(i) => { let say = [["Shown as 53%.", "Shown as 8.5/16."], ["Shown as 41%.", "Shown as 13.1 GB."], ["Shown as 21%.", "Shown as 3.3 GB."]]; (["Exact CPU total", "Exact memory total", "Exact GPU memory"][i], say[i][self.exact[i] as usize].into(), Control::Switch(self.exact[i])) }
             Set::Theme => ("Theme", self.th().name.to_string(), Control::Button("Change")),

@@ -142,7 +142,7 @@ pub struct Name { pub key: Key, pub title: String, pub path: String, pub file: S
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum Tab { Overview, Threads, Modules, Handles, Network }
 #[derive(Default, Clone)]
-pub struct Facts { pub path: String, pub cmd: String, pub file: FileInfo, pub user: String, pub integrity: &'static str, pub elevated: Option<bool>, pub arch: &'static str }
+pub struct Facts { pub path: String, pub cmd: String, pub file: FileInfo, pub user: String, pub integrity: &'static str, pub elevated: Option<bool>, pub arch: &'static str, pub eco: bool }
 /// What the Details columns show and only the process itself can tell.
 #[derive(Default, Clone)]
 pub struct Own { pub cmd: String, pub user: String, pub arch: &'static str, pub admin: Option<bool> }
@@ -173,6 +173,14 @@ pub enum Msg {
     HistoryIcons(Vec<(String, Arc<Icon>)>),
     /// What went wrong when changing a service, if anything.
     Served(&'static str),
+    /// Everyone's connections, by PID.
+    Links(Vec<(u32, Conn)>),
+    /// What Run new task was given, and what came of it.
+    Ran(String, Result<(), String>),
+    /// Something to tell the person.
+    Did(String),
+    /// A process's name, and where its dump file is.
+    Dumped(String, Result<String, String>),
     /// What came of turning the Task Manager switch.
     Replaced(&'static str),
     /// Whether Saihai was started again as administrator.
@@ -298,7 +306,7 @@ fn detail(k: Key, tab: Tab, tids: &[u32], send: &dyn Fn(Msg)) {
 pub fn split(p: &str) -> (String, String) {
     match p.trim_end_matches('\\').rfind('\\') { Some(i) => (p[..i].to_string(), p[i + 1..].to_string()), None => (String::new(), p.to_string()) }
 }
-fn win_dir() -> String {
+pub fn win_dir() -> String {
     let mut b = [0u16; 260];
     unsafe { GetWindowsDirectoryW(b.as_mut_ptr(), 260); }
     utf(&b).to_lowercase() + "\\"
@@ -314,6 +322,7 @@ fn facts(k: Key) -> Facts {
     let mut f = Facts { path: image_path(k).unwrap_or_default(), ..Default::default() };
     if !f.path.is_empty() { f.file = file_info(&f.path); }
     ask_process(k, &mut f);
+    f.eco = eco(k) == Some(true);
     f
 }
 /// Fills in what the process itself can tell.
@@ -471,7 +480,9 @@ fn describe(ty: &str, name: String, drives: &[(String, String)]) -> Obj {
     }
 }
 
-fn network(pid: u32) -> Vec<Conn> {
+fn network(pid: u32) -> Vec<Conn> { connections().into_iter().filter(|c| c.0 == pid).map(|c| c.1).collect() }
+/// Every connection of every process, the live ones first.
+pub fn connections() -> Vec<(u32, Conn)> {
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
     let show = |a: IpAddr, p: u32| SocketAddr::new(a, (p as u16).swap_bytes()).to_string();
     let state = |s: u32| match s { 2 => "Listening", 5 => "Connected", 3 | 4 => "Connecting", _ => "Closing" };
@@ -495,16 +506,16 @@ fn network(pid: u32) -> Vec<Conn> {
     let mut out = vec![];
     unsafe {
         let b = table(true, 2);
-        out.extend(rows::<MIB_TCPROW_OWNER_PID>(&b).iter().filter(|r| r.dwOwningPid == pid).map(|r| tcp(show(v4(r.dwLocalAddr), r.dwLocalPort), show(v4(r.dwRemoteAddr), r.dwRemotePort), r.dwState)));
+        out.extend(rows::<MIB_TCPROW_OWNER_PID>(&b).iter().map(|r| (r.dwOwningPid, tcp(show(v4(r.dwLocalAddr), r.dwLocalPort), show(v4(r.dwRemoteAddr), r.dwRemotePort), r.dwState))));
         let b = table(true, 23);
-        out.extend(rows::<MIB_TCP6ROW_OWNER_PID>(&b).iter().filter(|r| r.dwOwningPid == pid).map(|r| tcp(show(v6(r.ucLocalAddr), r.dwLocalPort), show(v6(r.ucRemoteAddr), r.dwRemotePort), r.dwState)));
+        out.extend(rows::<MIB_TCP6ROW_OWNER_PID>(&b).iter().map(|r| (r.dwOwningPid, tcp(show(v6(r.ucLocalAddr), r.dwLocalPort), show(v6(r.ucRemoteAddr), r.dwRemotePort), r.dwState))));
         let b = table(false, 2);
-        out.extend(rows::<MIB_UDPROW_OWNER_PID>(&b).iter().filter(|r| r.dwOwningPid == pid).map(|r| udp(show(v4(r.dwLocalAddr), r.dwLocalPort))));
+        out.extend(rows::<MIB_UDPROW_OWNER_PID>(&b).iter().map(|r| (r.dwOwningPid, udp(show(v4(r.dwLocalAddr), r.dwLocalPort)))));
         let b = table(false, 23);
-        out.extend(rows::<MIB_UDP6ROW_OWNER_PID>(&b).iter().filter(|r| r.dwOwningPid == pid).map(|r| udp(show(v6(r.ucLocalAddr), r.dwLocalPort))));
+        out.extend(rows::<MIB_UDP6ROW_OWNER_PID>(&b).iter().map(|r| (r.dwOwningPid, udp(show(v6(r.ucLocalAddr), r.dwLocalPort)))));
     }
     let rank = |c: &Conn| match c.state { "Connected" => 0, "Connecting" => 1, "Closing" => 2, _ => 3 };
-    out.sort_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| a.remote.cmp(&b.remote)).then_with(|| a.local.cmp(&b.local)));
+    out.sort_by(|(_, a), (_, b)| rank(a).cmp(&rank(b)).then_with(|| a.remote.cmp(&b.remote)).then_with(|| a.local.cmp(&b.local)));
     out
 }
 
@@ -536,6 +547,46 @@ pub fn end(keys: &[Key]) -> (usize, Option<&'static str>) {
 }
 
 pub fn set_priority(k: Key, class: u32) -> bool { open(k, PROCESS_SET_INFORMATION).is_some_and(|h| unsafe { SetPriorityClass(h.0, class) } != 0) }
+/// Whether Windows has been told to run it slowly, on little power.
+pub fn eco(k: Key) -> Option<bool> {
+    let h = open(k, 0)?;
+    unsafe {
+        let mut s = PROCESS_POWER_THROTTLING_STATE { Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION, ControlMask: 0, StateMask: 0 };
+        (GetProcessInformation(h.0, ProcessPowerThrottling, &mut s as *mut _ as *mut _, size_of_val(&s) as u32) != 0).then_some(s.ControlMask & s.StateMask & PROCESS_POWER_THROTTLING_EXECUTION_SPEED != 0)
+    }
+}
+/// As Task Manager's efficiency mode: less power, and last in line for the CPU. Off leaves the choice to Windows.
+pub fn set_eco(k: Key, on: bool) -> bool {
+    let Some(h) = open(k, PROCESS_SET_INFORMATION) else { return false };
+    let m = if on { PROCESS_POWER_THROTTLING_EXECUTION_SPEED } else { 0 };
+    let s = PROCESS_POWER_THROTTLING_STATE { Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION, ControlMask: m, StateMask: m };
+    unsafe { SetProcessInformation(h.0, ProcessPowerThrottling, &s as *const _ as *const _, size_of_val(&s) as u32) != 0 && SetPriorityClass(h.0, if on { IDLE_PRIORITY_CLASS } else { NORMAL_PRIORITY_CLASS }) != 0 }
+}
+/// The processors it may use and those there are, as bits. The first is 0 if it spans several groups of 64.
+pub fn affinity(k: Key) -> Option<(usize, usize)> { let (h, mut on, mut all) = (open(k, 0)?, 0, 0); (unsafe { GetProcessAffinityMask(h.0, &mut on, &mut all) } != 0).then_some((on, all)) }
+pub fn set_affinity(k: Key, on: usize) -> bool { open(k, PROCESS_SET_INFORMATION).is_some_and(|h| unsafe { SetProcessAffinityMask(h.0, on) } != 0) }
+/// Writes all of a process's memory to a file in the person's temporary folder, for its makers to look into.
+pub fn dump(k: Key, exe: &str) -> Result<String, String> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::Diagnostics::Debug::*;
+    // This one holds everyone's sign-in secrets.
+    if exe.eq_ignore_ascii_case("lsass.exe") { return Err("Saihai does not copy this one: it holds passwords.".into()); }
+    if k.0 == std::process::id() { return Err("Saihai cannot copy itself.".into()); }
+    let h = open(k, PROCESS_QUERY_INFORMATION | PROCESS_VM_READ | PROCESS_DUP_HANDLE).ok_or(DENIED)?;
+    let name: String = exe.trim_end_matches(".exe").chars().filter(|c| c.is_alphanumeric() || " -_.".contains(*c)).collect();
+    // Without administrator rights, so that nobody can use Saihai's to write somewhere else.
+    let made = crate::replace::lowered(|| (1..1000).find_map(|i| {
+        let f = std::env::temp_dir().join(if i == 1 { format!("{name}.dmp") } else { format!("{name} ({i}).dmp") });
+        match std::fs::File::create_new(&f) { Ok(o) => Some(Some((f, o))), Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => None, Err(_) => Some(None) }
+    })).flatten().flatten();
+    let (path, file) = made.ok_or("The dump file could not be made in your temporary folder.")?;
+    let kind = MiniDumpWithFullMemory | MiniDumpWithHandleData | MiniDumpWithUnloadedModules | MiniDumpWithFullMemoryInfo | MiniDumpWithThreadInfo | MiniDumpIgnoreInaccessibleMemory;
+    let ok = unsafe { MiniDumpWriteDump(h.0, k.0, file.as_raw_handle() as HANDLE, kind, null(), null(), null()) } != 0;
+    drop(file);
+    if ok { return Ok(path.display().to_string()); }
+    crate::replace::lowered(|| std::fs::remove_file(&path));
+    Err("The dump file could not be written. The disk may be full, or Windows or an antivirus program did not allow it.".into())
+}
 /// Opens the folder with the file chosen in it.
 pub fn show_file(path: &str) {
     use std::os::windows::process::CommandExt;
@@ -546,6 +597,19 @@ pub fn show_file(path: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// With a ping of our own.
+    #[test]
+    fn efficiency_mode_and_processors() {
+        let mut c = std::process::Command::new(crate::replace::system().join("PING.EXE")).args(["-n", "30", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+        let k = find(c.id());
+        assert_eq!((eco(k), set_eco(k, true), eco(k), set_eco(k, false), eco(k)), (Some(false), true, Some(true), true, Some(false)));
+        let (on, all) = affinity(k).unwrap();
+        assert!(on != 0 && on & all == on && set_affinity(k, on & on.wrapping_neg()));
+        assert_eq!(affinity(k).unwrap().0.count_ones(), 1);
+        assert!(!set_affinity(k, 0) && !set_eco((k.0, k.1 + 1), true) && dump(k, "LSASS.exe").is_err());
+        c.kill().unwrap();
+        c.wait().unwrap();
+    }
     /// With a ping of our own.
     #[test]
     fn a_process_that_has_left_counts_as_ended() {

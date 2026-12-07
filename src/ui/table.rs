@@ -3,17 +3,17 @@
 use super::*;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Table { Procs, Details, Startup, Services, Users, History }
-pub const TABLES: [Table; 6] = [Table::Procs, Table::Details, Table::Startup, Table::Services, Table::Users, Table::History]; // settings files go by place
+pub enum Table { Procs, Details, Startup, Services, Users, History, Links }
+pub const TABLES: [Table; 7] = [Table::Procs, Table::Details, Table::Startup, Table::Services, Table::Users, Table::History, Table::Links]; // settings files go by place
 
 /// Every column of every table. The first six keep their places: older settings files name them by number.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Col {
     Name, Pid, Status, Cpu, Mem, Io, Exe, By, Cmd, Gpu, GpuMem, Engine, Threads, Handles, User, Arch, About, Path, Admin, Priority, CpuTime, Started, Ws, Peak, Commit, Paged, Nonpaged, Faults, Read, Written, Parent, Session,
-    Now, Impact, On, Starts, Group, Front, Down, Up, Net,
+    Now, Impact, On, Starts, Group, Front, Down, Up, Net, Remote, Local, Kind,
 }
-use Col::{Name, Pid, Status, Cpu, Mem, Io, Exe, By, Cmd, Gpu, GpuMem, Engine, Threads, Handles, User, Arch, About, Path, Admin, Priority, CpuTime, Started, Ws, Peak, Commit, Paged, Nonpaged, Faults, Read, Written, Parent, Session, Now, Impact, On, Starts, Group, Front, Down, Up, Net}; // by name, because some are also names of other things
-pub const COLS: [Col; 41] = [Name, Pid, Status, Cpu, Mem, Io, Exe, By, Cmd, Gpu, GpuMem, Engine, Threads, Handles, User, Arch, About, Path, Admin, Priority, CpuTime, Started, Ws, Peak, Commit, Paged, Nonpaged, Faults, Read, Written, Parent, Session, Now, Impact, On, Starts, Group, Front, Down, Up, Net];
+use Col::{Name, Pid, Status, Cpu, Mem, Io, Exe, By, Cmd, Gpu, GpuMem, Engine, Threads, Handles, User, Arch, About, Path, Admin, Priority, CpuTime, Started, Ws, Peak, Commit, Paged, Nonpaged, Faults, Read, Written, Parent, Session, Now, Impact, On, Starts, Group, Front, Down, Up, Net, Remote, Local, Kind}; // by name, because some are also names of other things
+pub const COLS: [Col; 44] = [Name, Pid, Status, Cpu, Mem, Io, Exe, By, Cmd, Gpu, GpuMem, Engine, Threads, Handles, User, Arch, About, Path, Admin, Priority, CpuTime, Started, Ws, Peak, Commit, Paged, Nonpaged, Faults, Read, Written, Parent, Session, Now, Impact, On, Starts, Group, Front, Down, Up, Net, Remote, Local, Kind];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum When { Always, Deep, No }
@@ -30,6 +30,7 @@ fn spec(t: Table) -> &'static [(Col, f32, When)] {
         Table::Services => &[(Exe, 170.0, Always), (Pid, 72.0, Always), (Status, 96.0, Always), (Starts, 140.0, Always), (Group, 170.0, No), (User, 150.0, No), (About, 320.0, No)],
         Table::Users => &[(Pid, 64.0, Deep), (Status, 112.0, Always), (Exe, 130.0, No), (Cpu, 72.0, Always), (Mem, 92.0, Always), (Io, 92.0, Always), (Net, 92.0, Always), (Down, 92.0, No), (Up, 92.0, No), (Gpu, 72.0, No), (GpuMem, 92.0, No), (Engine, 110.0, No), (Threads, 72.0, No), (Handles, 76.0, No)],
         Table::History => &[(CpuTime, 100.0, Always), (Front, 100.0, Always), (Down, 100.0, Always), (Up, 100.0, Always), (By, 150.0, No), (Exe, 130.0, No), (Path, 260.0, No)],
+        Table::Links => &[(Pid, 64.0, Always), (Status, 100.0, Always), (Remote, 190.0, Always), (Local, 180.0, Always), (Kind, 80.0, Always)],
     }
 }
 pub fn label(t: Table, c: Col) -> &'static str {
@@ -37,6 +38,7 @@ pub fn label(t: Table, c: Col) -> &'static str {
         Name => "Name", Pid => "PID", Status => "Status", Cpu => "CPU", Mem => "Memory", Io => "I/O", Exe => if t == Table::Services { "Service name" } else { "Program file" }, By => "Made by", Cmd => "Command line",
         Gpu => "GPU", GpuMem => "GPU memory", Engine => "GPU engine", Threads => "Threads", Handles => "Handles", User => if t == Table::Services { "Runs as" } else { "User" }, Arch => "Type", About => "Description", Path => "Location", Admin => "Administrator",
         Priority => "Priority", CpuTime => "CPU time", Started => "Started", Ws => "Working set", Peak => "Most memory", Commit => "Committed", Paged => "Paged pool", Nonpaged => "Fixed pool", Faults => "Page faults", Read => "Read", Written => "Written", Parent => "Parent PID", Session => "Session",
+        Remote => "Connected to", Local => "On this PC", Kind => "Protocol",
         Now => "Running now", Impact => "Impact", On => "Starts", Starts => "Starts", Group => "Group", Front => "In front", Net => "Network", Down => if t == Table::History { "Received" } else { "Receiving" }, Up => if t == Table::History { "Sent" } else { "Sending" },
     }
 }
@@ -108,7 +110,7 @@ impl Rank {
 
 impl App {
     /// The table on the page that is showing.
-    pub(super) fn table_now(&self) -> Option<Table> { match self.page { Page::Processes => Some(Table::Procs), Page::Details => Some(Table::Details), Page::Startup => Some(Table::Startup), Page::Services => Some(Table::Services), Page::Users => Some(Table::Users), Page::History => Some(Table::History), _ => None } }
+    pub(super) fn table_now(&self) -> Option<Table> { match self.page { Page::Processes => Some(Table::Procs), Page::Details => Some(Table::Details), Page::Startup => Some(Table::Startup), Page::Services => Some(Table::Services), Page::Users => Some(Table::Users), Page::History => Some(Table::History), Page::Links => Some(Table::Links), _ => None } }
     pub(super) fn grid(&self, t: Table) -> &Grid { &self.grids[t as usize] }
     fn seen(&self, t: Table) -> impl Iterator<Item = &(Col, f32, bool)> { self.grid(t).cols.iter().filter(move |c| (!c.2 || self.deep) && !self.unknown(t, c.0)) }
     /// Windows keeps these for a week only.
@@ -145,7 +147,7 @@ impl App {
         if g.sort == c { g.desc = !g.desc } else { (g.sort, g.desc) = (c, !fresh(c)); }
         self.resort(t);
     }
-    fn resort(&mut self, t: Table) { match t { Table::Startup => self.sort_startup(), Table::Services => self.sort_services(), Table::History => self.sort_history(), _ => self.arrange(true) } }
+    fn resort(&mut self, t: Table) { match t { Table::Startup => self.sort_startup(), Table::Services => self.sort_services(), Table::History => self.sort_history(), Table::Links => self.sort_links(true), _ => self.arrange(true) } }
 
     // ---- dragging ----
 
@@ -212,6 +214,7 @@ impl App {
     fn texts(&self, t: Table, c: Col) -> Vec<String> {
         match t {
             Table::History => self.past_texts(c),
+            Table::Links => self.link_texts(c),
             Table::Services => self.svcs.all.iter().map(|s| self.svc_cell(s, c)).collect(),
             Table::Startup => match c { By => self.starts.list.iter().map(|e| e.file.company.clone()).collect(), Impact => vec!["Not measured".into()], On => vec!["Off".into(), "........".into()], _ => vec!["88,888 MB".into()] },
             _ => self.lines.iter().filter_map(|l| match l { Line::Proc(r) => Some(self.cell(r, c)), _ => None }).collect(),
@@ -263,7 +266,7 @@ impl App {
             Faults => commas(x.faults as u64),
             Parent => p.ppid.to_string(),
             Session => x.session.to_string(),
-            Now | Impact | On | Starts | Group | Front => String::new(),
+            Now | Impact | On | Starts | Group | Front | Remote | Local | Kind => String::new(),
         }
     }
     /// One cell after Name.
@@ -379,7 +382,7 @@ impl App {
 
     pub(super) fn columns(&mut self, t: Table) { let (x, y) = self.mouse; self.pop = Some(Pop { x, y, items: self.column_items(t), at: None, columns: Some(t) }); }
     pub fn mouse_right(&mut self, x: i32, y: i32) {
-        if self.confirm.is_some() || self.menu || self.pull.is_some() { return; }
+        if self.confirm.is_some() || self.sheet.is_some() || self.menu || self.pull.is_some() { return; }
         self.pop = None;
         self.mouse = (x, y);
         // An open menu hid what is under it; find that again.
@@ -390,6 +393,7 @@ impl App {
             Some(Act::Start(i) | Act::StartTurn(Some(i))) => { self.pick_startup(i); self.row_menu(x, y); }
             Some(Act::User(s) | Act::UserTwist(s)) => { self.pick_user(s); self.row_menu(x, y); }
             Some(Act::Past(i)) => { self.pick_past(i); self.row_menu(x, y); }
+            Some(Act::Link(l)) => { self.pick_link(l); self.row_menu(x, y); }
             Some(Act::Svc(i)) => { self.pick_service(i); self.row_menu(x, y); }
             _ => {}
         }
@@ -406,6 +410,15 @@ impl App {
                 v.push(Item { line: true, ..item("Disconnect", "", Act::Leave(false), true) });
                 v.push(item("Sign out", "", Act::Leave(true), true));
             }
+            Table::Links => {
+                let Some(r) = self.target() else { return };
+                let file = self.file().is_some();
+                v.push(item(if self.is_explorer(r.key) { "Restart" } else { "End task" }, "Del", Act::End, true));
+                v.push(Item { line: true, ..item("Go to process", "", Act::Go(Page::Processes), true) });
+                v.push(item("Go to details", "", Act::Go(Page::Details), true));
+                v.push(item("Open file location", "", Act::Folder, file));
+                v.push(item("Properties", "", Act::Properties, file));
+            }
             Table::History => {
                 if self.past_at().is_none() { return; }
                 let file = self.past_path().is_some();
@@ -414,14 +427,18 @@ impl App {
             }
             Table::Procs | Table::Details | Table::Users => {
                 let Some(r) = self.row() else { return };
-                let (k, file) = (r.key, self.names.get(&r.key).is_some_and(|n| !n.file.is_empty()));
+                let (k, group, file) = (r.key, r.group, self.names.get(&r.key).is_some_and(|n| !n.file.is_empty()));
                 if r.kids > 0 { v.push(item(if r.open { "Collapse" } else { "Expand" }, if r.open { "Left" } else { "Right" }, Act::Twist(k), true)); }
-                v.push(item("End task", "Del", Act::End, true));
+                v.push(item(if t != Table::Details && self.is_explorer(k) { "Restart" } else { "End task" }, "Del", Act::End, true));
                 v.push(item("End everything it started", "Shift+Del", Act::EndAll, self.tree.kids.contains_key(&k)));
+                let slow = eco(k);
+                v.push(Item { tick: Some(slow == Some(true)), ..item("Efficiency mode", "Alt+V", Act::Eco(slow != Some(true)), group != crate::sys::Group::Windows) });
                 if t == Table::Details {
                     let now = self.sys.procs.get(&k).map_or("", |p| priority(p.more.priority));
                     for (i, (class, name)) in PRIORITIES.into_iter().enumerate() { v.push(Item { line: i == 0, tick: Some(now == name), ..item(format!("{name} priority"), "", Act::Priority(class), true) }); }
+                    v.push(item("Processors…", "", Act::Cores, true));
                 }
+                v.push(item("Make a dump file", "", Act::Dump, true));
                 v.push(Item { line: true, ..if t != Table::Details { item("Go to details", "", Act::Go(Page::Details), true) } else { item("Go to process", "", Act::Go(Page::Processes), true) } });
                 if self.svcs_of(k.0).is_some() { v.push(item("Go to service", "", Act::Go(Page::Services), true)); }
                 v.push(item("Open file location", "", Act::Folder, file));
@@ -446,7 +463,7 @@ impl App {
     }
     /// From the keyboard: beside the chosen row.
     pub(super) fn menu_key(&mut self) {
-        let (x, y) = self.hits.iter().find(|h| match h.1 { Act::Row(k) => self.sel == Some(k), Act::Start(i) => self.start_at() == Some(i), Act::Svc(i) => self.svc_at() == Some(i), Act::Past(i) => self.past_at() == Some(i), Act::User(s) => self.users.sel == Some(s), _ => false }).map_or((self.rail() + self.cv.px(40.0), self.cv.px(TITLE + BAR + HEAD)), |h| (h.0.x + self.cv.px(40.0), h.0.bottom()));
+        let (x, y) = self.hits.iter().find(|h| match h.1 { Act::Row(k) => self.sel == Some(k), Act::Start(i) => self.start_at() == Some(i), Act::Svc(i) => self.svc_at() == Some(i), Act::Past(i) => self.past_at() == Some(i), Act::Link(l) => self.links.sel == Some(l), Act::User(s) => self.users.sel == Some(s), _ => false }).map_or((self.rail() + self.cv.px(40.0), self.cv.px(TITLE + BAR + HEAD)), |h| (h.0.x + self.cv.px(40.0), h.0.bottom()));
         self.row_menu(x, y);
         if let Some(p) = &mut self.pop { p.at = p.items.iter().position(|i| i.on); } else if let Some(t) = self.table_now() { self.mouse = (x, y); self.columns(t); }
     }

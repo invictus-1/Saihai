@@ -28,7 +28,7 @@ pub enum Kind { Cpu, Mem, Disk, Net, Gpu }
 /// One graph: what it shows, the value at its top, and one or two lines of history.
 pub struct Plot { pub label: &'static str, pub top: f32, pub top_text: String, pub lines: Vec<(&'static str, Vec<f32>)> }
 /// What Deep mode adds.
-pub enum More { Head(&'static str), Kv(&'static str, String), Two(String, String, String), Cores(Vec<f32>) }
+pub enum More { Head(&'static str), Kv(&'static str, String), Two(String, String, String), /** How busy each is, and which are efficient ones, if not all are the same. */ Cores(Vec<f32>, Vec<bool>) }
 pub struct Dev {
     pub id: String,
     pub kind: Kind,
@@ -116,7 +116,7 @@ impl Perf {
 // ---- CPU ----
 
 #[derive(Default)]
-struct CpuFacts { name: String, mhz: u32, cores: Vec<u8>, sockets: usize, cache: [u64; 4], virt: bool }
+struct CpuFacts { name: String, mhz: u32, cores: Vec<u8>, /** Each logical processor's place and speed class. */ each: Vec<(usize, u8)>, sockets: usize, cache: [u64; 4], virt: bool }
 
 fn registry(key: *const u16, name: *const u16) -> Vec<u8> {
     let (mut b, mut n) = (vec![0u8; 512], 512u32);
@@ -139,7 +139,10 @@ fn cpu_facts() -> CpuFacts {
             let mut i = 0;
             while i + 20 <= b.len() && num(i + 4) > 0 {
                 match num(i) as i32 {
-                    RelationProcessorCore => f.cores.push(b[i + 9]),
+                    RelationProcessorCore => {
+                        f.cores.push(b[i + 9]);
+                        if i + 42 <= b.len() && b[i + 40] == 0 { let m = num(i + 32) as u64 | (num(i + 36) as u64) << 32; f.each.extend((0..64).filter(|n| m >> n & 1 == 1).map(|n| (n, b[i + 9]))); }
+                    }
                     RelationProcessorPackage => f.sockets += 1,
                     RelationCache => if let Some(c) = f.cache.get_mut(b[i + 8] as usize) { *c += num(i + 12) as u64; },
                     _ => {}
@@ -215,6 +218,7 @@ impl Perf {
         let top = f.cores.iter().max().copied().unwrap_or(0);
         let fast = f.cores.iter().filter(|c| **c == top).count();
         let kernel = h.pop().unwrap_or_default();
+        let slow = if fast < f.cores.len() { (0..cores.len()).map(|i| f.each.iter().any(|e| e.0 == i && e.1 < top)).collect() } else { vec![] };
         let mut facts = vec![("Base speed", ghz(f.mhz as f64)), ("Sockets", f.sockets.to_string()), ("Cores", if fast < f.cores.len() { format!("{} ({fast} fast, {} efficient)", f.cores.len(), f.cores.len() - fast) } else { f.cores.len().to_string() }), ("Logical processors", t.len().to_string()), ("Virtualization", if f.virt { "Enabled" } else { "Disabled" }.into())];
         for (i, n) in ["", "L1 cache", "L2 cache", "L3 cache"].into_iter().enumerate() { if f.cache[i] > 0 { facts.push((n, kb(f.cache[i]))); } }
         let commas = crate::ui::commas;
@@ -225,7 +229,7 @@ impl Perf {
             figures: vec![("Use", percent(v[0])), ("Speed", speed.unwrap_or("–".into())), ("Processes", commas(info.ProcessCount as u64)), ("Threads", commas(info.ThreadCount as u64)), ("Handles", commas(info.HandleCount as u64)), ("Up time", format!("{}:{:02}:{:02}:{:02}", up / 86400, up / 3600 % 24, up / 60 % 60, up % 60))],
             facts,
             more: vec![
-                More::Head("Each processor"), More::Cores(cores), More::Head("Where the time goes"),
+                More::Head("Each processor"), More::Cores(cores, slow), More::Head("Where the time goes"),
                 More::Kv("Programs", format!("{:.1}%", (v[0] - v[1]).max(0.0))), More::Kv("Windows", format!("{:.1}%", (v[1] - v[2] - v[3]).max(0.0))), More::Kv("Drivers", format!("{:.1}% (interrupts and DPCs)", v[2] + v[3])),
                 More::Head("Every second"), More::Kv("Switches", format!("{} between threads", commas(ctx as u64))), More::Kv("Interrupts", format!("{} from hardware", commas(irq as u64))),
             ],
@@ -596,7 +600,7 @@ mod tests {
         let d = p.sample(&Ask { full: true, compressed: 0 });
         assert!(d[0].kind == Kind::Cpu && d[0].plots[0].lines[0].1.len() == 1);
         assert!(d[0].figures[1].1.ends_with(" GHz"), "{}", d[0].figures[1].1);
-        let More::Cores(c) = &d[0].more[1] else { panic!() };
+        let More::Cores(c, _) = &d[0].more[1] else { panic!() };
         assert!(c.len() == std::thread::available_parallelism().unwrap().get() && c.iter().any(|v| *v > 50.0), "one processor is busy with this test");
         assert!(d.iter().any(|d| d.kind == Kind::Disk && d.facts.iter().any(|f| f.0 == "Windows is on it" && f.1 == "Yes")));
         for d in &d { for p in &d.plots { for l in &p.lines { assert!(l.1.iter().all(|v| v.is_finite() && *v >= 0.0 && *v <= p.top * 1.001), "{} {}", d.name, p.label); } } }

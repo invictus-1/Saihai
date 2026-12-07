@@ -24,6 +24,8 @@ Every Task Manager key keeps its meaning, so nobody relearns anything. Deep adds
 | F5 | Refresh now |
 | Space (filter empty) | Pause updates |
 | Ctrl+D | Deep mode on / off |
+| Ctrl+H | What just spiked |
+| Ctrl+Plus / Ctrl+Minus / Ctrl+0 | Larger / smaller / normal text and buttons |
 | Ctrl+, | Settings |
 
 ## In a table

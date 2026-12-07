@@ -33,6 +33,17 @@ Apps, background and Windows processes are grouped, and the cells that use the m
 
 The Network column shows what each program sends and receives, second by second. Your own programs need no administrator. For Windows' services and other people's programs Saihai shows a dash, unless it runs as one.
 
+The **Spikes** button lists the programs that suddenly needed a lot of CPU, memory or disk in the last ten minutes, so you can still see what it was after it has calmed down. Saihai notes these only while its window is open.
+
+![What just spiked: a list of programs, what they needed and when](docs/spikes.png)
+
+### Does Task Manager's other jobs
+
+- **Run new task** starts a program, folder, document or website, with administrator rights only if you tick the box.
+- **Efficiency mode** makes a program save power and let others go first.
+- **Windows Explorer** restarts instead of leaving you without a taskbar.
+- **Priority, processors and dump files** are in the row's menu. Processors are on the Details page. A dump file can hold passwords, so be careful who gets one.
+
 ### Shows the columns you want
 
 Right-click a column title to choose columns, GPU and GPU memory among them. Drag an edge to resize a column, double-click it to fit, or drag a title to move the column. Every table works this way and remembers its layout. The same menu, or Settings, can show large amounts of memory in GB instead of MB, and the totals for CPU, memory and GPU memory as exact amounts instead of percentages.
@@ -60,6 +71,14 @@ Deep mode works here too. It adds each processor's load, memory modules, drive d
 | CPU | GPU |
 |---|---|
 | ![The CPU with each processor's load](docs/performance-deep.png) | ![The GPU with its engines, temperature, fan and power](docs/gpu.png) |
+
+Processors that come in two kinds, fast and efficient, have a colour each.
+
+### Shows who is connected to what
+
+The Connections page lists every program's connections and open ports. Filter by program, address or port, and end the program from there. Saihai looks nothing up online.
+
+![The Connections page](docs/connections.png)
 
 ### Says what starts with Windows
 
@@ -103,7 +122,9 @@ One switch makes Ctrl+Shift+Esc, Ctrl+Alt+Del and the taskbar menu open Saihai. 
 
 ### Works without a mouse, and with a screen reader
 
-Tab reaches every control, and the row menu has its own key. Saihai describes its window to Windows, so Narrator and other screen readers can read it and press its buttons. It fits small, upright and heavily scaled screens too.
+Tab reaches every control, and the row menu has its own key. Saihai describes its window to Windows, so Narrator and other screen readers can read it and press its buttons. It fits small, upright and heavily scaled screens too, and Ctrl+Plus makes text and buttons up to twice as large if the screen has room.
+
+Settings can also keep Saihai on top of other windows, or in the notification area when you close it, where it does nothing until you open it again.
 
 ### Comes in twelve themes
 
@@ -143,13 +164,13 @@ Measured on one fast desktop PC with a 4K screen and about 1,300 processes. Your
 | Ready for typing after | about 100 ms |
 | CPU while open | about 2% of one core |
 | Memory | about 16 MB, 19 MB in Deep mode, and 2 MB for the helper that reads network use |
-| Program size | 1.8 MB, one file |
+| Program size | 2 MB, one file |
 
 It is written in Rust and draws its own window, without a browser engine or the GPU. `saihai.exe --bench` measures it on your PC.
 
 ## Where it stands
 
-**This is an early build.** Everything above works. Still missing from Task Manager: Run new task, efficiency mode, processor affinity, dump files and Always on top.
+**This is version 1.0.** It does what most people use Task Manager for, and more. It has no code signature yet, so please read the warning at the top.
 
 ## Keys
 
@@ -158,18 +179,22 @@ It is written in Rust and draws its own window, without a browser engine or the 
 | Ctrl+Tab, Ctrl+Shift+Tab | Next and previous page |
 | Ctrl+, | Settings |
 | Tab, Shift+Tab | Next and previous control. Enter or Space presses it, Esc goes back to the list |
-| Type | Filter processes, services or app history. From other pages it goes to the process list |
+| Type | Filter processes, services, connections or app history. From other pages it goes to the process list |
 | Esc | Clear the filter |
 | Space | Pause or resume |
 | Arrows, Page Up/Down, Home, End | Move; Right and Left open and close a row. On Performance, Up and Down pick a device |
 | Enter or Space | On Startup apps: turn the chosen one on or off |
-| Del | End task. On Details, only that one process |
+| Alt+N | Run new task |
+| Del, Alt+E | End task. On Details and Connections, only that one process |
 | Shift+Del | End the whole tree |
+| Alt+V | Efficiency mode on or off |
 | Menu key, Shift+F10 | The row's menu, with the column chooser |
 | Shift+wheel | Scroll a wide table sideways |
 | Ctrl+D | Deep mode |
 | Ctrl+1 to Ctrl+5 | Inspector tabs. On App history, Ctrl+1 to Ctrl+3 pick day, week or month |
+| Ctrl+H | What just spiked |
 | Ctrl+T | Themes |
+| Ctrl+Plus, Ctrl+Minus, Ctrl+0 | Larger, smaller or normal text and buttons |
 | F5 | Refresh now |
 
 ## Replacing Task Manager

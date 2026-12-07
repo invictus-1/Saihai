@@ -4,8 +4,8 @@ use super::*;
 use crate::perf::{Dev, Kind, More, Plot, SLOTS};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Page { Processes, Performance, History, Startup, Users, Details, Services, Settings }
-pub(super) const PAGES: [(Page, &str, &str); 8] = [(Page::Processes, "Processes", ic::PROCESSES), (Page::Performance, "Performance", ic::PERFORMANCE), (Page::History, "App history", ic::HISTORY), (Page::Startup, "Startup apps", ic::STARTUP), (Page::Users, "Users", ic::USERS), (Page::Details, "Details", ic::DETAILS), (Page::Services, "Services", ic::SERVICES), (Page::Settings, "Settings", ic::SETTINGS)];
+pub enum Page { Processes, Performance, History, Startup, Users, Details, Services, Links, Settings }
+pub(super) const PAGES: [(Page, &str, &str); 9] = [(Page::Processes, "Processes", ic::PROCESSES), (Page::Performance, "Performance", ic::PERFORMANCE), (Page::History, "App history", ic::HISTORY), (Page::Startup, "Startup apps", ic::STARTUP), (Page::Users, "Users", ic::USERS), (Page::Details, "Details", ic::DETAILS), (Page::Services, "Services", ic::SERVICES), (Page::Links, "Connections", ic::LINKS), (Page::Settings, "Settings", ic::SETTINGS)];
 
 const CARD: f32 = 56.0;
 
@@ -19,10 +19,11 @@ impl App {
         let list = self.listing();
         self.page = p;
         self.scroll[1] = (0.0, 0.0, 0);
-        if !self.filter.is_empty() { self.filter.clear(); self.sort_services(); self.sort_history(); }
+        if !self.filter.is_empty() { self.filter.clear(); self.refind(); }
         match p {
             Page::Processes | Page::Details | Page::Users => { self.users.sel = None; if p == Page::Users { self.load_users(); } if list { self.scroll[0] = (0.0, 0.0, 0); } self.need(); self.arrange(true); self.inspect(); self.reveal(); }
             Page::Services => self.load_services(),
+            Page::Links => { self.links.sel = None; self.need(); self.load_links(); self.inspect(); }
             Page::History => self.load_history(false),
             Page::Settings => self.open_settings(), Page::Startup => self.open_startup(), _ => {} }
     }
@@ -241,7 +242,7 @@ impl App {
             More::Head(s) => It::Head(s.to_string()),
             More::Kv(l, s) => It::Kv(l, s.clone(), false),
             More::Two(a, b, c) => It::Two(a.clone(), b.clone(), c.clone()),
-            More::Cores(v) => It::Cores(v.clone()),
+            More::Cores(v, slow) => It::Cores(v.clone(), slow.clone()),
         }).collect();
         self.cv.text(F::Title, R::new(r.x + p16, r.y + self.cv.px(6.0), r.w - p16 * 2, self.cv.px(22.0)), t.ink, &name);
         self.cv.text(F::Small, R::new(r.x + p16, r.y + self.cv.px(28.0), r.w - p16 * 2, self.cv.px(18.0)), t.ink_muted, &model);
@@ -249,8 +250,8 @@ impl App {
         self.draw_items(items, None);
         self.draw_scroll(1);
     }
-    /// One small column per logical processor, filled to how busy it is.
-    pub(super) fn draw_cores(&mut self, x: i32, y: i32, w: i32, v: &[f32]) -> i32 {
+    /// One small column per logical processor, filled to how busy it is. Efficient ones have a colour of their own.
+    pub(super) fn draw_cores(&mut self, x: i32, y: i32, w: i32, v: &[f32], slow: &[bool]) -> i32 {
         let t = self.th();
         let (gap, h, cap) = (self.cv.px(6.0), self.cv.px(32.0), self.cv.px(16.0));
         let cols = if v.len() <= 4 { 4 } else { 8 };
@@ -261,10 +262,18 @@ impl App {
             self.cv.boxed(b, rad, t.graph_bg, t.line);
             let f = b.inset(self.cv.px(1.0).max(1));
             let full = (f.h as f32 * c / 100.0).round() as i32;
-            self.cv.fill(R::new(f.x, f.bottom() - full, f.w, full), t.cpu);
+            self.cv.fill(R::new(f.x, f.bottom() - full, f.w, full), if slow.get(i) == Some(&true) { t.gpu } else { t.cpu });
             self.cv.text(F::Small, R::new(b.x, b.bottom(), cw, cap), t.ink_muted, &i.to_string());
             self.cv.text_r(F::Small, R::new(b.x, b.bottom(), cw, cap), t.ink, &format!("{c:.0}"));
         }
-        (v.len() as i32 + cols - 1) / cols * (h + cap + gap)
+        let down = (v.len() as i32 + cols - 1) / cols * (h + cap + gap);
+        if !slow.contains(&true) { return down; }
+        let (mut x, d) = (x, self.cv.px(10.0));
+        for (c, s) in [(t.cpu, "Fast"), (t.gpu, "Efficient")] {
+            self.cv.fill(R::new(x, y + down + (cap - d) / 2, d, d), c);
+            x += d + gap;
+            x += self.cv.text(F::Small, R::new(x, y + down, w / 2, cap), t.ink_muted, s) + cap;
+        }
+        down + cap + gap
     }
 }

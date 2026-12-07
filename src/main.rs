@@ -10,6 +10,7 @@ mod info;
 mod net;
 mod perf;
 mod replace;
+mod run;
 mod services;
 mod setup;
 mod sign;
@@ -28,7 +29,7 @@ use windows_sys::{
         Foundation::*,
         Graphics::{Dwm::*, Gdi::*},
         System::{Com::*, Diagnostics::Debug::*, LibraryLoader::*, ProcessStatus::*, Threading::*, WindowsProgramming::QueryProcessCycleTime},
-        UI::{Controls::WM_MOUSELEAVE, HiDpi::*, Input::KeyboardAndMouse::*, Shell::{SHObjectProperties, SHOP_FILEPATH}, WindowsAndMessaging::*},
+        UI::{Controls::WM_MOUSELEAVE, HiDpi::*, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
     },
 };
 
@@ -47,7 +48,9 @@ fn with<T>(h: HWND, f: impl FnOnce(&mut App) -> T) -> Option<T> {
                 After::Command(c) => { PostMessageW(h, WM_SYSCOMMAND, c as usize, 0); }
                 After::Title => frame_colors(h),
                 After::Properties(f) => { CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32); SHObjectProperties(h, SHOP_FILEPATH as u32, wide(&f).as_ptr(), null()); }
-                After::Quit => { PostMessageW(h, WM_CLOSE, 0, 0); }
+                After::Quit => { PostMessageW(h, WM_CLOSE, QUIT, 0); }
+                After::Top(on) => { SetWindowPos(h, if on { HWND_TOPMOST } else { HWND_NOTOPMOST }, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); }
+                After::Zoom => { sized(h); redraw(h); }
                 After::Grow(wider) => grow(h, wider),
             }
         }
@@ -78,13 +81,80 @@ fn fit(r: R, work: RECT) -> R {
     let (w, h) = (r.w.min(ww), r.h.min(wh));
     R::new(r.x.clamp(work.left, work.right - w), r.y.clamp(work.top, work.bottom - h), w, h)
 }
+/// The smallest window in points that everything still fits in.
+const LEAST: (f32, f32) = (640.0, 312.0);
+/// The largest size in percent that leaves that much room on the window's screen, and Windows' own scaling.
+unsafe fn zoom_most(h: HWND) -> (u32, f32) {
+    let (work, dpi) = (work_area(h), GetDpiForWindow(h) as f32 / 96.0);
+    ((((work.right - work.left) as f32 / LEAST.0).min((work.bottom - work.top) as f32 / LEAST.1) / dpi * 100.0) as u32, dpi)
+}
+/// Draws everything at Windows' scaling times the person's own.
+unsafe fn scaled(h: HWND) {
+    let (most, dpi) = zoom_most(h);
+    with(h, |a| { a.zoom_most = most; a.new_scale(dpi * a.zoom.min(most.max(100)) as f32 / 100.0); });
+}
+/// And keeps the window large enough for it.
+unsafe fn sized(h: HWND) {
+    scaled(h);
+    if IsZoomed(h) != 0 || IsIconic(h) != 0 { return; }
+    let (mut r, mut m): (RECT, MINMAXINFO) = std::mem::zeroed();
+    GetWindowRect(h, &mut r);
+    SendMessageW(h, WM_GETMINMAXINFO, 0, &mut m as *mut _ as LPARAM);
+    let (w, t) = (r.right - r.left, r.bottom - r.top);
+    let (nw, nt) = (w.max(m.ptMinTrackSize.x), t.max(m.ptMinTrackSize.y));
+    if (w, t) != (nw, nt) { let r = fit(R::new(r.left, r.top, nw, nt), work_area(h)); SetWindowPos(h, null_mut(), r.x, r.y, r.w, r.h, SWP_NOZORDER | SWP_NOACTIVATE); }
+}
+
+// ---- the notification area ----
+
+/// In a close message: really close, whatever the setting says.
+pub const QUIT: usize = 1;
+const WM_TRAY: u32 = WM_APP + 6;
+/// The window is hidden, and the icon stands for it.
+static AWAY: AtomicBool = AtomicBool::new(false);
+const KEYSELECT: u32 = NIN_SELECT | NINF_KEY;
+/// What the taskbar says to everyone when it has been started again.
+fn taskbar_made() -> u32 { static M: std::sync::OnceLock<u32> = std::sync::OnceLock::new(); *M.get_or_init(|| unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) }) }
+unsafe fn tray(h: HWND, on: bool) -> bool {
+    let mut d: NOTIFYICONDATAW = std::mem::zeroed();
+    (d.cbSize, d.hWnd, d.uID) = (size_of::<NOTIFYICONDATAW>() as u32, h, 1);
+    if !on { return Shell_NotifyIconW(NIM_DELETE, &d) != 0; }
+    (d.uFlags, d.uCallbackMessage) = (NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP, WM_TRAY);
+    d.hIcon = LoadImageW(GetModuleHandleW(null()), 1 as *const u16, IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED);
+    for (a, b) in d.szTip.iter_mut().zip("Saihai".encode_utf16()) { *a = b; }
+    d.Anonymous.uVersion = NOTIFYICON_VERSION_4;
+    Shell_NotifyIconW(NIM_ADD, &d) != 0 && { Shell_NotifyIconW(NIM_SETVERSION, &d); true }
+}
+/// Hidden, with no timer and no helper, so no work at all.
+unsafe fn hide(h: HWND) -> bool {
+    if !tray(h, true) { return false; }
+    KillTimer(h, TICK);
+    with(h, |a| { a.act(Act::No); a.rest(); });
+    save(h);
+    ShowWindow(h, SW_HIDE);
+    AWAY.store(true, Relaxed);
+    true
+}
+/// Brings the window to the front, from wherever it is. Hidden, it is brought up to date first.
+unsafe fn come(h: HWND) {
+    if AWAY.swap(false, Relaxed) {
+        with(h, |a| if !a.paused { a.tick() });
+        ShowWindow(h, SW_SHOW);
+        SetTimer(h, TICK, 250, None);
+        tray(h, false);
+    }
+    if IsIconic(h) != 0 { ShowWindow(h, SW_RESTORE); }
+    SetForegroundWindow(h);
+    redraw(h);
+}
+
 /// Deep mode widens the window to make room for the inspector, so the list itself does not move.
 unsafe fn grow(h: HWND, wider: bool) {
     if IsZoomed(h) != 0 { return; }
     let mut r: RECT = std::mem::zeroed();
     GetWindowRect(h, &mut r);
     let work = work_area(h);
-    let scale = GetDpiForWindow(h) as f32 / 96.0;
+    let scale = with(h, |a| a.cv.scale).unwrap_or(GetDpiForWindow(h) as f32 / 96.0);
     let by = (ui::INSPECTOR * scale) as i32;
     let room = work.right - work.left;
     let min = ((MIN_W * scale) as i32).min(room);
@@ -116,6 +186,10 @@ fn load(a: &mut App) -> (Option<R>, bool) {
             "sort" => if let Some(c) = v.parse().ok().and_then(|i: usize| COLS[..6].get(i).copied()) { a.grids[0].sort = c; },
             "desc" => a.grids[0].desc = v == "1",
             "table0" | "table1" | "table2" | "table3" | "table4" | "table5" => { let i = (k.as_bytes()[5] - b'0') as usize; a.grids[i] = Grid::load(TABLES[i], v); }
+            "table6" => a.grids[6] = Grid::load(TABLES[6], v),
+            "top" => a.top = v == "1",
+            "tray" => a.tray = v == "1",
+            "zoom" => a.zoom = v.parse().unwrap_or(100).clamp(100, 200),
             "gb" => ui::set_gb(v == "1"),
             "exact" => for (e, c) in a.exact.iter_mut().zip(v.chars()) { *e = c == '1'; },
             "span" => a.past.span = match v { "0" => Span::Day, "2" => Span::Month, _ => Span::Week },
@@ -139,7 +213,7 @@ unsafe fn save(h: HWND) {
     GetMonitorInfoW(MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST), &mut m);
     let (dx, dy) = (m.rcWork.left - m.rcMonitor.left, m.rcWork.top - m.rcMonitor.top);
     let max = (p.showCmd == SW_SHOWMAXIMIZED as u32 || p.flags & WPF_RESTORETOMAXIMIZED != 0) as u8;
-    let text = with(h, |a| format!("theme={}\ncols=2\ndeep={}\ngb={}\nexact={}\nspan={}\nmax={max}\nrect={},{},{},{}\n{}", THEMES[a.theme].id, a.deep as u8, ui::in_gb() as u8, a.exact.map(|e| if e { '1' } else { '0' }).iter().collect::<String>(), a.past.span as u8, r.left + dx, r.top + dy, r.right - r.left, r.bottom - r.top, a.grids.iter().enumerate().map(|(i, g)| format!("table{i}={}\n", g.save())).collect::<String>()));
+    let text = with(h, |a| format!("theme={}\ncols=2\ndeep={}\ntop={}\ntray={}\nzoom={}\ngb={}\nexact={}\nspan={}\nmax={max}\nrect={},{},{},{}\n{}", THEMES[a.theme].id, a.deep as u8, a.top as u8, a.tray as u8, a.zoom, ui::in_gb() as u8, a.exact.map(|e| if e { '1' } else { '0' }).iter().collect::<String>(), a.past.span as u8, r.left + dx, r.top + dy, r.right - r.left, r.bottom - r.top, a.grids.iter().enumerate().map(|(i, g)| format!("table{i}={}\n", g.save())).collect::<String>()));
     if let (Some(f), Some(t)) = (settings_file(), text) {
         put(f, t);
     }
@@ -200,6 +274,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         WM_SETCURSOR if lp as u32 & 0xffff == HTCLIENT && with(h, |a| a.sizing()) == Some(true) => { SetCursor(LoadCursorW(null_mut(), IDC_SIZEWE)); return 1; }
         // Shift+F10 is the keyboard's right click.
         WM_SYSKEYDOWN if wp as u16 == VK_F10 && down(VK_SHIFT) => { with(h, |a| a.key(VK_APPS as u32, false, false)); redraw(h); return 0; }
+        WM_SYSKEYDOWN if lp >> 30 & 1 == 0 && with(h, |a| a.alt_key(wp as u32)) == Some(true) => { redraw(h); return 0; }
+        // The same keys again, as letters. Windows would beep.
+        WM_SYSCHAR if matches!(wp as u8 | 0x20, b'n' | b'e' | b'v') => return 0,
         WM_MOUSEWHEEL => { with(h, |a| a.wheel((wp >> 16) as i16 as f32 / 120.0)); redraw(h); return 0; }
         WM_KEYDOWN => { with(h, |a| a.key(wp as u32, down(VK_CONTROL), down(VK_SHIFT))); redraw(h); return 0; }
         WM_CHAR => { if let Some(c) = char::from_u32(wp as u32) { with(h, |a| a.typed(c)); redraw(h); } return 0; }
@@ -219,7 +296,26 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             return 0;
         }
         // From a second start. It may have fewer rights than this window, and then it cannot restore it itself.
-        WM_COME => { if wp == 1 { with(h, |a| a.go_page(Page::Startup)); redraw(h); } if IsIconic(h) != 0 { ShowWindow(h, SW_RESTORE); } SetForegroundWindow(h); return 0; }
+        WM_COME => { if wp == 1 { with(h, |a| a.go_page(Page::Startup)); redraw(h); } come(h); return 0; }
+        WM_TRAY => {
+            match lp as u32 & 0xffff {
+                NIN_SELECT | KEYSELECT => come(h),
+                WM_CONTEXTMENU => {
+                    let menu = CreatePopupMenu();
+                    AppendMenuW(menu, MF_STRING, 1, w!("Open Saihai"));
+                    AppendMenuW(menu, MF_STRING, 2, w!("Exit"));
+                    SetForegroundWindow(h); // or a click elsewhere would not close the menu
+                    let (x, y) = xy(wp as LPARAM);
+                    let what = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, x, y, 0, h, null());
+                    DestroyMenu(menu);
+                    match what { 1 => come(h), 2 => { PostMessageW(h, WM_CLOSE, QUIT, 0); } _ => {} }
+                }
+                _ => {}
+            }
+            return 0;
+        }
+        m if m == taskbar_made() => { if AWAY.load(Relaxed) { tray(h, true); } return 0; }
+        WM_CLOSE if wp != QUIT && !AWAY.load(Relaxed) && with(h, |a| a.tray) == Some(true) && hide(h) => return 0,
         info::WM_DATA => { if with(h, |a| a.receive()) == Some(true) { redraw(h); } return 0; }
         WM_SIZE => {
             // Minimized: no timer, so no work at all.
@@ -230,13 +326,14 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             return 0;
         }
         WM_DPICHANGED => {
-            with(h, |a| a.new_scale((wp & 0xffff) as f32 / 96.0));
+            scaled(h); // first, because it decides how small the window may be
             let r = &*(lp as *const RECT);
             SetWindowPos(h, null_mut(), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+            sized(h);
             return 0;
         }
         WM_GETMINMAXINFO => {
-            let s = GetDpiForWindow(h) as f32 / 96.0;
+            let s = with(h, |a| a.cv.scale).unwrap_or(GetDpiForWindow(h) as f32 / 96.0);
             let w = if with(h, |a| a.deep) == Some(true) { 960.0 } else { MIN_W };
             // A small screen with large scaling has less room than that.
             let work = work_area(h);
@@ -254,7 +351,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         }
         // Signing out or shutting down: no other message follows.
         WM_ENDSESSION => { if wp != 0 && !BENCH.load(Relaxed) { save(h); } return 0; }
-        WM_DESTROY => { access::close(h); if !BENCH.load(Relaxed) { save(h); } PostQuitMessage(0); return 0; }
+        WM_DESTROY => { if AWAY.load(Relaxed) { tray(h, false); } access::close(h); if !BENCH.load(Relaxed) { save(h); } PostQuitMessage(0); return 0; }
         _ => {}
     }
     DefWindowProcW(h, m, wp, lp)
@@ -289,6 +386,7 @@ fn main() {
     if args.get(1).is_some_and(|a| a == "--history" || a == "--network") { unsafe { SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX); } }
     if args.get(1).is_some_and(|a| a == "--history") { std::process::exit(history::write(&mut std::io::stdout()).is_none() as i32); }
     if args.get(1).is_some_and(|a| a == "--network") { std::process::exit(net::write().is_none() as i32); }
+    if args.get(1).is_some_and(|a| a == run::RUN) { std::process::exit(run::from_args(&args[2..]) as i32); }
     if let Some(i) = args.iter().position(|a| a == "--shot-setup") { let dir = PathBuf::from(args.get(i + 1).map_or("shots", |s| s)); let _ = std::fs::create_dir_all(&dir); println!("{:.2} ms a frame", setup::window::shots(&dir)); return; }
     if let Some(code) = setup::from_args(&args) { std::process::exit(code as i32); }
     if let Some(m) = std::env::current_exe().ok().and_then(|e| setup::mode(&args[1..], &e)) { std::process::exit(setup::window::run(m, has("--quiet"))); }
@@ -340,10 +438,12 @@ fn main() {
             i.cbSize = size_of::<MONITORINFO>() as u32;
             (GetMonitorInfoW(m, &mut i) != 0).then(|| fit(r, i.rcWork))
         }).unwrap_or(R::new(work.left + (ww - dw) / 2, work.top + (wh - dh) / 2, dw, dh));
-        let h = CreateWindowExW(0, CLASS, w!("Saihai"), WS_OVERLAPPEDWINDOW | if max { WS_MAXIMIZE } else { 0 }, r.x, r.y, r.w, r.h, null_mut(), null_mut(), inst, null());
+        let h = CreateWindowExW(if app.top { WS_EX_TOPMOST } else { 0 }, CLASS, w!("Saihai"), WS_OVERLAPPEDWINDOW | if max { WS_MAXIMIZE } else { 0 }, r.x, r.y, r.w, r.h, null_mut(), null_mut(), inst, null());
         if h.is_null() { if instead { replace::task_manager(false); } return; }
-        ChangeWindowMessageFilterEx(h, WM_COME, MSGFLT_ALLOW, null_mut());
-        let scale = GetDpiForWindow(h) as f32 / 96.0;
+        for m in [WM_COME, WM_TRAY, taskbar_made()] { ChangeWindowMessageFilterEx(h, m, MSGFLT_ALLOW, null_mut()); }
+        let (most, dpi) = zoom_most(h);
+        app.zoom_most = most;
+        let scale = dpi * app.zoom.min(most.max(100)) as f32 / 100.0;
         if scale != app.cv.scale { app.cv.set_scale(scale); }
         let mut c: RECT = std::mem::zeroed();
         GetClientRect(h, &mut c);
@@ -578,6 +678,23 @@ fn shots(dir: PathBuf, fake: bool) {
     a.theme = 0;
     for _ in 0..5 { a.key(0x28, false, false); }
     if fake { a.act(Act::Serve(services::Do::Stop)); snap(&mut a, "services-stop"); a.act(Act::No); }
+    if fake { demo::links(&mut a); demo::spikes(&mut a); }
+    a.mouse_move(-1, -1);
+    a.act(Act::Page(Page::Links));
+    if !fake { settle(&mut a); }
+    snap(&mut a, "links");
+    a.act(Act::Page(Page::Processes));
+    if fake {
+        a.act(Act::Spikes);
+        snap(&mut a, "spikes");
+        a.fake_run("notepad");
+        snap(&mut a, "run");
+        a.fake_cores(16);
+        snap(&mut a, "cores");
+        a.act(Act::No);
+        for i in 1..THEMES.len() { a.theme = i; a.act(Act::Page(Page::Links)); snap(&mut a, &format!("links-{}", THEMES[i].id)); a.act(Act::Spikes); snap(&mut a, &format!("spikes-{}", THEMES[i].id)); a.act(Act::No); }
+        a.theme = 0;
+    }
     a.act(Act::Page(Page::Performance));
     a.act(Act::Dev(0));
     a.cv.resize(1440, 960);

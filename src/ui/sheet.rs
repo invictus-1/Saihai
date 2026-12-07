@@ -1,0 +1,289 @@
+//! Dialogs with more in them than a question: Run new task, processor affinity, what just spiked.
+//! Everything in one is numbered from the top, and `at` is where the keyboard is.
+use super::*;
+use crate::access::{id, Node, Role};
+use spikes::Spike;
+
+pub struct Sheet { kind: Kind, at: usize, /** What went wrong. */ said: String, /** The keyboard moved: scroll to it. */ follow: bool }
+enum Kind {
+    Run { text: Vec<char>, caret: usize, admin: bool, busy: bool },
+    /// Which of the PC's processors a process may use, as bits.
+    Cores { key: Key, name: String, all: usize, on: usize },
+    Spikes { list: Vec<Spike>, now: Instant, top: usize },
+}
+/// Something in a sheet, as it is drawn and as it is said.
+enum Bit { Text, Tick(String, bool), Press(&'static str, bool), Line(usize) }
+
+impl Sheet {
+    fn title(&self) -> String { match &self.kind { Kind::Run { .. } => "Run new task".into(), Kind::Cores { name, .. } => format!("Processors for {name}"), Kind::Spikes { .. } => "What just spiked".into() } }
+    fn body(&self) -> &'static str {
+        match &self.kind {
+            Kind::Run { .. } => "The name of a program, folder, document or website.",
+            Kind::Cores { .. } => "Choose which processors it may run on. This lasts until it closes.",
+            Kind::Spikes { list, .. } if list.is_empty() => "Nothing in the last 10 minutes. Saihai notes programs that suddenly need a lot, while its window is open.",
+            Kind::Spikes { .. } => "Programs that suddenly needed a lot in the last 10 minutes, noted while Saihai's window was open.",
+        }
+    }
+    fn bits(&self) -> Vec<Bit> {
+        match &self.kind {
+            Kind::Run { admin, busy, .. } => vec![Bit::Text, Bit::Tick("With administrator rights".into(), *admin), Bit::Press(if *busy { "Starting…" } else { "Run" }, true), Bit::Press("Cancel", false)],
+            Kind::Cores { all, on, .. } => cores(*all).map(|i| Bit::Tick(i.to_string(), on >> i & 1 == 1)).chain([Bit::Tick("All processors".into(), on == all), Bit::Press("Apply", true), Bit::Press("Cancel", false)]).collect(),
+            Kind::Spikes { list, .. } => (0..list.len()).map(Bit::Line).chain([Bit::Press("Close", true)]).collect(),
+        }
+    }
+    pub(super) fn wheel(&mut self, by: i32) { if let Kind::Spikes { list, top, .. } = &mut self.kind { *top = (*top as i32 + by).clamp(0, list.len() as i32) as usize; } }
+}
+fn cores(all: usize) -> impl Iterator<Item = usize> { (0..usize::BITS as usize).filter(move |i| all >> i & 1 == 1) }
+
+impl App {
+    fn open_sheet(&mut self, kind: Kind) { (self.menu, self.pop, self.confirm, self.sheet) = (false, None, None, Some(Sheet { kind, at: 0, said: String::new(), follow: false })); }
+    pub(super) fn open_run(&mut self) { self.open_sheet(Kind::Run { text: vec![], caret: 0, admin: false, busy: false }); }
+    pub(super) fn open_spikes(&mut self) { self.open_sheet(Kind::Spikes { list: self.spikes.list.iter().rev().cloned().collect(), now: Instant::now(), top: 0 }); }
+    pub(super) fn open_cores(&mut self) {
+        let Some((k, _)) = self.sel.zip(self.workers.as_ref()) else { return };
+        match affinity(k) {
+            Some((on, all)) if on != 0 => { let name = self.called(k); self.open_sheet(Kind::Cores { key: k, name, all, on }); }
+            Some(_) => self.say("It runs on more than 64 processors, and Windows cannot limit that here.".into()),
+            None => self.say(format!("Its processors are not known. {DENIED}")),
+        }
+    }
+    /// For drawings and tests.
+    pub fn fake_cores(&mut self, n: u32) { self.open_sheet(Kind::Cores { key: (1, 1), name: "browser.exe".into(), all: usize::MAX >> (usize::BITS - n), on: 0xF0F3 & (usize::MAX >> (usize::BITS - n)) }); }
+    pub fn fake_run(&mut self, s: &str) { self.open_run(); for c in s.chars() { self.sheet_typed(c); } }
+    /// What came of Run new task.
+    pub(super) fn ran(&mut self, what: String, r: Result<(), String>) {
+        match (r, &mut self.sheet) {
+            (Ok(()), s) => { if s.as_ref().is_some_and(|s| matches!(s.kind, Kind::Run { busy: true, .. })) { *s = None; } self.say(format!("Started {}.", what.trim())); }
+            (Err(e), Some(Sheet { kind: Kind::Run { busy: b @ true, .. }, said, .. })) => { *b = false; *said = e; }
+            (Err(e), _) => self.say(e),
+        }
+    }
+    pub(super) fn press_item(&mut self, i: usize) {
+        let Some(s) = &mut self.sheet else { return };
+        let n = s.bits().len();
+        s.at = i.min(n - 1);
+        if i + 1 >= n { self.sheet = None; return; }
+        match &mut s.kind {
+            Kind::Run { admin, busy, .. } if i == 1 && !*busy => *admin = !*admin,
+            Kind::Run { text, admin, busy, .. } if i == 2 && !*busy => {
+                let (what, admin): (String, bool) = (text.iter().collect(), *admin);
+                let (false, Some(w)) = (what.trim().is_empty(), &self.workers) else { return };
+                *busy = true;
+                s.said.clear();
+                w.later(move || { let r = crate::run::go(&what, admin); Msg::Ran(what, r) });
+            }
+            Kind::Run { .. } => {}
+            Kind::Cores { key, name, all, on } => match cores(*all).nth(i) {
+                Some(c) => *on ^= 1 << c,
+                None if i + 3 == n => *on = if on == all { 1 << cores(*all).next().unwrap_or(0) } else { *all },
+                None if *on == 0 => s.said = "It needs at least one.".into(),
+                None => {
+                    if self.workers.is_none() { return; }
+                    if !set_affinity(*key, *on) { s.said = format!("Nothing changed. {DENIED}"); return; }
+                    let say = format!("{name} now runs on {}.", plural(on.count_ones() as usize, "processor", "processors"));
+                    self.sheet = None;
+                    self.say(say);
+                }
+            },
+            Kind::Spikes { list, .. } => {
+                let (k, title) = (list[i].key, list[i].title.clone());
+                self.sheet = None;
+                if !self.sys.procs.contains_key(&k) { return self.say(format!("{title} has ended.")); }
+                if !self.listing() { self.go_page(Page::Processes); }
+                self.act(Act::Filter);
+                self.select(k);
+                self.go_to(self.page);
+            }
+        }
+    }
+    pub(super) fn point_item(&mut self, i: usize) { if let Some(s) = &mut self.sheet { s.at = i.min(s.bits().len() - 1); s.follow = true; } }
+    /// The whole text, from a screen reader.
+    pub(super) fn write_run(&mut self, s: &str) -> bool {
+        let Some(Sheet { kind: Kind::Run { text, caret, busy: false, .. }, .. }) = &mut self.sheet else { return false };
+        *text = s.chars().filter(|c| !c.is_control()).take(LONG).collect();
+        *caret = text.len();
+        true
+    }
+    fn insert(&mut self, s: &str) {
+        let Some(Sheet { kind: Kind::Run { text, caret, busy: false, .. }, at: 0, said, .. }) = &mut self.sheet else { return };
+        for c in s.chars().filter(|c| !c.is_control()) { if text.len() < LONG { text.insert(*caret, c); *caret += 1; } }
+        said.clear();
+    }
+    pub(super) fn sheet_typed(&mut self, c: char) {
+        // The space that pressed the button comes after it.
+        if c == ' ' && matches!(&self.sheet, Some(Sheet { kind: Kind::Run { text, .. }, .. }) if text.is_empty()) { return; }
+        if !c.is_control() { self.insert(c.encode_utf8(&mut [0; 4])); }
+    }
+    pub(super) fn sheet_key(&mut self, vk: u32, ctrl: bool, shift: bool) {
+        let Some(s) = &mut self.sheet else { return };
+        let (n, at) = (s.bits().len(), s.at);
+        if let (Kind::Run { text, caret, busy, .. }, 0) = (&mut s.kind, at) {
+            match vk {
+                0x56 if ctrl => return self.insert(&crate::run::pasted()),
+                0x2D if shift => return self.insert(&crate::run::pasted()),
+                0x25 => { *caret = caret.saturating_sub(1); return; }
+                0x27 => { *caret = (*caret + 1).min(text.len()); return; }
+                0x24 => { *caret = 0; return; }
+                0x23 => { *caret = text.len(); return; }
+                0x08 | 0x2E if *busy => return,
+                0x08 if ctrl => { text.drain(..*caret); *caret = 0; return; }
+                0x08 => { if *caret > 0 { *caret -= 1; text.remove(*caret); } return; }
+                0x2E => { if *caret < text.len() { text.remove(*caret); } return; }
+                0x0D => return self.press_item(2),
+                0x20 => return,
+                _ => {}
+            }
+        }
+        // Up and down by a whole row of processors.
+        let row = match &s.kind { Kind::Cores { all, .. } if at < cores(*all).count() => across(cores(*all).count()), _ => 1 };
+        match vk {
+            0x0D | 0x20 => return self.press_item(at),
+            0x1B => { self.sheet = None; return; }
+            0x09 if shift => s.at = (at + n - 1) % n,
+            0x09 => s.at = (at + 1) % n,
+            0x25 => s.at = at.saturating_sub(1),
+            0x26 => s.at = at.saturating_sub(row),
+            0x27 => s.at = (at + 1).min(n - 1),
+            0x28 => s.at = (at + row).min(n - 1),
+            0x21 | 0x24 => s.at = 0,
+            0x22 | 0x23 => s.at = n - 1,
+            _ => return,
+        }
+        s.follow = true;
+    }
+
+    pub(super) fn draw_sheet(&mut self) {
+        let Some(mut s) = self.sheet.take() else { return };
+        let t = self.th();
+        let f = self.cv.full();
+        let k1 = self.cv.scale;
+        let p = move |v: f32| (v * k1).round() as i32;
+        self.hits.clear();
+        self.hit(f, Act::Shade);
+        self.cv.dim(0, 140);
+        let (p8, p12, p16, p20, lh, bh, line) = (p(8.0), p(12.0), p(16.0), p(20.0), p(19.0), p(32.0), p(30.0));
+        let bits = s.bits();
+        let ticks = bits.iter().filter(|b| matches!(b, Bit::Tick(..))).count();
+        let w = p(if matches!(s.kind, Kind::Run { .. }) { 420.0 } else if ticks > 33 { 640.0 } else { 480.0 }).min(f.w - p20 * 2);
+        let inner = w - p20 * 2;
+        let body = self.cv.wrap(F::Body, s.body(), inner, 3);
+        let said = self.cv.wrap(F::Body, &s.said, inner, 3);
+        let chrome = p20 * 2 + p(30.0) + lh * (body.len() + said.len()) as i32 + p12 + p16 + bh;
+        // As many spikes as there is room for.
+        let mut seen = 0..bits.len();
+        let mid = match &mut s.kind {
+            Kind::Run { .. } => bh + p8 + line,
+            Kind::Cores { all, .. } => { let n = cores(*all).count(); n.div_ceil(across(n)) as i32 * p(28.0) + line }
+            Kind::Spikes { list, top, .. } => {
+                let room = (((f.h - p20 - chrome) / line).max(2) as usize).min(10).min(list.len());
+                *top = (*top).min(list.len() - room);
+                if s.at < list.len() && s.follow { *top = (*top).min(s.at).max((s.at + 1).saturating_sub(room)); }
+                seen = *top..*top + room;
+                room as i32 * line
+            }
+        };
+        s.follow = false;
+        let h = chrome + mid;
+        let b = R::new((f.w - w) / 2, (f.h - h) / 2, w, h);
+        let (rad, small) = (self.rad(10.0), self.rad(6.0));
+        self.hit(b, Act::Bar(DIALOG)); // a click inside does not close it
+        self.cv.boxed(b, rad, t.surface, t.line_strong);
+        let x = b.x + p20;
+        self.cv.text(F::Title, R::new(x, b.y + p20, inner, p(22.0)), t.ink, &s.title());
+        let mut y = b.y + p20 + p(30.0);
+        for l in &body { self.cv.text(F::Body, R::new(x, y, inner, lh), t.ink_muted, l); y += lh; }
+        y += p12;
+        let (top, n) = (y, if let Kind::Cores { all, .. } = &s.kind { cores(*all).count() } else { 0 });
+        let mut right = b.right() - p20;
+        for (i, bit) in bits.iter().enumerate() {
+            let on = s.at == i;
+            let ring = |a: &mut App, r: R| if on { let d = p(3.0); a.cv.boxed(R::new(r.x - d, r.y - d, r.w + d * 2, r.h + d * 2), small + d, t.surface, t.focus); };
+            match bit {
+                Bit::Text => if let Kind::Run { text, caret, .. } = &s.kind {
+                    let r = R::new(x, y, inner, bh);
+                    self.hit(r, Act::Item(i));
+                    self.cv.boxed(r, small, t.surface_sunken, if on { t.focus } else { t.line_strong });
+                    let tr = R::new(r.x + p8, r.y, r.w - p8 * 2, r.h);
+                    let (all, left): (String, String) = (text.iter().collect(), text[..*caret].iter().collect());
+                    let at = self.cv.width(F::Body, &left);
+                    let off = (at + p(2.0) - tr.w).max(0);
+                    let old = self.cv.clip(tr);
+                    let whole = self.cv.width(F::Body, &all) + p8;
+                    self.cv.text(F::Body, R::new(tr.x - off, tr.y, whole, tr.h), t.ink, &all);
+                    if on { self.cv.fill(R::new(tr.x - off + at, tr.y + p8, p(1.0).max(1), tr.h - p8 * 2), t.ink); }
+                    self.cv.unclip(old);
+                    y += bh + p8;
+                },
+                Bit::Tick(name, yes) => {
+                    let r = if i < n {
+                        let (ac, ch) = (across(n), p(28.0));
+                        let cw = inner / ac as i32;
+                        y = top + n.div_ceil(ac) as i32 * ch;
+                        R::new(x + (i % ac) as i32 * cw, top + (i / ac) as i32 * ch, cw, ch)
+                    } else { R::new(x, y, inner, line) };
+                    let hot = self.hit(r, Act::Item(i));
+                    if hot || on { self.cv.boxed(r.inset(p(1.0)), small, if hot { t.surface_raised } else { t.surface }, if on { t.focus } else { t.surface_raised }); }
+                    let (d, edge, gap) = if i < n && n > 32 { (p(12.0), p(3.0), p(3.0)) } else { (p(14.0), p(5.0), p(5.0)) };
+                    let c = R::new(r.x + edge, r.y + (r.h - d) / 2, d, d);
+                    let rad = self.rad(3.0);
+                    self.cv.boxed(c, rad, if *yes { t.accent } else { t.surface_sunken }, if *yes { t.accent } else { t.line_strong });
+                    if *yes { self.cv.icon(ic::CHECK, c.x + p(1.0), c.y + p(1.0), d - p(2.0), t.on_accent); }
+                    self.cv.text(if i < n { F::Small } else { F::Body }, R::new(c.right() + gap, r.y, r.right() - c.right() - gap, r.h), t.ink, name);
+                    if i >= n { y += line; }
+                }
+                Bit::Line(j) => if let (Kind::Spikes { list, now, .. }, true) = (&s.kind, seen.contains(j)) {
+                    let r = R::new(x, y, inner, line);
+                    let hot = self.hit(r, Act::Item(i));
+                    if hot || on { self.cv.boxed(r.inset(p(1.0)), small, if hot { t.surface_raised } else { t.surface }, if on { t.focus } else { t.surface_raised }); }
+                    let e = &list[*j];
+                    let px = self.icon_px();
+                    self.draw_tile(self.names.get(&e.key).and_then(|n| n.icon.clone()), &e.title, r.x + p8, r.y + (r.h - px) / 2, px);
+                    let left = r.x + p8 * 2 + px;
+                    let when = self.cv.text_r(F::Small, R::new(left, r.y, r.right() - left - p8, r.h), t.ink_muted, &e.when(*now));
+                    let room = r.right() - left - p8 * 2 - when;
+                    let used = self.cv.text(F::Body, R::new(left, r.y, room * 6 / 10, r.h), t.ink, &e.title) + p8;
+                    self.cv.text(F::Body, R::new(left + used, r.y, room - used, r.h), t.accent_ink, &e.what());
+                    y += line;
+                },
+                Bit::Press(name, main) => {
+                    // The first is the rightmost, as in every dialog.
+                    let bw = self.cv.width(F::Bold, name) + p20 * 2;
+                    let r = R::new(right - bw, b.bottom() - p20 - bh, bw, bh);
+                    right -= bw + p12;
+                    let hot = self.hit(r, Act::Item(i));
+                    let fill = if *main { t.accent } else { t.surface_raised };
+                    ring(self, r);
+                    self.cv.round(r, small, if hot { blend(t.ink, fill, 24) } else { fill });
+                    self.cv.text_c(F::Bold, r, if *main { t.on_accent } else { t.ink }, name);
+                }
+            }
+        }
+        for (i, l) in said.iter().enumerate() { self.cv.text(F::Body, R::new(x, y + p(4.0) + i as i32 * lh, inner, lh), t.danger, l); }
+        self.sheet = Some(s);
+    }
+    /// For screen readers.
+    pub(super) fn say_sheet(&mut self, t: &mut crate::access::Tree) {
+        let Some(s) = &self.sheet else { return };
+        let (title, body, said, at, busy) = (s.title(), s.body(), s.said.clone(), s.at, matches!(s.kind, Kind::Run { busy: true, .. }));
+        let mut v = vec![];
+        let n = s.bits().len() as i32;
+        for (i, b) in s.bits().into_iter().enumerate() {
+            let key = id(("item", i));
+            let r = self.place_of(Act::Item(i));
+            v.push(match (b, &s.kind) {
+                (Bit::Text, Kind::Run { text, .. }) => Node { value: Some(text.iter().collect()), ..Node::new(key, Role::Edit, "Open", r) },
+                (Bit::Tick(name, on), k) => Node { on: Some(on), ..Node::new(key, Role::Switch, if i as i32 + 3 < n && matches!(k, Kind::Cores { .. }) { format!("Processor {name}") } else { name }, r) },
+                (Bit::Line(j), Kind::Spikes { list, now, .. }) => Node { place: (i as i32 + 1, n - 1, 0), ..Node::new(key, Role::Row, format!("{}, {}, {}", list[j].title, list[j].what(), list[j].when(*now)), r) },
+                (Bit::Press(name, _), _) => Node { dead: busy && i == 2, ..Node::new(key, Role::Button, name, r) },
+                _ => continue,
+            });
+        }
+        let d = t.add(0, Node::new(id(&title), Role::Dialog, title, self.place_of(Act::Bar(DIALOG))));
+        t.text(d, Role::Text, body, R::default());
+        t.text(d, Role::Text, said.clone(), R::default());
+        for (i, node) in v.into_iter().enumerate() { let k = self.put(t, d, node, Act::Item(i), None, None); if i == at { t.focus = k; } }
+        t.news = if said.is_empty() { body.into() } else { said };
+    }
+}
+const LONG: usize = 2000;
+fn across(n: usize) -> usize { if n > 32 { 16 } else { 8 } }

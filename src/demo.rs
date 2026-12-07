@@ -55,7 +55,7 @@ pub fn inspect(a: &mut App) {
         key: k,
         facts: Some(Box::new(Facts {
             path: format!("{dir}\\browser.exe"), cmd: format!("\"{dir}\\browser.exe\" --restore-last-session"), user: std::env::var("USERNAME").unwrap_or_default(),
-            file: FileInfo { desc: "Web Browser".into(), company: "Example Software".into(), version: "128.0.2".into() }, integrity: "Medium (normal)", elevated: Some(false), arch: "64-bit",
+            file: FileInfo { desc: "Web Browser".into(), company: "Example Software".into(), version: "128.0.2".into() }, integrity: "Medium (normal)", elevated: Some(false), arch: "64-bit", eco: false,
         })),
         signed: Some(Signed::By("Example Software".into())),
         threads: Some(names.into_iter().map(|(t, n)| (t, (n.to_string(), "browser.dll".to_string()))).collect()),
@@ -106,6 +106,32 @@ pub fn history(a: &mut App) {
     a.got_history(v);
 }
 
+/// Invented connections, at addresses kept for examples.
+pub fn links(a: &mut App) {
+    let c = |pid, udp, local: &str, remote: &str, state| (pid, Conn { udp, local: local.into(), remote: remote.into(), state });
+    a.got_links(vec![
+        c(2000, false, "192.0.2.10:50112", "203.0.113.7:443", "Connected"), c(2020, false, "192.0.2.10:50140", "198.51.100.25:443", "Connected"), c(2020, false, "[2001:db8::10]:50141", "[2001:db8:5::80]:443", "Connected"), c(2020, false, "192.0.2.10:50152", "203.0.113.90:443", "Connecting"),
+        c(2100, false, "192.0.2.10:50201", "203.0.113.44:443", "Connected"), c(2100, false, "127.0.0.1:50210", "127.0.0.1:9229", "Connected"), c(2200, false, "192.0.2.10:50330", "203.0.113.61:443", "Connected"), c(3000, false, "192.0.2.10:50404", "203.0.113.120:443", "Connected"), c(3000, false, "192.0.2.10:50398", "203.0.113.120:443", "Closing"),
+        c(3000, false, "0.0.0.0:22000", "", "Listening"), c(3200, true, "0.0.0.0:5353", "", "Listening"), c(940, true, "0.0.0.0:68", "", "Listening"), c(900, false, "0.0.0.0:135", "", "Listening"), c(2000, true, "0.0.0.0:5353", "", "Listening"), c(4, false, "192.0.2.10:139", "", "Listening"), c(4, false, "[::]:445", "", "Listening"),
+    ]);
+}
+
+/// A few invented spikes. The processes are as before afterwards.
+pub fn spikes(a: &mut App) {
+    use std::time::{Duration, Instant};
+    let Some(begin) = Instant::now().checked_sub(Duration::from_secs(400)) else { return };
+    let (was, pids) = (a.sys.procs.clone(), a.sys.by_pid());
+    for s in 0..400u64 {
+        let mut set = |pid: u32, cpu: f32, more: u64, io: f64| if let Some(p) = a.sys.procs.get_mut(&pids[&pid]) { (p.cpu, p.mem, p.io_rate) = (cpu, was[&p.key].mem + more * MB, io * MB as f64); };
+        set(2110, if s > 385 { 41.5 } else { 0.0 }, 0, if s > 390 { 128.0 } else { 0.0 });
+        set(3100, if (290..302).contains(&s) { 17.0 } else { 0.0 }, 0, 0.0);
+        set(2300, 0.0, if s > 200 { 1640 } else { 0 }, 0.0);
+        set(3000, 0.1, 0, if (80..119).contains(&s) { 212.0 } else { 0.0 });
+        a.look_spikes(begin + Duration::from_secs(s));
+    }
+    a.sys.procs = was;
+}
+
 /// Invented services.
 pub fn services(a: &mut App) {
     use crate::services::Svc;
@@ -146,13 +172,14 @@ pub fn perf(a: &mut App) {
     let plot = |label, top: f32, top_text: &str, lines| Plot { label, top, top_text: top_text.into(), lines };
     let kv = |v: &[(&'static str, &str)]| -> Vec<(&'static str, String)> { v.iter().map(|(l, s)| (*l, s.to_string())).collect() };
     let two = |a: &str, b: &str, c: &str| -> More { Two(a.into(), b.into(), c.into()) };
+    let slow = (0..16).map(|i| i >= 8).collect();
     let cores = (0..16).map(|i| (53.0 + 45.0 * (i as f32 * 1.7).sin()).clamp(0.0, 100.0)).collect();
     a.devs = vec![
-        Dev { id: "cpu".into(), kind: Kind::Cpu, name: "CPU".into(), model: "Example 8-Core Processor".into(), value: "53%  4.71 GHz".into(), bar: None,
+        Dev { id: "cpu".into(), kind: Kind::Cpu, name: "CPU".into(), model: "Example 12-Core Processor".into(), value: "53%  4.71 GHz".into(), bar: None,
             plots: vec![plot("Use", 100.0, "100%", vec![("All work", wave(50.0, 26.0, 1.0)), ("Windows itself (kernel)", wave(9.0, 5.0, 2.0))])],
             figures: kv(&[("Use", "53%"), ("Speed", "4.71 GHz"), ("Processes", "214"), ("Threads", "3,180"), ("Handles", "98,412"), ("Up time", "2:06:41:09")]),
-            facts: kv(&[("Base speed", "3.80 GHz"), ("Sockets", "1"), ("Cores", "8"), ("Logical processors", "16"), ("Virtualization", "Enabled"), ("L1 cache", "512 KB"), ("L2 cache", "8 MB"), ("L3 cache", "32 MB")]),
-            more: vec![Head("Each processor"), Cores(cores), Head("Where the time goes"), Kv("Programs", "44.6%".into()), Kv("Windows", "8.4%".into()), Kv("Drivers", "0.3% (interrupts and DPCs)".into()), Head("Every second"), Kv("Switches", "41,208 between threads".into()), Kv("Interrupts", "18,655 from hardware".into())] },
+            facts: kv(&[("Base speed", "3.80 GHz"), ("Sockets", "1"), ("Cores", "12 (4 fast, 8 efficient)"), ("Logical processors", "16"), ("Virtualization", "Enabled"), ("L1 cache", "512 KB"), ("L2 cache", "8 MB"), ("L3 cache", "32 MB")]),
+            more: vec![Head("Each processor"), Cores(cores, slow), Head("Where the time goes"), Kv("Programs", "44.6%".into()), Kv("Windows", "8.4%".into()), Kv("Drivers", "0.3% (interrupts and DPCs)".into()), Head("Every second"), Kv("Switches", "41,208 between threads".into()), Kv("Interrupts", "18,655 from hardware".into())] },
         Dev { id: "mem".into(), kind: Kind::Mem, name: "Memory".into(), model: "32 GB DDR5".into(), value: "13.0 GB of 31.7 GB".into(), bar: Some((0.41, 0.33)),
             plots: vec![plot("In use", 100.0, "31.7 GB", vec![("", wave(40.0, 2.5, 3.0))])],
             figures: kv(&[("In use", "13.0 GB"), ("Available", "18.7 GB"), ("Cached", "10.5 GB"), ("Committed", "19.4 of 36.7 GB"), ("Paged pool", "0.6 GB"), ("Non-paged pool", "0.5 GB")]),
