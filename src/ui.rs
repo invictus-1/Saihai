@@ -5,6 +5,7 @@ mod net_use;
 mod perf_page;
 mod services_page;
 mod settings_page;
+mod speak;
 mod startup_page;
 mod table;
 mod users_page;
@@ -104,6 +105,14 @@ pub struct App {
     tree: Tree,
     order: HashMap<Key, usize>,
     hits: Vec<(R, Act)>,
+    /// What Tab has moved the keyboard to. Nothing while the list or page has it.
+    ring: Option<Act>,
+    /// For screen readers: what the last description can do, and words that are otherwise only drawn.
+    spoken: Vec<speak::Spoken>,
+    totals: Vec<(Col, String)>,
+    side_items: Vec<It>,
+    line: String,
+    empty: String,
     pub mouse: (i32, i32),
     hot: Option<Act>,
     pub press: Option<Act>,
@@ -151,13 +160,13 @@ impl App {
         App {
             page: Page::Processes, set: Settings::default(), starts: Starts::default(), devs: vec![], dev: String::new(), cards: R::default(), body: R::default(),
             cv: Canvas::new(scale), sys: Sys::default(), names: HashMap::new(), workers: None, theme: 0, deep: false, paused: false, grids: TABLES.map(Grid::new), wide: 0, pull: None, pop: None, svcs: Svcs::default(), users: Users::default(), past: History::default(), gpu: None, net: Net::default(), exact: [false; 3], sel: None, filter: String::new(),
-            tab: Tab::Overview, det: Det::default(), open: HashSet::new(), shut: HashSet::new(), lines: vec![], tree: Tree { roots: vec![], kids: HashMap::new() }, order: HashMap::new(), hits: vec![],
+            tab: Tab::Overview, det: Det::default(), open: HashSet::new(), shut: HashSet::new(), lines: vec![], tree: Tree { roots: vec![], kids: HashMap::new() }, order: HashMap::new(), hits: vec![], ring: None, spoken: vec![], totals: vec![], side_items: vec![], line: String::new(), empty: String::new(),
             mouse: (-1, -1), hot: None, press: None, moved: None, table: R::default(), side: R::default(), scroll: [(0.0, 0.0, 0); 8], drag: None, smooth: true, confirm: None, menu: false, toast: None,
             after: vec![], maximized: false, focused: true, me: std::process::id(),
         }
     }
     fn th(&self) -> &'static Theme { &THEMES[self.theme] }
-    fn rad(&self, r: f32) -> i32 { if matches!(self.th().id, "netrunner" | "phosphor" | "beige") { 0 } else { self.cv.px(r) } }
+    fn rad(&self, r: f32) -> i32 { if matches!(self.th().id, "netrunner" | "phosphor" | "beige" | "blueprint") { 0 } else { self.cv.px(r) } }
     fn rail(&self) -> i32 { self.cv.px(RAIL) }
     /// Whether the page is one of those that list processes.
     fn listing(&self) -> bool { matches!(self.page, Page::Processes | Page::Details | Page::Users) }
@@ -362,7 +371,7 @@ impl App {
 
     fn view(&self, i: usize) -> R { [self.table, self.side, self.cards, self.body, self.starts.view, self.svcs.view, self.past.view, self.set.view][i] }
     fn bound(&mut self) {
-        for i in 0..7 {
+        for i in 0..self.scroll.len() {
             let max = (self.scroll[i].2 - self.view(i).h).max(0) as f32;
             let s = &mut self.scroll[i];
             s.0 = s.0.clamp(0.0, max);
@@ -529,6 +538,7 @@ impl App {
     }
     pub fn mouse_down(&mut self, x: i32, y: i32, double: bool) {
         self.mouse = (x, y);
+        self.ring = None;
         match self.at(x, y) {
             Some(Act::Edge(t, c)) if double => self.fit(t, c),
             Some(a @ (Act::Set(_) | Act::StartTurn(_) | Act::Serve(_) | Act::Leave(_) | Act::Pick(_) | Act::End | Act::Yes | Act::No | Act::Min | Act::Max | Act::Close)) => self.press = Some(a),
@@ -545,6 +555,8 @@ impl App {
     }
     pub fn typed(&mut self, c: char) {
         if self.busy() { return; }
+        // Space presses whatever Tab is on.
+        if self.ring.is_some_and(|r| r != Act::Filter) { if c == ' ' || c.is_control() { return; } self.ring = None; }
         let (list, finds) = (self.listing(), self.finds());
         match c {
             ' ' if matches!(self.page, Page::Settings | Page::Startup) || finds && !list && self.filter.is_empty() => return,
@@ -572,12 +584,15 @@ impl App {
             match vk {
                 0x26 => { self.theme = (self.theme + THEMES.len() - 1) % THEMES.len(); self.after.push(After::Title); }
                 0x28 => { self.theme = (self.theme + 1) % THEMES.len(); self.after.push(After::Title); }
+                // To the other column.
+                0x25 | 0x27 => { let n = THEMES.len(); self.theme = (self.theme + n.div_ceil(2)) % n; self.after.push(After::Title); }
                 0x0D | 0x1B | 0x20 => self.menu = false,
                 _ => {}
             }
             return;
         }
         if self.pop.is_some() { return self.pop_key(vk); }
+        if self.ring_key(vk, ctrl, shift) { return; }
         let page = (self.table.h / self.cv.px(ROW).max(1) - 1).max(1);
         match vk {
             0x5D => self.menu_key(),
@@ -624,6 +639,8 @@ impl App {
         let wide = left - rail;
         self.wide = wide;
         self.hits.clear();
+        self.side_items.clear();
+        self.empty.clear();
         (self.cards, self.body, self.starts.view, self.svcs.view, self.past.view, self.set.view) = Default::default();
         self.table = if list { R::new(rail, title + bar + head, wide, full.h - title - bar - head - status) } else { R::default() };
         let tabs = title + p(if list && self.user().is_none() { 96.0 } else { 54.0 });
@@ -646,6 +663,7 @@ impl App {
         self.draw_status(R::new(0, full.h - status, full.w, status));
         self.draw_title(R::new(0, 0, full.w, title));
         self.draw_rail_label(rails);
+        self.draw_ring();
         if self.menu { self.draw_menu(); }
         if self.pop.is_some() { self.draw_pop(); }
         if self.confirm.is_some() { self.draw_confirm(); }
@@ -766,7 +784,6 @@ impl App {
     }
 
     fn draw_list(&mut self) {
-        let t = self.th();
         let v = self.table;
         let old = self.cv.clip(v);
         let lines = std::mem::take(&mut self.lines);
@@ -781,12 +798,17 @@ impl App {
         }
         if lines.is_empty() && self.sys.samples > 0 {
             let s = if self.page == Page::Users && !self.users.loaded { "Looking…".into() } else { format!("No process matches “{}”. Esc clears the filter.", self.filter) };
-            self.cv.text_c(F::Body, R::new(v.x, v.y, v.w, self.cv.px(120.0)), t.ink_muted, &s);
+            self.draw_empty(v, s);
         }
         self.lines = lines;
         self.cv.unclip(old);
         self.draw_scroll(0);
         self.draw_slide(self.list_table(), v);
+    }
+    /// What a list with nothing in it says.
+    fn draw_empty(&mut self, v: R, s: String) {
+        self.cv.text_c(F::Body, R::new(v.x, v.y, v.w, self.cv.px(120.0)), self.th().ink_muted, &s);
+        self.empty = s;
     }
     fn draw_group(&mut self, r: R, g: Group, n: usize) {
         let t = self.th();
@@ -890,6 +912,7 @@ impl App {
                 if self.page == Page::Startup && self.starts.blind() { s = "Impact is only shown to an administrator. Settings can restart Saihai as one.".into(); }
                 if self.paused { s += ". Paused: Space resumes."; }
                 self.cv.text(F::Small, l, t.ink_muted, &s);
+                self.line = s;
             }
         }
     }
@@ -899,12 +922,14 @@ impl App {
         let f = self.cv.full();
         self.hits.clear();
         self.hit(f, Act::Shade);
-        let (p6, p10, h, w) = (self.cv.px(6.0), self.cv.px(10.0), self.cv.px(32.0), self.cv.px(220.0));
-        let b = R::new(f.right() - w - p10, f.bottom() - self.cv.px(STATUS) - p6 - h * THEMES.len() as i32 - p6 * 2, w, h * THEMES.len() as i32 + p6 * 2);
+        let (p6, p10, h, w) = (self.cv.px(6.0), self.cv.px(10.0), self.cv.px(32.0), self.cv.px(190.0));
+        // Two columns, so that all of it fits the smallest window.
+        let down = THEMES.len().div_ceil(2);
+        let b = R::new(f.right() - w * 2 - p6 * 2 - p10, f.bottom() - self.cv.px(STATUS) - p6 - h * down as i32 - p6 * 2, w * 2 + p6 * 2, h * down as i32 + p6 * 2);
         let (rad, small) = (self.rad(8.0), self.rad(4.0));
         self.cv.boxed(b, rad, t.surface_raised, t.line_strong);
         for (i, th) in THEMES.iter().enumerate() {
-            let r = R::new(b.x + p6, b.y + p6 + i as i32 * h, b.w - p6 * 2, h);
+            let r = R::new(b.x + p6 + (i / down) as i32 * w, b.y + p6 + (i % down) as i32 * h, w, h);
             let hot = self.hit(r, Act::Theme(i));
             if i == self.theme { self.cv.round(r, small, t.accent_soft); } else if hot { self.cv.round(r, small, t.surface); }
             let s = self.cv.px(16.0);
@@ -954,6 +979,7 @@ impl App {
         for (i, (f, c, s)) in [(F::Bold, t.ink, what), (F::Body, t.ink_muted, why)].into_iter().enumerate() {
             self.cv.text_c(f, R::new(r.x + p16, r.y + r.h / 3 + i as i32 * p22, r.w - p16 * 2, p20), c, s);
         }
+        self.side_items = vec![It::Say(None, format!("{what} {why}"))];
     }
     fn say_signed(&self, s: Option<&Signed>) -> It {
         let t = self.th();
@@ -1062,6 +1088,7 @@ impl App {
             }
         }
         self.cv.unclip(old);
+        self.side_items = items;
         self.scroll[1].2 = y - top + p16;
         self.bound();
     }
@@ -1174,6 +1201,71 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Everything that can be clicked has a name, on every page, and Tab gets to it.
+    #[test]
+    fn a_screen_reader_hears_everything() {
+        use crate::access::{id, Role, FOCUS, MORE, PRESS};
+        let mut a = App::new(1.0);
+        a.cv.resize(1400, 700);
+        crate::demo::fill(&mut a);
+        crate::demo::perf(&mut a);
+        crate::demo::startup(&mut a);
+        crate::demo::services(&mut a);
+        crate::demo::users(&mut a);
+        crate::demo::history(&mut a);
+        a.smooth = false;
+        for deep in [false, true] {
+            a.deep = deep;
+            for (page, name, _) in perf_page::PAGES {
+                a.go_page(page);
+                a.key(0x28, false, false);
+                a.render();
+                let t = a.describe();
+                for n in &t.nodes[1..] { assert!(!n.name.is_empty(), "{page:?}: nameless {n:?}"); }
+                assert!(matches!(t.nodes[t.focus].role, Role::Row | Role::Button | Role::Switch), "{page:?}: the keyboard is on {:?}", t.nodes[t.focus]);
+                assert!(t.nodes.iter().any(|n| n.role == Role::Tab && n.chosen == Some(true) && n.name == name));
+                for (r, act) in a.hits.clone() {
+                    if r.w == 0 || matches!(act, Act::Edge(..) | Act::Slide(_) | Act::Bar(_) | Act::Shade) { continue; }
+                    assert!(a.spoken.iter().any(|s| s.act == act || s.more == Some(act)), "{page:?}: nothing says {act:?}");
+                }
+                // Once round with Tab, and back where it began.
+                let n = a.stops().len();
+                for _ in 0..n { a.key(0x09, false, false); a.render(); if let Some(r) = a.ring { let t = a.describe(); assert_eq!(t.nodes[t.focus].id, id(format!("{r:?}"))); } }
+                assert!(n > 8 && a.ring.is_none(), "{page:?}: {:?}", a.ring);
+            }
+        }
+        // A heading sorts, a row folds, and ending Windows' own asks first, with Cancel chosen.
+        a.go_page(Page::Processes);
+        a.render();
+        a.describe();
+        let sorted = a.grid(Table::Procs).sort;
+        a.told(PRESS, id(format!("{:?}", Act::Sort(Table::Procs, Col::Cpu))));
+        assert!(a.grid(Table::Procs).sort == Col::Cpu && sorted != Col::Cpu && a.pull.is_none());
+        let browser = a.sys.by_pid()[&2000];
+        let was = a.open.contains(&browser);
+        a.told(MORE, id(("process", browser)));
+        assert_ne!(a.open.contains(&browser), was);
+        a.select(a.sys.by_pid()[&1200]);
+        a.render();
+        a.describe();
+        a.told(PRESS, id(format!("{:?}", Act::End)));
+        a.render();
+        let t = a.describe();
+        assert!(a.confirm.is_some() && t.nodes[t.focus].name == "Cancel" && t.news.contains("Windows uses this"));
+        a.told(FOCUS, id(format!("{:?}", Act::Yes)));
+        assert!(a.confirm.as_ref().unwrap().yes);
+        a.told(PRESS, id(format!("{:?}", Act::No)));
+        assert!(a.confirm.is_none());
+        // Delete and Space stay away from the list while the keyboard is elsewhere.
+        a.render();
+        a.ring = Some(Act::Filter);
+        a.key(0x2E, false, false);
+        assert!(a.confirm.is_none());
+        a.ring = Some(Act::Pause);
+        a.key(0x20, false, false);
+        a.typed(' ');
+        assert!(a.paused, "pressed once, not twice");
+    }
     #[test]
     fn words_and_numbers() {
         set_gb(true);

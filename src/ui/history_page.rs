@@ -120,6 +120,8 @@ impl App {
         }
     }
     pub(super) fn past_texts(&self, c: Col) -> Vec<String> { self.past.shown.iter().map(|s| self.past_cell(s.0, &s.1, c)).collect() }
+    /// Name, id and cells of every row, for screen readers.
+    pub(super) fn past_rows(&self, c: &[Col]) -> Vec<(String, String, Vec<String>)> { self.past.shown.iter().map(|s| { let p = &self.past.all[s.0]; (if p.gone { format!("{}, no longer here", p.title) } else { p.title.clone() }, p.id.clone(), c.iter().map(|c| self.past_cell(s.0, &s.1, *c)).collect()) }).collect() }
     #[cfg(test)]
     pub(super) fn past_total(&self) -> f64 { self.past.total.down }
     pub(super) fn history_line(&self) -> String {
@@ -197,7 +199,7 @@ impl App {
         }
         if shown.is_empty() {
             let s = if self.past.reading || self.past.at.is_none() && self.workers.is_some() { "Reading Windows' record…".into() } else if self.past.failed { "Windows did not share its record of app use.".into() } else if !self.filter.is_empty() { format!("No app matches “{}”. Esc clears the filter.", self.filter) } else { format!("Windows has nothing on record for the {}.", self.past.span.words()) };
-            self.cv.text_c(F::Body, R::new(v.x, v.y, v.w, self.cv.px(120.0)), t.ink_muted, &s);
+            self.draw_empty(v, s);
         }
         self.cv.unclip(old);
         self.past.shown = shown;

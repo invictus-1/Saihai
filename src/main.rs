@@ -1,5 +1,6 @@
 //! Saihai: a fast, light task manager. This file is the window; ui.rs is what is in it.
 #![cfg_attr(not(test), windows_subsystem = "windows")]
+mod access;
 mod demo;
 mod gfx;
 mod gpu;
@@ -189,6 +190,13 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         WM_KEYDOWN => { with(h, |a| a.key(wp as u32, down(VK_CONTROL), down(VK_SHIFT))); redraw(h); return 0; }
         WM_CHAR => { if let Some(c) = char::from_u32(wp as u32) { with(h, |a| a.typed(c)); redraw(h); } return 0; }
         WM_ACTIVATE => { with(h, |a| a.focused = wp & 0xffff != 0); redraw(h); }
+        WM_SETFOCUS => access::front(),
+        WM_GETOBJECT => if let Some(r) = access::ask(h, wp, lp) { return r; },
+        access::WM_ACCESS => {
+            if wp != access::LOOK { with(h, |a| a.told(wp, lp as u64)); redraw(h); }
+            access::looked(with(h, |a| { if wp != access::LOOK { a.render(); } a.describe() }));
+            return 0;
+        }
         WM_TIMER if wp == TICK => {
             // The Performance page is redrawn when its figures arrive, a moment later.
             let list = with(h, |a| { if !a.paused { a.tick() } a.page != Page::Performance || a.paused });
@@ -225,9 +233,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             let dc = BeginPaint(h, &mut ps);
             with(h, |a| { a.render(); BitBlt(dc, 0, 0, a.cv.w, a.cv.h, a.cv.dc, 0, 0, SRCCOPY); });
             EndPaint(h, &ps);
+            access::drawn(|| with(h, |a| a.describe()));
             return 0;
         }
-        WM_DESTROY => { if !testing() { save(h); } PostQuitMessage(0); return 0; }
+        WM_DESTROY => { access::close(h); if !testing() { save(h); } PostQuitMessage(0); return 0; }
         _ => {}
     }
     DefWindowProcW(h, m, wp, lp)

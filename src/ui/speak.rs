@@ -1,0 +1,353 @@
+//! The window in words, for screen readers, and the keyboard's way to everything that is not a list.
+use super::*;
+use crate::access::{id, Node, Role, Tree};
+
+/// What a described thing does: a click, the other half of a row, and where it is in its list.
+pub struct Spoken { id: u64, pub(super) act: Act, pub(super) more: Option<Act>, at: Option<(usize, i32, i32)> }
+
+fn it(s: &It) -> (Role, String) {
+    match s {
+        It::Head(s) => (Role::Heading, s.clone()),
+        It::Say(_, s) | It::Note(s) => (Role::Text, s.clone()),
+        It::Kv(l, s, _) => (Role::Text, format!("{l}: {s}")),
+        It::Two(a, b, c) => (Role::Text, [a, b, c].into_iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join(", ")),
+        It::Cores(v) => (Role::Text, v.iter().enumerate().map(|(i, c)| format!("Processor {i}: {c:.0}%")).collect::<Vec<_>>().join(", ")),
+        It::Bars(.., s) => (Role::Text, s.clone()),
+        It::Figures | It::Graph => (Role::Text, String::new()),
+    }
+}
+
+impl App {
+    /// What each thing that can be clicked is called. Nothing for what only a mouse needs, and for rows, which say more than a name.
+    fn name_of(&self, a: Act) -> Option<(Role, String, &'static str)> {
+        let b = |s: &str, key| Some((Role::Button, s.to_string(), key));
+        match a {
+            Act::Min => b("Minimize", ""),
+            Act::Max => b(if self.maximized { "Restore" } else { "Maximize" }, ""),
+            Act::Close => b("Close", "Alt+F4"),
+            Act::Deep => Some((Role::Switch, "Deep".into(), "Ctrl+D")),
+            Act::Pause => b(if self.paused { "Resume" } else { "Pause" }, "Space"),
+            Act::End => b("End task", "Delete"),
+            Act::Themes => b(&format!("Theme: {}", self.th().name), "Ctrl+T"),
+            Act::Filter => Some((Role::Edit, "Filter".into(), "")),
+            Act::Serve(d) => b(match d { Do::Start => "Start", Do::Stop => "Stop", Do::Restart => "Restart" }, ""),
+            Act::Leave(out) => b(if out { "Sign out" } else { "Disconnect" }, ""),
+            Act::StartTurn(None) => b(if self.turn_label() == Some(false) { "Turn on" } else { "Turn off" }, "Enter"),
+            Act::Span(s) => Some((Role::Tab, format!("{s:?}"), match s { Span::Day => "Ctrl+1", Span::Week => "Ctrl+2", Span::Month => "Ctrl+3" })),
+            Act::Page(p) => Some((Role::Tab, perf_page::PAGES.iter().find(|x| x.0 == p)?.1.into(), if p == Page::Settings { "Ctrl+Comma" } else { "" })),
+            Act::Tab(t) => Some((Role::Tab, TABS.iter().find(|x| x.0 == t)?.1.into(), "")),
+            Act::Sort(t, c) => Some((Role::Column, table::label(t, c).into(), "")),
+            Act::Yes => b(self.confirm.as_ref()?.verb, ""),
+            Act::No => b("Cancel", "Esc"),
+            Act::Theme(_) | Act::Pick(_) | Act::Row(_) | Act::User(_) | Act::Group(_) | Act::Start(_) | Act::Svc(_) | Act::Past(_) | Act::Dev(_) | Act::Set(_) => None,
+            Act::Twist(_) | Act::UserTwist(_) | Act::StartTurn(Some(_)) => None, // the other half of a row
+            Act::Edge(..) | Act::Slide(_) | Act::Bar(_) | Act::Shade => None,
+            Act::Columns(_) | Act::Toggle(..) | Act::Reset(_) | Act::EndAll | Act::Priority(_) | Act::Go(_) | Act::Folder | Act::Properties => None, // only in menus
+        }
+    }
+    fn place_of(&self, a: Act) -> R { self.hits.iter().find(|h| h.1 == a).map_or(R::default(), |h| h.0) }
+
+    // ---- Tab ----
+
+    /// Everything Tab stops at, in order. The list or page itself comes after the column headers, as nothing.
+    pub(super) fn stops(&self) -> Vec<Option<Act>> {
+        let mut v: Vec<(i32, i32, Option<Act>)> = vec![(3, 0, None)];
+        for (r, a) in &self.hits {
+            let rank = match a { Act::Filter => 0, Act::Deep | Act::Pause | Act::End | Act::StartTurn(None) | Act::Serve(_) | Act::Leave(_) | Act::Span(_) => 1, Act::Sort(..) => 2, Act::Tab(_) => 4, Act::Themes => 5, Act::Page(_) => 6, _ => continue };
+            if r.w > 0 && !v.iter().any(|x| x.2 == Some(*a)) { v.push((rank, if rank == 6 { r.y } else { r.x }, Some(*a))); }
+        }
+        v.sort_by_key(|x| (x.0, x.1));
+        v.into_iter().map(|x| x.2).collect()
+    }
+    /// Keys while something other than the list has the keyboard. Returns whether that was all.
+    pub(super) fn ring_key(&mut self, vk: u32, ctrl: bool, shift: bool) -> bool {
+        if vk == 0x09 && !ctrl {
+            let v = self.stops();
+            let i = v.iter().position(|s| *s == self.ring).unwrap_or(0);
+            self.ring = v[(i + if shift { v.len() - 1 } else { 1 }) % v.len()];
+            return true;
+        }
+        let Some(a) = self.ring else { return false };
+        match vk {
+            0x0D | 0x20 if a != Act::Filter => { self.press_it(a); true }
+            0x1B if a != Act::Filter || self.filter.is_empty() => { self.ring = None; true }
+            0x25 | 0x27 if a != Act::Filter => {
+                // To the next of the same kind.
+                let v: Vec<Option<Act>> = self.stops().into_iter().filter(|s| s.is_some_and(|s| std::mem::discriminant(&s) == std::mem::discriminant(&a))).collect();
+                let i = v.iter().position(|s| *s == self.ring).unwrap_or(0);
+                if !v.is_empty() { self.ring = v[(i + if vk == 0x25 { v.len() - 1 } else { 1 }) % v.len()]; }
+                true
+            }
+            // Never ends a task from elsewhere: the one that would end is not where the keyboard is.
+            0x2E => a != Act::End,
+            0x21..=0x28 => { self.ring = None; vk == 0x25 || vk == 0x27 }
+            _ => false,
+        }
+    }
+    /// As a click, for what a mouse would also drag.
+    fn press_it(&mut self, a: Act) { match a { Act::Sort(t, c) => self.sort_by(t, c), a => self.act(a) } }
+    pub(super) fn draw_ring(&mut self) {
+        let Some(a) = self.ring else { return };
+        let r = self.place_of(a);
+        if r.w <= 0 { if !self.busy() { self.ring = None; } return; }
+        let (c, d, r) = (self.th().focus, self.cv.px(2.0), r.inset(self.cv.px(1.0)));
+        for e in [R::new(r.x, r.y, r.w, d), R::new(r.x, r.bottom() - d, r.w, d), R::new(r.x, r.y, d, r.h), R::new(r.right() - d, r.y, d, r.h)] { self.cv.fill(e, c); }
+    }
+
+    // ---- what a screen reader asks for ----
+
+    /// Does what a screen reader asked, to the thing with this number.
+    pub fn told(&mut self, what: usize, id: u64) {
+        use crate::access as ax;
+        if what == ax::WRITE {
+            let s = ax::text();
+            if self.busy() || !self.finds() { return; }
+            self.filter = s.chars().filter(|c| !c.is_control()).take(200).collect();
+            for i in [0, 5, 6] { (self.scroll[i].0, self.scroll[i].1) = (0.0, 0.0); }
+            self.arrange(true);
+            self.sort_services();
+            return self.sort_history();
+        }
+        let Some((act, more, at)) = self.spoken.iter().find(|s| s.id == id).map(|s| (s.act, s.more, s.at)) else { return };
+        match what {
+            ax::PRESS => { self.ring = None; self.press_it(act); if matches!(act, Act::Row(_) | Act::User(_)) { self.reveal(); } }
+            ax::MORE => self.act(more.unwrap_or(act)),
+            ax::SHOW => if let Some((i, y, h)) = at {
+                let v = self.view(i).h;
+                let s = &mut self.scroll[i];
+                s.1 = s.1.min(y as f32).max((y + h - v) as f32);
+                s.0 = s.1;
+                self.bound();
+            },
+            ax::FOCUS => match act {
+                Act::Row(_) | Act::User(_) | Act::Start(_) | Act::Svc(_) | Act::Past(_) | Act::Dev(_) => { self.ring = None; self.act(act); if self.listing() { self.reveal(); } }
+                Act::Set(s) => { self.ring = None; self.point_at(s); }
+                Act::Yes | Act::No => if let Some(c) = &mut self.confirm { c.yes = act == Act::Yes; },
+                Act::Pick(i) => if let Some(p) = &mut self.pop { p.at = Some(i); },
+                a if self.stops().contains(&Some(a)) => self.ring = Some(a),
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    fn put(&mut self, t: &mut Tree, up: usize, n: Node, act: Act, more: Option<Act>, at: Option<(usize, i32, i32)>) -> usize {
+        let i = t.add(up, Node { press: true, ..n });
+        self.spoken.push(Spoken { id: t.nodes[i].id, act, more, at });
+        i
+    }
+    /// Whatever of these is on screen, left to right.
+    fn put_all(&mut self, t: &mut Tree, up: usize, want: impl Fn(Act) -> bool) {
+        let mut v: Vec<(R, Act)> = vec![];
+        for (r, a) in &self.hits { if r.w > 0 && want(*a) && !v.iter().any(|x| x.1 == *a) { v.push((*r, *a)); } }
+        if !matches!(v.first(), Some((_, Act::Page(_)))) { v.sort_by_key(|x| x.0.x); }
+        for (r, a) in v {
+            let Some((role, name, key)) = self.name_of(a) else { continue };
+            let mut n = Node { key, ..Node::new(id(format!("{a:?}")), role, name, r) };
+            match a {
+                Act::Deep => n.on = Some(self.deep),
+                Act::Page(p) => n.chosen = Some(self.page == p),
+                Act::Tab(p) => n.chosen = Some(self.tab == p),
+                Act::Span(p) => n.chosen = Some(self.past.span == p),
+                Act::Filter => { n.value = Some(self.filter.clone()); n.help = "Typing anywhere fills it. Escape clears it.".into(); }
+                Act::Sort(tb, c) => {
+                    let (sort, desc) = self.order(tb);
+                    if let Some(s) = self.totals.iter().find(|x| x.0 == c).map(|x| &x.1).filter(|s| !s.is_empty()) { n.name += &format!(", {s} in all"); }
+                    if sort == c { n.name += if desc { ", sorted downwards" } else { ", sorted upwards" }; }
+                }
+                _ => {}
+            }
+            let i = self.put(t, up, n, a, None, None);
+            if self.ring == Some(a) { t.focus = i; }
+        }
+    }
+    fn rows(&mut self, t: &mut Tree, list: usize) {
+        type One = (Node, Act, Option<Act>, Option<(usize, i32, i32)>);
+        fn spell(v: Vec<(&str, String)>) -> String { v.into_iter().filter(|x| !x.1.is_empty() && x.1 != "–").map(|(l, s)| format!(", {l} {s}")).collect() }
+        let Some(tb) = self.table_now() else { return };
+        let cols: Vec<Col> = self.cols(tb, R::new(0, 0, self.wide, 1)).into_iter().map(|c| c.0).filter(|c| *c != Col::Name).collect();
+        let mut v: Vec<One> = vec![];
+        match tb {
+            Table::Procs | Table::Details | Table::Users => {
+                let mut y = 0;
+                for l in &self.lines {
+                    let h = self.line_h(l);
+                    let at = Some((0, y, h));
+                    y += h;
+                    let cells = |r: &Row, only: bool| spell(cols.iter().filter(|c| !only || matches!(c, Col::Cpu | Col::Mem | Col::Io | Col::Net | Col::Gpu | Col::GpuMem)).map(|c| (table::label(tb, *c), self.cell(r, *c))).collect());
+                    match l {
+                        Line::Head(g, n) => {
+                            let name = match g { Group::App => "Apps", Group::Background => "Background", Group::Windows => "Windows" };
+                            v.push((Node { open: Some(!self.shut.contains(g) || !self.filter.is_empty()), ..Node::new(id(("group", name)), Role::Row, format!("{name}, group of {n}"), R::default()) }, Act::Group(*g), None, at));
+                        }
+                        Line::User(i, r) => if let Some(u) = self.users.all.get(*i) {
+                            let name = format!("{}, {}, {}{}", u.called(), u.status(), plural(r.kids, "process", "processes"), cells(r, true));
+                            v.push((Node { open: Some(r.open), chosen: Some(self.users.sel == Some(u.session)), place: (0, 0, 1), ..Node::new(id(("user", u.session)), Role::Row, name, R::default()) }, Act::User(u.session), Some(Act::UserTwist(u.session)), at));
+                        },
+                        Line::Proc(r) => {
+                            let many = if r.kids > 0 && !r.open { format!(", {} processes", r.kids + 1) } else { String::new() };
+                            let kids = r.kids > 0;
+                            v.push((Node { open: kids.then_some(r.open), chosen: Some(self.sel == Some(r.key)), place: (0, 0, r.depth + 1), ..Node::new(id(("process", r.key)), Role::Row, format!("{}{many}{}", self.called(r.key), cells(r, false)), R::default()) }, Act::Row(r.key), kids.then_some(Act::Twist(r.key)), at));
+                        }
+                    }
+                }
+            }
+            Table::Startup => {
+                let (now, sel, h) = (self.running(), self.start_at(), self.cv.px(startup_page::LINE));
+                for (i, e) in self.starts.list.iter().enumerate() {
+                    let uses = now.get(i).copied().flatten().map_or(String::new(), |n| if n.0 == 0 { "not running now".into() } else { format!("using {} now", size(n.1)) });
+                    let more = [e.file.company.clone(), uses, e.impact.map_or(String::new(), |i| format!("{i:?} impact")), if e.gone { "its file is gone".into() } else { String::new() }, if e.locked { "your organisation decides this".into() } else { String::new() }];
+                    let s = more.into_iter().filter(|s| !s.is_empty()).map(|s| format!(", {s}")).collect::<String>();
+                    v.push((Node { on: Some(e.on), chosen: Some(sel == Some(i)), ..Node::new(id(("startup", format!("{:?}", e.place), &e.name)), Role::Row, format!("{}{s}", e.title), R::default()) }, Act::Start(i), Some(Act::StartTurn(Some(i))), Some((4, i as i32 * h, h))));
+                }
+            }
+            Table::Services => {
+                let (sel, h) = (self.svc_at(), self.cv.px(ROW));
+                for (i, s) in self.svcs.list().enumerate() {
+                    let cells = spell(cols.iter().map(|c| (table::label(tb, *c), self.svc_cell(s, *c))).collect());
+                    v.push((Node { chosen: Some(sel == Some(i)), ..Node::new(id(("service", &s.name)), Role::Row, format!("{}{cells}", s.title), R::default()) }, Act::Svc(i), None, Some((5, i as i32 * h, h))));
+                }
+            }
+            Table::History => {
+                let (sel, h) = (self.past_at(), self.cv.px(ROW));
+                for (i, (name, key, cells)) in self.past_rows(&cols).into_iter().enumerate() {
+                    let cells = spell(cols.iter().map(|c| table::label(tb, *c)).zip(cells).collect());
+                    v.push((Node { chosen: Some(sel == Some(i)), ..Node::new(id(("past", key)), Role::Row, format!("{name}{cells}"), R::default()) }, Act::Past(i), None, Some((6, i as i32 * h, h))));
+                }
+            }
+        }
+        // One pass over what is on screen, instead of a search for every row.
+        let seen: Vec<(R, Act)> = self.hits.iter().filter(|h| matches!(h.1, Act::Row(_) | Act::User(_) | Act::Group(_) | Act::Start(_) | Act::Svc(_) | Act::Past(_))).copied().collect();
+        let (n, mut left) = (v.len() as i32, seen.len());
+        for (i, (mut node, a, more, at)) in v.into_iter().enumerate() {
+            if left > 0 { if let Some(s) = seen.iter().find(|s| s.1 == a) { node.r = s.0; left -= 1; } }
+            (node.place.0, node.place.1) = (i as i32 + 1, n);
+            let chosen = node.chosen == Some(true);
+            let i = self.put(t, list, node, a, more, at);
+            if chosen && self.ring.is_none() { t.focus = i; }
+        }
+    }
+    pub fn describe(&mut self) -> Tree {
+        let full = self.cv.full();
+        let mut t = Tree::new("Saihai", full);
+        self.spoken.clear();
+        // Something over the page hides all of it.
+        if let Some(c) = &self.confirm {
+            let (title, body, yes) = (c.title.clone(), c.body.clone(), c.yes);
+            let d = t.add(0, Node::new(id(&title), Role::Dialog, title, self.place_of(Act::Bar(9))));
+            t.text(d, Role::Text, body.clone(), R::default());
+            for a in [Act::Yes, Act::No] {
+                let Some((role, name, key)) = self.name_of(a) else { continue };
+                let n = Node { key, ..Node::new(id(format!("{a:?}")), role, name, self.place_of(a)) };
+                let i = self.put(&mut t, d, n, a, None, None);
+                if yes == (a == Act::Yes) { t.focus = i; }
+            }
+            t.news = body;
+            return t;
+        }
+        if let Some((items, at)) = self.pop.as_ref().map(|p| (p.spoken(), p.at)) {
+            let m = t.add(0, Node::new(id("menu"), Role::Menu, "Menu", R::default()));
+            t.focus = m;
+            let n = items.len() as i32;
+            for (i, (name, key, on, tick)) in items.into_iter().enumerate() {
+                let a = Act::Pick(i);
+                let one = Node { key, dead: !on, on: tick, place: (i as i32 + 1, n, 0), ..Node::new(id(("pick", i)), Role::Item, name, self.place_of(a)) };
+                let k = self.put(&mut t, m, one, a, None, None);
+                if at == Some(i) { t.focus = k; }
+            }
+            return t;
+        }
+        if self.menu {
+            let m = t.add(0, Node::new(id("themes"), Role::List, "Themes", R::default()));
+            for (i, th) in THEMES.iter().enumerate() {
+                let a = Act::Theme(i);
+                let one = Node { chosen: Some(i == self.theme), place: (i as i32 + 1, THEMES.len() as i32, 0), ..Node::new(id(("theme", i)), Role::Row, th.name, self.place_of(a)) };
+                let k = self.put(&mut t, m, one, a, None, None);
+                if i == self.theme { t.focus = k; }
+            }
+            return t;
+        }
+        let rail = t.add(0, Node::new(id("pages"), Role::Tabs, "Pages", R::default()));
+        self.put_all(&mut t, rail, |a| matches!(a, Act::Page(_)));
+        self.put_all(&mut t, 0, |a| a == Act::Filter);
+        if self.page != Page::Settings {
+            let bar = t.add(0, Node::new(id("commands"), Role::Bar, "Commands", R::default()));
+            self.put_all(&mut t, bar, |a| matches!(a, Act::Deep | Act::Pause | Act::End | Act::StartTurn(None) | Act::Serve(_) | Act::Leave(_) | Act::Span(_)));
+        }
+        let name = perf_page::PAGES.iter().find(|p| p.0 == self.page).map_or("", |p| p.1);
+        let key = id(("page", name));
+        match self.page {
+            Page::Settings => {
+                let g = t.add(0, Node::new(key, Role::Panel, name, self.set.view));
+                for (s, name, about, on, at, dead) in self.set_rows() {
+                    let a = Act::Set(s);
+                    let n = Node { help: about, on, dead, ..Node::new(id(format!("{a:?}")), if on.is_some() { Role::Switch } else { Role::Button }, name, self.place_of(a)) };
+                    let i = self.put(&mut t, g, n, a, None, None);
+                    if at && self.ring.is_none() { t.focus = i; }
+                }
+            }
+            Page::Performance => {
+                let g = t.add(0, Node::new(key, Role::List, name, self.cards));
+                let at = self.dev_at();
+                let v: Vec<(String, String, String)> = self.devs.iter().map(|d| (d.id.clone(), d.name.clone(), d.value.clone())).collect();
+                let n = v.len() as i32;
+                for (i, (dev, name, value)) in v.into_iter().enumerate() {
+                    let a = Act::Dev(i);
+                    let one = Node { chosen: Some(i == at), place: (i as i32 + 1, n, 0), ..Node::new(id(("device", dev)), Role::Row, format!("{name}, {value}"), self.place_of(a)) };
+                    let k = self.put(&mut t, g, one, a, None, None);
+                    if i == at && self.ring.is_none() { t.focus = k; }
+                }
+                if let Some(d) = self.devs.get(at) {
+                    let g = t.add(0, Node::new(id("device"), Role::Panel, format!("{}, {}", d.name, d.model), self.body));
+                    for f in &d.figures { t.text(g, Role::Text, format!("{}: {}", f.0, f.1), self.body); }
+                    for f in &d.facts { t.text(g, Role::Text, format!("{}: {}", f.0, f.1), self.body); }
+                }
+            }
+            _ => {
+                let head = t.add(0, Node::new(id("columns"), Role::Head, "Columns", R::default()));
+                self.put_all(&mut t, head, |a| matches!(a, Act::Sort(..)));
+                let g = t.add(0, Node::new(key, Role::List, name, self.view(match self.page { Page::Startup => 4, Page::Services => 5, Page::History => 6, _ => 0 })));
+                if self.ring.is_none() { t.focus = g; }
+                self.rows(&mut t, g);
+            }
+        }
+        t.text(0, Role::Text, self.empty.clone(), R::default());
+        if self.deep && self.page != Page::Settings {
+            let title = match self.page {
+                Page::Performance => None,
+                Page::Services => self.svc().map(|s| s.title.clone()),
+                Page::Startup => self.start_at().map(|i| self.starts.list[i].title.clone()),
+                Page::History => self.past_at().map(|i| self.past_rows(&[]).swap_remove(i).0),
+                _ => self.user().map(|u| u.called().to_string()).or(self.sel.map(|k| self.title(k))),
+            };
+            let g = t.add(0, Node::new(id("deep"), Role::Panel, title.map_or("More".into(), |s| format!("More about {s}")), self.side));
+            if self.hits.iter().any(|h| matches!(h.1, Act::Tab(_))) {
+                let tabs = t.add(g, Node::new(id("tabs"), Role::Tabs, "Details", R::default()));
+                self.put_all(&mut t, tabs, |a| matches!(a, Act::Tab(_)));
+            }
+            for x in &self.side_items {
+                if let (It::Figures, Some(p)) = (x, self.sel.and_then(|k| self.sys.procs.get(&k))) {
+                    t.text(g, Role::Text, format!("CPU {}, memory {}, {}, {}", pct(p.cpu), size(p.mem), plural(p.threads as usize, "thread", "threads"), plural(p.handles as usize, "handle", "handles")), self.side);
+                    continue;
+                }
+                let (role, s) = it(x);
+                t.text(g, role, s, self.side);
+            }
+        }
+        t.text(0, Role::Text, self.toast.as_ref().map_or(&self.line, |s| &s.0).clone(), R::default());
+        self.put_all(&mut t, 0, |a| a == Act::Themes);
+        self.put_all(&mut t, 0, |a| matches!(a, Act::Min | Act::Max | Act::Close));
+        t.news = self.news();
+        t
+    }
+    /// What to say aloud, if it is not what was last said.
+    fn news(&self) -> String {
+        if let Some(s) = &self.toast { return s.0.clone(); }
+        if self.page == Page::Settings { return if self.set.waiting { "Waiting for Windows to ask you.".into() } else { self.set.said.into() }; }
+        if !self.empty.is_empty() { return self.empty.clone(); }
+        if !self.filter.is_empty() && self.finds() {
+            let n = match self.page { Page::Services => self.svcs.list().count(), Page::History => self.past_rows(&[]).len(), _ => self.lines.iter().filter(|l| matches!(l, Line::Proc(_))).count() };
+            return format!("{}: {}", self.filter, plural(n, "match", "matches"));
+        }
+        if self.paused { "Paused".into() } else { String::new() }
+    }
+}

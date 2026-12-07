@@ -95,6 +95,7 @@ pub enum Pull {
 
 /// An open menu.
 pub struct Pop { x: i32, y: i32, items: Vec<Item>, pub at: Option<usize>, columns: Option<Table> }
+impl Pop { /** Label, key, whether it can be chosen, tick. */ pub(super) fn spoken(&self) -> Vec<(String, &'static str, bool, Option<bool>)> { self.items.iter().map(|i| (i.label.clone(), i.key, i.on, i.tick)).collect() } }
 struct Item { label: String, key: &'static str, act: Act, on: bool, /** Ticked or not, if it can be. */ tick: Option<bool>, /** A line above it. */ line: bool }
 fn item(label: impl Into<String>, key: &'static str, act: Act, on: bool) -> Item { Item { label: label.into(), key, act, on, tick: None, line: false } }
 pub const PRIORITIES: [(u32, &str); 5] = [(0x80, "High"), (0x8000, "Above normal"), (0x20, "Normal"), (0x4000, "Below normal"), (0x40, "Low")];
@@ -301,6 +302,7 @@ impl App {
         let side = self.beside(tb, r);
         let (sort, desc) = self.order(tb);
         let cols = self.cols(tb, r);
+        self.totals.clear();
         for &(c, cr) in &cols {
             let area = if c == Name { r } else { side };
             let old = self.cv.clip(area);
@@ -314,7 +316,9 @@ impl App {
             if figure(c) {
                 let w = self.cv.text_r(F::Small, lo, ink, name);
                 if sort == c { self.cv.icon(arrow, lo.right() - w - p12 - p4, lo.y + (lo.h - p12) / 2, p12, ink); }
-                self.cv.text_r(F::NumBold, R::new(lo.x, cr.y + p4, lo.w, cr.h / 2 - self.cv.px(2.0)), t.ink, &total(c));
+                let all = total(c);
+                self.cv.text_r(F::NumBold, R::new(lo.x, cr.y + p4, lo.w, cr.h / 2 - self.cv.px(2.0)), t.ink, &all);
+                self.totals.push((c, all));
             } else {
                 let lo = if matches!(c, Name | Impact) { R::new(lo.x + p8, lo.y, lo.w - p8, lo.h) } else { lo };
                 let w = self.cv.text(F::Small, lo, ink, name);

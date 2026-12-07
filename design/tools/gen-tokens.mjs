@@ -20,7 +20,7 @@ const tint = (hue, ground, w, ink, min) => { let c = mix(hue, ground, w); for (l
 const on = (fill, dark, light) => (ratio(dark, fill) >= ratio(light, fill) ? dark : light);
 
 // ---------- palettes ----------
-// Four working themes first (the ones you leave on all day), then four for fun.
+// Four working themes first (the ones you leave on all day), four for fun, then two more of each.
 const T = [
   { id: 'jin', name: 'Jin', dark: true,
     bg: '#121110', surface: '#191816', raised: '#24221f', sunken: '#0b0a09', line: '#302d28', ink: '#f2ecdf',
@@ -78,6 +78,34 @@ const T = [
     heat: '#e8b400', heatMax: '#b3261a', ok: '#005f5f', warn: '#6e4a00', danger: '#a11a12', dangerFill: '#a11a12',
     kSystem: '#16307a', kService: '#5a2a8a', kPackaged: '#005f5f', kManaged: '#7a3d00',
     scrim: 'rgba(22, 21, 18, 0.5)', shadow: '4px 4px 0 rgba(22, 21, 18, 0.35)' },
+  { id: 'yoru', name: 'Yoru', dark: true,
+    bg: '#0c1020', surface: '#12172a', raised: '#1c2340', sunken: '#070a16', line: '#262e50', ink: '#e6eaf8',
+    accent: '#a9b8ff', focus: '#ffffff', graph: '#070a16',
+    cpu: '#6cb8ff', mem: '#c09cff', disk: '#6fe0c0', net: '#ffb070', gpu: '#ff90c0',
+    heat: '#7a8cff', heatMax: '#ff8a70', ok: '#70dccc', warn: '#f0cc70', danger: '#ff9490', dangerFill: '#d84858',
+    kSystem: '#90c0ff', kService: '#cca8ff', kPackaged: '#78dcd0', kManaged: '#f0bc88',
+    scrim: 'rgba(4, 6, 14, 0.74)', shadow: '0 12px 32px rgba(0, 0, 0, 0.55)' },
+  { id: 'matcha', name: 'Matcha', dark: true,
+    bg: '#10150e', surface: '#161d14', raised: '#212b1d', sunken: '#0a0e08', line: '#2c3828', ink: '#eef2e2',
+    accent: '#b4d472', focus: '#f6ffdc', graph: '#0a0e08',
+    cpu: '#b4d472', mem: '#e0b878', disk: '#74d0b0', net: '#f09c68', gpu: '#d0a0e8',
+    heat: '#b4c850', heatMax: '#f08848', ok: '#70d0b8', warn: '#e8c860', danger: '#ff9880', dangerFill: '#cc4a34',
+    kSystem: '#98c4e0', kService: '#d0a8e8', kPackaged: '#78d4bc', kManaged: '#e4b880',
+    scrim: 'rgba(5, 8, 4, 0.72)', shadow: '0 12px 32px rgba(0, 0, 0, 0.5)' },
+  { id: 'sakura', name: 'Sakura', dark: false,
+    bg: '#fbeaee', surface: '#fff6f7', raised: '#ffffff', sunken: '#f5dde3', line: '#efcdd6', ink: '#33161f',
+    accent: '#b02a5c', focus: '#33161f', graph: '#fffafb',
+    cpu: '#b8326a', mem: '#7c4cb8', disk: '#3a7a4c', net: '#b05c10', gpu: '#1c74a8',
+    heat: '#f48cac', heatMax: '#b8244c', ok: '#106c60', warn: '#855400', danger: '#a81c24', dangerFill: '#a81c24',
+    kSystem: '#2a5890', kService: '#6c3ca8', kPackaged: '#106c60', kManaged: '#84480c',
+    scrim: 'rgba(51, 22, 31, 0.42)', shadow: '0 8px 24px rgba(120, 40, 70, 0.16)' },
+  { id: 'blueprint', name: 'Blueprint', dark: true,
+    bg: '#0e3a6e', surface: '#114178', raised: '#1a4f8c', sunken: '#0a2f5c', line: '#3a6ca6', ink: '#f4f9ff',
+    accent: '#ffffff', focus: '#ffe27a', graph: '#0a2f5c',
+    cpu: '#ffffff', mem: '#ffe27a', disk: '#8af0c8', net: '#ffb888', gpu: '#ffb0dc',
+    heat: '#8cc4ff', heatMax: '#ffe27a', ok: '#98f4e0', warn: '#ffe27a', danger: '#ffc0b4', dangerFill: '#c03a30',
+    kSystem: '#b4d8ff', kService: '#e0ccff', kPackaged: '#98f4e0', kManaged: '#ffd0a0',
+    scrim: 'rgba(4, 20, 42, 0.7)', shadow: '0 0 0 1px rgba(244, 249, 255, 0.6)' },
 ];
 
 const U = {
@@ -189,7 +217,7 @@ const tokens = {
   name: 'Saihai',
   version: 1,
   color: {
-    note: 'Eight themes, one token set. Four to work in (Jin, Washi, Graphite, High contrast) and four for fun (Netrunner, Synthwave, Phosphor, Beige box).',
+    note: 'Twelve themes, one token set. Six to work in (Jin, Washi, Graphite, High contrast, Yoru, Matcha) and six for fun (Netrunner, Synthwave, Phosphor, Beige box, Sakura, Blueprint).',
     themes,
     tokens: colorTokens,
   },

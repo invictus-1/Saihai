@@ -15,6 +15,8 @@ pub struct Svcs {
     pub(super) view: R,
 }
 
+impl Svcs { /** As the page shows them. */ pub(super) fn list(&self) -> impl Iterator<Item = &Svc> { self.shown.iter().map(|i| &self.all[*i]) } }
+
 impl App {
     pub(super) fn load_services(&mut self) {
         let Some(w) = &self.workers else { return };
@@ -145,7 +147,7 @@ impl App {
         }
         if shown.is_empty() {
             let s = if !self.svcs.loaded { "Looking…".into() } else { format!("No service matches “{}”. Esc clears the filter.", self.filter) };
-            self.cv.text_c(F::Body, R::new(v.x, v.y, v.w, self.cv.px(120.0)), t.ink_muted, &s);
+            self.draw_empty(v, s);
         }
         self.cv.unclip(old);
         (self.svcs.all, self.svcs.shown) = (all, shown);

@@ -12,7 +12,7 @@ const CARD: f32 = 56.0;
 impl App {
     fn tone(&self, k: Kind) -> u32 { let t = self.th(); match k { Kind::Cpu => t.cpu, Kind::Mem => t.mem, Kind::Disk => t.disk, Kind::Net => t.net, Kind::Gpu => t.gpu } }
     /// The chosen device, or the first if it has been unplugged.
-    fn dev_at(&self) -> usize { self.devs.iter().position(|d| d.id == self.dev).unwrap_or(0) }
+    pub(super) fn dev_at(&self) -> usize { self.devs.iter().position(|d| d.id == self.dev).unwrap_or(0) }
 
     pub fn go_page(&mut self, p: Page) {
         if self.page == p { return; }
@@ -87,7 +87,7 @@ impl App {
 
     pub(super) fn draw_perf(&mut self, r: R) {
         let t = self.th();
-        if self.devs.is_empty() { self.cv.text_c(F::Body, R::new(r.x, r.y, r.w, self.cv.px(120.0)), t.ink_muted, "Reading the hardware…"); return; }
+        if self.devs.is_empty() { return self.draw_empty(r, "Reading the hardware…".into()); }
         let cw = self.cv.px(if r.w >= self.cv.px(640.0) { 236.0 } else { 196.0 });
         self.cards = R::new(r.x, r.y, cw, r.h);
         self.body = R::new(r.x + cw + 1, r.y, r.w - cw - 1, r.h);

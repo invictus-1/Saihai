@@ -2,7 +2,7 @@
 use super::*;
 use crate::{replace, startup::{self, Entry, Impact, Place}};
 
-const LINE: f32 = 32.0;
+pub(super) const LINE: f32 = 32.0;
 type Id = (Place, String);
 
 pub struct Starts {
@@ -56,7 +56,7 @@ impl App {
     }
     /// For each entry, how many processes it has now and their memory, with everything they started.
     /// Nothing for programs that only run something else, as they may be running for another reason.
-    fn running(&self) -> Vec<Option<(usize, u64)>> { self.processes().iter().map(|s| s.as_ref().map(|s| (s.len(), self.memory(s)))).collect() }
+    pub(super) fn running(&self) -> Vec<Option<(usize, u64)>> { self.processes().iter().map(|s| s.as_ref().map(|s| (s.len(), self.memory(s)))).collect() }
     fn memory(&self, s: &HashSet<Key>) -> u64 { s.iter().filter_map(|k| self.sys.procs.get(k)).map(|p| p.mem).sum() }
     fn processes(&self) -> Vec<Option<HashSet<Key>>> {
         let mut by: HashMap<&str, Vec<Key>> = HashMap::new();
@@ -179,7 +179,7 @@ impl App {
         }
         if list.is_empty() {
             let s = if self.starts.loaded { "Nothing starts by itself when you sign in." } else { "Looking…" };
-            self.cv.text_c(F::Body, R::new(v.x, v.y, v.w, p(120.0)), t.ink_muted, s);
+            self.draw_empty(v, s.into());
         }
         self.cv.unclip(old);
         // The header, with what everything together costs now.

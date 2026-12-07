@@ -58,6 +58,28 @@ impl App {
         w.later(|| Msg::Restarted(replace::as_admin("--again", false).is_some()));
     }
 
+    /// A setting in words, and what changes it.
+    fn set_row(&self, s: Set) -> (&'static str, String, Control) {
+        match s {
+            Set::Replace => match &self.set.state {
+                State::Off | State::On => ("Replace Task Manager", "Ctrl+Shift+Esc, Ctrl+Alt+Del and the taskbar menu open Saihai. Windows asks for an administrator once. If Saihai ever fails, Windows' Task Manager opens instead.".to_string(), Control::Switch(self.set.state == State::On)),
+                State::Older => ("Replace Task Manager", "On, but Ctrl+Shift+Esc opens a different build of Saihai than this one.".into(), Control::Button("Use this one")),
+                State::Other(v) => ("Replace Task Manager", format!("Another program already does this: {v}. Turn it off there first."), Control::None),
+            },
+            Set::Original => ("Windows' Task Manager", "Opens the original, whenever you want it.".into(), Control::Button("Open")),
+            Set::Admin if self.set.admin => ("Administrator rights", "Saihai has them now, until you close it.".into(), Control::None),
+            Set::Admin => ("Administrator rights", "Needed to end or look inside programs that run as administrator.".into(), Control::Button("Restart with them")),
+            Set::Gb => ("Memory in GB", "Writes a gigabyte and more as GB: 4.9 GB instead of 5,000 MB. GPU memory too.".into(), Control::Switch(in_gb())),
+            Set::Exact(i) => { let say = [["Shown as 53%.", "Shown as 8.5/16."], ["Shown as 41%.", "Shown as 13.1 GB."], ["Shown as 21%.", "Shown as 3.3 GB."]]; (["Exact CPU total", "Exact memory total", "Exact GPU memory"][i], say[i][self.exact[i] as usize].into(), Control::Switch(self.exact[i])) }
+            Set::Theme => ("Theme", self.th().name.to_string(), Control::Button("Change")),
+        }
+    }
+    /// For screen readers: which, name, words, switch, whether the keyboard is on it, and whether nothing can change it.
+    pub(super) fn set_rows(&self) -> Vec<(Set, &'static str, String, Option<bool>, bool, bool)> {
+        ROWS.into_iter().enumerate().map(|(i, s)| { let (n, about, c) = self.set_row(s); (s, n, if s == Set::Replace && !self.set.said.is_empty() { format!("{about} {}", self.set.said) } else { about }, if let Control::Switch(on) = c { Some(on) } else { None }, i == self.set.at, matches!(c, Control::None)) }).collect()
+    }
+    pub(super) fn point_at(&mut self, s: Set) { self.set.at = ROWS.iter().position(|r| *r == s).unwrap_or(0); self.set.follow = true; }
+
     pub(super) fn draw_settings(&mut self, r: R) {
         let t = self.th();
         let k1 = self.cv.scale;
@@ -75,19 +97,7 @@ impl App {
             let wait = self.set.waiting;
             let third = (full - p(16.0)) / 3;
             let (x, w) = if let Set::Exact(i) = s { (left + i as i32 * (third + p(8.0)), third) } else { (left, full) };
-            let (name, about, control) = match s {
-                Set::Replace => match &self.set.state {
-                    State::Off | State::On => ("Replace Task Manager", "Ctrl+Shift+Esc, Ctrl+Alt+Del and the taskbar menu open Saihai. Windows asks for an administrator once. If Saihai ever fails, Windows' Task Manager opens instead.".to_string(), Control::Switch(self.set.state == State::On)),
-                    State::Older => ("Replace Task Manager", "On, but Ctrl+Shift+Esc opens a different build of Saihai than this one.".into(), Control::Button("Use this one")),
-                    State::Other(v) => ("Replace Task Manager", format!("Another program already does this: {v}. Turn it off there first."), Control::None),
-                },
-                Set::Original => ("Windows' Task Manager", "Opens the original, whenever you want it.".into(), Control::Button("Open")),
-                Set::Admin if self.set.admin => ("Administrator rights", "Saihai has them now, until you close it.".into(), Control::None),
-                Set::Admin => ("Administrator rights", "Needed to end or look inside programs that run as administrator.".into(), Control::Button("Restart with them")),
-                Set::Gb => ("Memory in GB", "Writes a gigabyte and more as GB: 4.9 GB instead of 5,000 MB. GPU memory too.".into(), Control::Switch(in_gb())),
-                Set::Exact(i) => { let say = [["Shown as 53%.", "Shown as 8.5/16."], ["Shown as 41%.", "Shown as 13.1 GB."], ["Shown as 21%.", "Shown as 3.3 GB."]]; (["Exact CPU total", "Exact memory total", "Exact GPU memory"][i], say[i][self.exact[i] as usize].into(), Control::Switch(self.exact[i])) }
-                Set::Theme => ("Theme", t.name.to_string(), Control::Button("Change")),
-            };
+            let (name, about, control) = self.set_row(s);
             let side = match &control { Control::Switch(_) => p(34.0), Control::Button(b) => self.cv.width(F::Body, b) + p(28.0), Control::None => 0 };
             let about = self.cv.wrap(F::Body, &about, w - side - p16 * 3, 4);
             let said = if s == Set::Replace { if wait { "Waiting for Windows to ask you…" } else { self.set.said } } else { "" };

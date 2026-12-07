@@ -19,7 +19,7 @@ fn main() {
 
     // Opening the window needs none of these, so do not load them at start.
     println!("cargo:rustc-link-arg-bins=delayimp.lib");
-    for d in ["wintrust", "crypt32", "version", "iphlpapi", "shell32", "shlwapi", "ole32"] { println!("cargo:rustc-link-arg-bins=/DELAYLOAD:{d}.dll"); }
+    for d in ["wintrust", "crypt32", "version", "iphlpapi", "shell32", "shlwapi", "ole32", "oleaut32"] { println!("cargo:rustc-link-arg-bins=/DELAYLOAD:{d}.dll"); }
 
     // A clean Windows has no VCRUNTIME140.dll. RUSTFLAGS in the environment replaces .cargo/config.toml, so check.
     if !env::var("CARGO_CFG_TARGET_FEATURE").unwrap_or_default().split(',').any(|f| f == "crt-static") { panic!("build with -C target-feature=+crt-static, as .cargo/config.toml does"); }

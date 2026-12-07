@@ -1,6 +1,6 @@
 //! The setup window: the moving scene on the left, words and choices on the right.
 use super::{scene::{self, clamp, ease, Show}, *};
-use crate::{gfx::{blend, Canvas, Icon, F, R}, icons as ic, Theme, THEMES};
+use crate::{access::{self, Node, Role, Tree}, gfx::{blend, Canvas, Icon, F, R}, icons as ic, Theme, THEMES};
 use std::{cell::RefCell, sync::mpsc, time::Instant};
 use windows_sys::{
     w,
@@ -44,6 +44,9 @@ struct Setup {
     end: Option<Option<u32>>,
     said: &'static str,
     hits: Vec<(R, A)>,
+    /// For screen readers: what is written, and what each control is called, with its switch and words.
+    told: Vec<String>,
+    names: Vec<(A, String, Option<bool>, String)>,
     mouse: (i32, i32),
     press: Option<A>,
     /// The control the keyboard is on, shown once a key has been used.
@@ -57,7 +60,7 @@ impl Setup {
     fn new(mode: Mode, scale: f32, theme: usize) -> Setup {
         let mut s = Setup {
             cv: Canvas::new(scale), icon: Icon { size: 1, px: vec![0] }, mode, had: false, other: false, place: false, desktop: true, data: false, theme, screen: Screen::Ask, now: 0.0, from: 0.0, step: None, shown: 0.0, end: None, said: "",
-            hits: vec![], mouse: (-1, -1), press: None, at: usize::MAX, keys: false, motion: true, focused: true,
+            hits: vec![], told: vec![], names: vec![], mouse: (-1, -1), press: None, at: usize::MAX, keys: false, motion: true, focused: true,
         };
         s.sized(scale);
         s
@@ -98,6 +101,8 @@ impl Setup {
         };
         scene::draw(&mut self.cv, t, &self.icon, show, now, s, busy);
         self.hits.clear();
+        self.told.clear();
+        self.names.clear();
         let k = self.cv.scale;
         let p = move |v: f32| (v * k).round() as i32;
         for (i, (a, icon)) in [(A::Min, ic::MIN), (A::Close, ic::CLOSE)].into_iter().enumerate() {
@@ -120,12 +125,14 @@ impl Setup {
     fn come(&self, s: f32, i: f32) -> (f32, i32) { let e = ease((s - i * 0.045) / 0.26); (e, self.cv.px(PANE + 12.0 * (1.0 - e))) }
     fn ink(&self, c: u32, e: f32) -> u32 { blend(c, self.th().bg, (clamp(e) * 255.0) as u32) }
     fn title(&mut self, s: f32, y: f32, text: &str) {
+        self.told.push(text.into());
         let ((e, x), c) = (self.come(s, 0.0), self.th().ink);
         let ink = self.ink(c, e);
         if e > 0.0 { self.cv.text(F::Display, R::new(x, self.cv.px(y), self.cv.px(350.0), self.cv.px(42.0)), ink, text); }
     }
     /// Wrapped words. Returns where they end.
     fn words(&mut self, s: f32, i: f32, y: f32, c: u32, text: &str) -> f32 {
+        self.told.push(text.into());
         let (e, x) = self.come(s, i);
         let ink = self.ink(c, e);
         let lines = if e <= 0.0 { vec![] } else { self.cv.wrap(F::Body, text, self.cv.px(W - PANE - 30.0), 5) };
@@ -144,6 +151,7 @@ impl Setup {
         let b = R::new(x, self.cv.px(y), self.cv.px(W - PANE - 24.0), self.cv.px(h));
         if e <= 0.0 { return y + h; }
         let hot = self.hit(b, a);
+        self.names.push((a, name.into(), Some(on), about.into()));
         let under = self.cv.grab(b.inset(-self.cv.px(4.0)));
         self.ring(b, a);
         let rad = self.cv.px(6.0);
@@ -165,6 +173,7 @@ impl Setup {
         let r = R::new(self.cv.px(right - w), self.cv.px(H - 24.0 - 36.0 + 8.0 * (1.0 - e)), self.cv.px(w), self.cv.px(36.0));
         if e <= 0.0 { return right - w - 10.0; }
         let hot = self.hit(r, a);
+        self.names.push((a, label.into(), None, String::new()));
         let under = self.cv.grab(r.inset(-self.cv.px(4.0)));
         self.ring(r, a);
         let (fill, ink) = match look { Look::Main => (t.accent, t.on_accent), Look::Danger => (t.danger_fill, t.on_danger), Look::Plain => (t.surface_raised, t.ink) };
@@ -176,6 +185,26 @@ impl Setup {
         self.cv.veil(under, (e * 255.0) as u32);
         right - w - 10.0
     }
+
+    /// The window in words.
+    fn describe(&self) -> Tree {
+        let mut t = Tree::new("Saihai Setup", self.cv.full());
+        for s in &self.told { t.text(0, Role::Text, s.clone(), R::default()); }
+        for (i, (r, a)) in self.hits.iter().enumerate() {
+            let (name, on, help) = match a {
+                A::Min => ("Minimize".into(), None, String::new()),
+                A::Theme(i) => (format!("Theme: {}", THEMES[*i].name), Some(*i == self.theme), String::new()),
+                A::Close if i < 2 => ("Close".into(), None, String::new()),
+                a => match self.names.iter().find(|n| n.0 == *a) { Some(n) => (n.1.clone(), n.2, n.3.clone()), None => continue },
+            };
+            let n = t.add(0, Node { on, help, press: true, ..Node::new(access::id(("setup", i)), if on.is_some() { Role::Switch } else { Role::Button }, name, *r) });
+            if self.keys && self.at == i { t.focus = n; }
+        }
+        t.news = self.told.join(" ");
+        t
+    }
+    /// What the thing with this number does.
+    fn meant(&self, id: u64) -> Option<(usize, A)> { (0..self.hits.len()).find(|i| access::id(("setup", *i)) == id).map(|i| (i, self.hits[i].1)) }
 
     fn ask(&mut self, s: f32) {
         let t = self.th();
@@ -192,18 +221,18 @@ impl Setup {
         let (e, x) = self.come(s, 4.0);
         let ink = self.ink(t.ink_muted, e);
         let name = format!("Theme: {}", t.name);
-        self.cv.text(F::Small, R::new(x, self.cv.px(y), self.cv.px(150.0), self.cv.px(24.0)), ink, &name);
+        self.cv.text(F::Small, R::new(x, self.cv.px(y - 6.0), self.cv.px(250.0), self.cv.px(20.0)), ink, &name);
         for (i, th) in THEMES.iter().enumerate() {
             // Each swatch pops in after the last.
             let e = ease((s - 0.25 - i as f32 * 0.04) / 0.2);
             let (d, on) = (self.cv.px(22.0), i == self.theme);
-            let c = R::new(self.cv.px(PANE + 152.0 + i as f32 * 27.5), self.cv.px(y + 1.0), d, d);
+            let c = R::new(self.cv.px(PANE + i as f32 * 31.6), self.cv.px(y + 17.0), d, d);
             let hot = self.hit(c, A::Theme(i));
             self.ring(c, A::Theme(i));
             let g = ((1.0 - e) * d as f32 / 2.0) as i32;
             if e > 0.05 { let o = c.inset(g); self.cv.boxed(o, d, th.bg, if on || hot { t.ink } else { t.line_strong }); let i = o.inset((o.w * 3 / 10).max(1)); self.cv.round(i, d, th.accent); }
         }
-        self.words(s, 5.0, y + 34.0, t.ink_muted, "Goes to Program Files. Windows will ask you once.");
+        self.words(s, 5.0, y + 46.0, t.ink_muted, "Goes to Program Files. Windows will ask you once.");
         self.button(s, W - 24.0, A::Go, if self.had { "Update" } else { "Install" }, Look::Main);
     }
     fn ask_remove(&mut self, s: f32) {
@@ -230,6 +259,7 @@ impl Setup {
             self.cv.boxed(c, d, fill, edge);
             if now { let r = (d as f32 * 0.32 * (0.75 + 0.25 * (self.now * 7.0).sin())) as i32; self.cv.round(R::new(c.x + d / 2 - r, c.y + d / 2 - r, r * 2, r * 2), d, t.accent); }
             if done { let m = self.cv.px(14.0); self.cv.icon(ic::CHECK, c.x + (d - m) / 2, c.y + (d - m) / 2, m, t.on_accent); }
+            if now { self.told.push(name.into()); }
             let ink = self.ink(if now { t.ink } else { t.ink_muted }, e);
             self.cv.text(if now { F::Bold } else { F::Body }, R::new(x + d + self.cv.px(12.0), c.y, self.cv.px(320.0), d), ink, name);
         }
@@ -370,6 +400,15 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             });
             SetForegroundWindow(h);
         }
+        WM_GETOBJECT => return access::ask(h, wp, lp).unwrap_or_else(|| DefWindowProcW(h, m, wp, lp)),
+        access::WM_ACCESS => {
+            match (wp, with(|s| s.meant(lp as u64)).flatten()) {
+                (access::PRESS | access::MORE, Some((_, a))) => act(h, a),
+                (access::FOCUS, Some((i, _))) => { with(|s| (s.at, s.keys) = (i, true)); }
+                _ => {}
+            }
+            access::looked(with(|s| { s.render(); s.describe() }));
+        }
         WM_ACTIVATE => { with(|s| s.focused = wp & 0xffff != 0); }
         WM_DPICHANGED => {
             with(|s| s.sized((wp & 0xffff) as f32 / 96.0));
@@ -383,11 +422,12 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             let dc = BeginPaint(h, &mut ps);
             with(|s| { s.render(); BitBlt(dc, 0, 0, s.cv.w, s.cv.h, s.cv.dc, 0, 0, SRCCOPY); });
             EndPaint(h, &ps);
+            access::drawn(|| with(|s| s.describe()));
             return 0;
         }
         // Not while files are being changed.
         WM_CLOSE if with(|s| s.screen == Screen::Work && s.end.is_none()) == Some(true) => return 0,
-        WM_DESTROY => { PostQuitMessage(0); return 0; }
+        WM_DESTROY => { access::close(h); PostQuitMessage(0); return 0; }
         _ => return DefWindowProcW(h, m, wp, lp),
     }
     InvalidateRect(h, null(), 0);
