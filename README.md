@@ -176,7 +176,7 @@ It is written in Rust and draws its own window, without a browser engine or the 
 
 Turning the switch on asks for an administrator once. It copies Saihai to Program Files and sets the `Debugger` value for `taskmgr.exe` under Image File Execution Options, as Process Explorer does. It then checks that Windows opens Saihai and that the original can still be opened, and undoes everything if not. Turning it off removes the value.
 
-Windows gives whatever stands in for Task Manager administrator rights without asking, if your account is an administrator. Started that way, Saihai obeys nothing but Task Manager's own arguments, so other programs cannot use it to change your PC.
+On an administrator's account, Windows can give whatever stands in for Task Manager administrator rights without asking. Started that way, Saihai obeys nothing but Task Manager's own arguments, so other programs cannot use it to change your PC.
 
 You always have a way back to the original:
 
