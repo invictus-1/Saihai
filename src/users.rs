@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! Who is signed in to this PC, and signing out or disconnecting one of them.
 use std::ptr::{null_mut, read_unaligned};
 use windows_sys::Win32::{Foundation::*, System::RemoteDesktop::*};

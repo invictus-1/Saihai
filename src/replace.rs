@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! Standing in for Task Manager, and the ways back to it.
 //! Windows starts the program named in the registry value below whenever anything starts taskmgr.exe.
 use crate::{info::Handle, wide};

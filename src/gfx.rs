@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! Drawing without the GPU: a 32-bit bitmap in memory, GDI for text (which brings font fallback),
 //! and our own anti-aliased shapes. Starting a GPU device costs ~200 ms here; this costs almost nothing.
 use crate::{icons, wide};

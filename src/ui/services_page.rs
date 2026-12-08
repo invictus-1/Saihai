@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! The Services page: every Windows service, whether it runs, and starting, stopping or restarting one.
 use super::*;
 use crate::{replace, services::{self, Svc}};

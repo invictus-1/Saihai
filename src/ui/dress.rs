@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! What a theme has besides its colours: a picture in the empty part of the title bar, texture and glow in the graphs,
 //! and Beige box's navy bar and raised buttons. Never behind words. Graphite and High contrast have none, on purpose.
 use super::*;

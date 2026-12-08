@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! What each process sends and receives, second by second, from the feed Task Manager itself uses. It needs no
 //! administrator for the programs of the signed-in account, and one for everyone else's. The feed is not documented,
 //! so a second, hidden Saihai listens to it, as with app history: whatever a Windows update changes, the window stays up.

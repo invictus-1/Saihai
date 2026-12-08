@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! Everything on screen: the list, the Deep inspector, and what clicks and keys do to them.
 //! Drawn in one pass per change; each thing that can be clicked records its rectangle as it is drawn.
 mod dress;

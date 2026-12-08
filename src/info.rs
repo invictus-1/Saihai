@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! Facts that need a handle or a file: names, icons, and everything Deep mode shows.
 //! All of it runs on worker threads, so a slow file or a stuck handle never stalls the window.
 use crate::{gfx::Icon, sign, sys::*, wide};

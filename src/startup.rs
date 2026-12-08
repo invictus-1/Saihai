@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! What starts when you sign in: the Run keys, the Startup folders and Store apps, as Task Manager lists them.
 //! Turning one off writes the same mark Task Manager writes. Nothing is ever deleted, so it can be turned on again.
 use crate::{gfx::Icon, info::*, sys::now, wide};

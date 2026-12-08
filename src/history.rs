@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! What each app used, from the records Windows itself keeps: processor time and time in front for 7 days, network
 //! for a month. Not from its record of app use, which Task Manager shows: that one charges what short-lived programs
 //! did to other apps, and counts as "in front" however long something ran.

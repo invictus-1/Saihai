@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! Installing and removing Saihai. Setup is Saihai itself: named "Saihai-Setup.exe" it opens the setup window,
 //! and installing copies that same file to Program Files. Nothing is packed inside it or unpacked.
 //! The window runs as the person; one administrator's start of the same file does the work and reports each step.

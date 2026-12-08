@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! Saihai: a fast, light task manager. This file is the window; ui.rs is what is in it.
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 mod access;

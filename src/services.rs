@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! Windows' services: what there is, and starting, stopping and restarting one.
 use crate::wide;
 use std::{ptr::{null, null_mut}, time::{Duration, Instant}};

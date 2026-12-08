@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! Made-up processes, for tests and for screenshots that must not show anyone's real PC.
 use crate::{info::*, sign::Signed, sys::*, ui::*};
 

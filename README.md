@@ -34,7 +34,7 @@ A *saihai* (采配) is the baton a Japanese commander used to direct troops.
 
 ## Installing
 
-1. Download `Saihai-Setup.exe` from the [latest release](https://github.com/invictus-1/Saihai/releases/latest) and open it.
+1. Download `Saihai-Setup-<version>.exe` from the [latest release](https://github.com/invictus-1/Saihai/releases/latest) and open it.
 2. Choose whether Saihai should replace Task Manager. This is off until you turn it on, and you can change it later in Settings.
 3. Windows asks for an administrator once. That's it.
 
@@ -55,7 +55,7 @@ To update, run a newer setup. It keeps your choices. To remove Saihai, use Windo
 
 **If you add one:**
 
-- Only do it if you trust Saihai and got it from [this page's releases](https://github.com/invictus-1/Saihai/releases). Each release lists a SHA-256 code, and `Get-FileHash Saihai-Setup.exe` in PowerShell should show the same one.
+- Only do it if you trust Saihai and got it from [this page's releases](https://github.com/invictus-1/Saihai/releases). Each release lists a SHA-256 code, and `Get-FileHash` with that file in PowerShell should show the same one. Seikatsu also checks its signature before running it.
 - Add only this file, not a whole folder or drive: `C:\Program Files\Saihai\saihai.exe`
 - Leave the rest of your antivirus on.
 - It stays until you remove it. Remove it if you uninstall Saihai, or once a signed release runs without it.
@@ -269,7 +269,7 @@ Needs Rust and the Visual Studio C++ build tools.
 cargo build --release
 ```
 
-Setup and Saihai are the same file. Named `Saihai-Setup.exe`, or started with `--setup`, it opens the setup window.
+Setup and Saihai are the same file, and `tools/build.ps1` makes it. Named `Saihai-Setup-<version>.exe`, or started with `--setup`, it opens the setup window.
 
 - `saihai.exe --locking <path>` opens "What's locking this?", and `--settings` opens Settings.
 - `--setup --quiet` and `--uninstall --quiet` show no window of their own. Windows still asks.
@@ -282,4 +282,6 @@ The design system is in [`design/`](design/project/README.md). The app's colours
 
 ## Licence
 
-MIT
+Saihai is free software under the [GPLv3](LICENSE) with [additional terms](ADDITIONAL-TERMS.md). Use it, change it and share it. If you share it, include the source code, keep the credits, and don't pass it off as your own.
+
+**Saihai is free, and this page is its only home.** If you paid someone for it, the money didn't go to the people who made it.

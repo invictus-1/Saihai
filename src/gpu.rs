@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! GPU use of each process, from Windows' own counters. They cover every user's processes without administrator
 //! rights, and one reading takes about a millisecond. Only read while a GPU column is showing.
 use std::{collections::HashMap, ptr::null, sync::mpsc, time::Instant};

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! What's locking this? Opened by right-clicking a file or folder in Windows.
 use super::{sheet::Kind, *};
 use crate::{locks::{find, fit, Found, Why, ASK}, replace};

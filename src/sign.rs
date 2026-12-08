@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! Is this file signed, and by whom? Checks the file's own signature, then Windows' catalogues
 //! (most of Windows itself is signed that way). Never goes online.
 use crate::wide;

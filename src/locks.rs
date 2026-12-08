@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! What keeps a file or folder from being deleted or moved. Windows itself says who uses the thing asked about. For what
 //! is inside a folder, a second, hidden Saihai looks at what every program has open or loaded: asking some handles for
 //! their name never returns, and whatever is stuck then goes when it does. No file is opened for more than its name.

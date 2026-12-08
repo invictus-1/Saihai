@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! The window in words, for screen readers, and the keyboard's way to everything that is not a list.
 use super::*;
 use crate::access::{id, Node, Role, Tree};

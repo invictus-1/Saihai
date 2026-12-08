@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! What moves in the setup window: a live graph, rising sparks, the baton whose paper strips fill as the work is
 //! done, and the 采 tile that lands like a seal. Everything is a function of time, so any moment can be drawn alone.
 use crate::{gfx::{blend, Canvas, Icon, R}, Theme};

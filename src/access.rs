@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! Screen readers. Windows asks a window to describe itself (UI Automation); this answers from a
 //! picture of the window in words, made only when someone asks. Until then nothing here runs, and
 //! Windows' library for it is not even loaded.

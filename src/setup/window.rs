@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! The setup window: the moving scene on the left, words and choices on the right.
 use super::{scene::{self, clamp, ease, Show}, *};
 use crate::{access::{self, Node, Role, Tree}, gfx::{blend, Canvas, Icon, F, R}, icons as ic, Theme, THEMES};

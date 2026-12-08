@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! What the Performance page shows: CPU, memory, disks, network and GPUs.
 //! It runs on its own thread, because any driver may take its time to answer.
 #![allow(non_upper_case_globals)] // Windows' own constant names

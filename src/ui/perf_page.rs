@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! The page rail and the Performance page: device cards, the chosen device's graphs and figures,
 //! and, in Deep mode, the rest of what is known about it in the same panel the inspector uses.
 use super::*;

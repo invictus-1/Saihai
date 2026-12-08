@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! Starting programs: Run new task, and giving the desktop back when Windows Explorer is gone.
 //! When Saihai has administrator rights, what it starts does not get them unless the person asked for that.
 use crate::{info::Handle, replace, sys::Sys, wide};
