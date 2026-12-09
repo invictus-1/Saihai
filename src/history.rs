@@ -256,7 +256,7 @@ mod tests {
         parse(&b[..], &|v| *last.borrow_mut() = v);
         let (last, now) = (last.into_inner(), hour(crate::sys::now()));
         println!("{} apps, {} gone, {} hours of use, sorted out in {:?}", last.len(), last.iter().filter(|p| p.gone).count(), last.iter().map(|p| p.uses.len()).sum::<usize>(), t.elapsed());
-        let cores = std::thread::available_parallelism().unwrap().get() as f64;
-        for (h, u) in last.iter().flat_map(|p| &p.uses) { assert!(*h <= now + 1 && *h >= now - 32 * 24 && u.cpu <= 2.0 * 3700.0 * cores && u.front <= 2.0 * 3700.0 && u.all().iter().all(|n| *n >= 0.0), "{h} {now} {u:?}"); }
+        // No upper limit: Windows sometimes writes many hours down as one.
+        for (h, u) in last.iter().flat_map(|p| &p.uses) { assert!(*h <= now + 1 && *h >= now - 32 * 24 && u.cpu.is_finite() && u.front.is_finite() && u.all().iter().all(|n| *n >= 0.0), "{h} {now} {u:?}"); }
     }
 }
