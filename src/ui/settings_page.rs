@@ -17,6 +17,8 @@ pub struct Settings {
     /// Windows is asking for an administrator.
     pub waiting: bool,
     pub said: &'static str,
+    /// When and why the safety check gave Windows' Task Manager its place back, if it was the last to change it.
+    pub back: Option<(String, String)>,
     at: usize,
     pub(super) view: R,
     /// The chosen row moved by key: scroll to it.
@@ -28,7 +30,10 @@ impl App {
         self.set.said = "";
         // Invented data must not depend on the PC that draws it.
         if self.workers.is_some() { (self.set.state, self.set.admin) = (replace::state(), replace::elevated()); }
+        self.look_back();
     }
+    /// Only while it is off: once turned on again, that is old news.
+    pub(super) fn look_back(&mut self) { self.set.back = if self.workers.is_some() && self.set.state == State::Off { replace::given_back() } else { None }; }
     pub(super) fn settings_key(&mut self, vk: u32) {
         match vk {
             0x26 | 0x25 => { self.set.at = self.set.at.saturating_sub(1); self.set.follow = true; }
@@ -70,6 +75,10 @@ impl App {
     fn set_row(&self, s: Set) -> (&'static str, String, Control) {
         match s {
             Set::Replace => match &self.set.state {
+                State::Off if self.set.back.is_some() => {
+                    let (when, why) = self.set.back.as_ref().unwrap();
+                    ("Replace Task Manager", format!("Off since {when}. The safety check gave Windows' Task Manager its place back: {why}"), Control::Switch(false))
+                }
                 State::Off | State::On => ("Replace Task Manager", "Ctrl+Shift+Esc, Ctrl+Alt+Del and the taskbar menu open Saihai. Windows asks for an administrator once. If Saihai ever fails, Windows' Task Manager opens instead.".to_string(), Control::Switch(self.set.state == State::On)),
                 State::Older => ("Replace Task Manager", "On, but Ctrl+Shift+Esc opens a different build of Saihai than this one.".into(), Control::Button("Use this one")),
                 State::Other(v) => ("Replace Task Manager", format!("Another program already does this: {v}. Turn it off there first."), Control::None),

@@ -62,7 +62,7 @@ To update, run a newer setup. It keeps your choices. To remove Saihai, use Windo
 
 In Bitdefender, the exception has to include Advanced Threat Defense. If it doesn't offer that, restart your PC and pick the file by browsing to it.
 
-**If Ctrl+Shift+Esc does nothing,** your antivirus may have removed Saihai while it was replacing Task Manager. A safety check gives Task Manager its place back within about five minutes. You can also [undo it by hand](#replacing-task-manager).
+**If Ctrl+Shift+Esc does nothing,** your antivirus may have removed Saihai while it was replacing Task Manager. A safety check gives Task Manager its place back within about five minutes, ten if Saihai is there but broken. You can also [undo it by hand](#replacing-task-manager).
 
 ## What it does
 
@@ -248,7 +248,8 @@ You always have a way back to the original:
 
 - If Saihai crashes, or has no window after five seconds, Windows' Task Manager opens.
 - If Saihai is open but frozen, the next Ctrl+Shift+Esc opens Windows' Task Manager.
-- If Saihai's file is missing or damaged, a scheduled task that looks every five minutes removes the value.
+- A scheduled task looks every five minutes. If Saihai's file is missing, it removes the value. If the file is there but Saihai fails its test, it waits for the next check, so a slow moment after starting or waking the PC doesn't count; failing again, the value goes. The task then removes itself.
+- Each time that happens, a line in `C:\Program Files\Saihai\safety.log` says when and why, and Saihai's Settings page shows it beside the switch.
 - By hand, in a terminal opened as administrator:
 
 ```powershell

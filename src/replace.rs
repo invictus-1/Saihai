@@ -248,12 +248,51 @@ pub fn net() {
     let _ = std::thread::Builder::new().spawn(|| { std::thread::sleep(Duration::from_secs(5)); if !SHOWN.load(SeqCst) { rescue(); } });
 }
 
-/// What the task runs every five minutes: if Saihai is missing, damaged or broken, twice in a row, Task Manager
-/// gets its place back and the task removes itself. Nothing but Windows' own programs is needed for that.
-/// An antivirus may take the file away at any moment, so a check at sign-in alone is not enough.
-fn safety(exe: &str, key: &str, task: &str) -> String {
+/// Beside the installed copy, where only an administrator can write. A check that failed leaves this behind for the next.
+pub const FAILED: &str = "safety-check-failed";
+/// When Task Manager's place was taken or given back, and why: a line each.
+pub const LOG: &str = "safety.log";
+const GAVE: &str = "Gave Windows' Task Manager its place back: ";
+
+/// What the task runs every five minutes. If Saihai's file is gone, Task Manager gets its place back at once. If it is
+/// there but fails its test twice in a row, the next check, five minutes later, decides: failing again, Task Manager
+/// gets its place back and the task removes itself. Right after a start or waking from sleep a program can be slow
+/// for a while, while Windows and the antivirus catch up, and one bad moment is no reason to give up.
+/// Nothing but Windows' own programs is needed for that. An antivirus may take the file away at any moment, so a
+/// check at sign-in alone is not enough. Words in the log must not hold `( ) ! & | < > ^ %`: cmd would take them.
+fn safety(exe: &Path, key: &str, task: &str) -> String {
     let sys = system();
-    format!("/d /s /c \"\"{exe}\" --selftest || \"{exe}\" --selftest || (\"{0}\\reg.exe\" delete \"{key}\" /v Debugger /f & \"{0}\\schtasks.exe\" /delete /tn \"{task}\" /f)\"", sys.display())
+    let dir = exe.parent().unwrap_or(Path::new("."));
+    let (x, m, l) = (exe.display(), dir.join(FAILED), dir.join(LOG));
+    let (m, l) = (m.display(), l.display());
+    let note = |s: &str| format!("(echo !date! !time! - {s}>>\"{l}\") 2>nul");
+    let give = |why: &str| format!("{} & \"{1}\\reg.exe\" delete \"{key}\" /v Debugger /f & (if exist \"{m}\" del \"{m}\") & \"{1}\\schtasks.exe\" /delete /tn \"{task}\" /f", note(&format!("{GAVE}{why}")), sys.display());
+    let missing = give("Saihai's file was missing.");
+    let twice = give("Saihai failed its test on two checks five minutes apart, the last with code !errorlevel!.");
+    let first = note("Saihai failed its test twice, with code !errorlevel!. Looking again in five minutes.");
+    format!("/d /v:on /s /c \"if not exist \"{x}\" ({missing}) else ((\"{x}\" --selftest || \"{x}\" --selftest) && (if exist \"{m}\" del \"{m}\") || (if exist \"{m}\" ({twice}) else ({first} & type nul>\"{m}\")))\"")
+}
+/// Adds a line to the log, kept short. Only as administrator: the folder is Program Files.
+fn log(exe: &Path, s: &str) {
+    use std::io::Write;
+    let Some(dir) = exe.parent() else { return };
+    let f = dir.join(LOG);
+    if std::fs::metadata(&f).is_ok_and(|m| m.len() > 32 << 10) {
+        let old = std::fs::read_to_string(&f).unwrap_or_default();
+        let _ = std::fs::write(&f, old.lines().rev().take(100).collect::<Vec<_>>().into_iter().rev().map(|l| format!("{l}\r\n")).collect::<String>());
+    }
+    let t = crate::sys::now();
+    let _ = std::fs::OpenOptions::new().create(true).append(true).open(&f).and_then(|mut o| write!(o, "{} - {s}\r\n", crate::sys::clock(t)));
+}
+/// When and why the safety check last gave Task Manager its place back, if that is the last thing that happened.
+pub fn given_back() -> Option<(String, String)> { given_back_in(&std::fs::read_to_string(installed()?.with_file_name(LOG)).ok()?) }
+fn given_back_in(log: &str) -> Option<(String, String)> {
+    let (when, what) = log.lines().rev().find(|l| !l.trim().is_empty())?.split_once(" - ")?;
+    let why = what.strip_prefix(GAVE)?;
+    // cmd writes the time with hundredths: 5:30:01.23
+    let when = when.split_whitespace().collect::<Vec<_>>().join(" ");
+    let when = when.rsplit_once('.').filter(|(_, f)| f.len() == 2 && f.bytes().all(|b| b.is_ascii_digit())).map_or(when.as_str(), |(w, _)| w);
+    Some((when.to_string(), why.trim().to_string()))
 }
 fn task(exe: &str) -> String {
     let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;");
@@ -262,7 +301,7 @@ fn task(exe: &str) -> String {
 <Triggers><TimeTrigger><Repetition><Interval>PT5M</Interval></Repetition><StartBoundary>2020-01-01T00:00:00</StartBoundary><Enabled>true</Enabled></TimeTrigger><LogonTrigger><Enabled>true</Enabled><Delay>PT30S</Delay></LogonTrigger></Triggers>\
 <Principals><Principal id=\"Author\"><UserId>S-1-5-18</UserId><RunLevel>HighestAvailable</RunLevel></Principal></Principals>\
 <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><ExecutionTimeLimit>PT5M</ExecutionTimeLimit></Settings>\
-<Actions Context=\"Author\"><Exec><Command>{}</Command><Arguments>{}</Arguments></Exec></Actions></Task>", esc(&system().join("cmd.exe").to_string_lossy()), esc(&safety(exe, KEY_TEXT, TASK)))
+<Actions Context=\"Author\"><Exec><Command>{}</Command><Arguments>{}</Arguments></Exec></Actions></Task>", esc(&system().join("cmd.exe").to_string_lossy()), esc(&safety(Path::new(exe), KEY_TEXT, TASK)))
 }
 
 // ---- turning it on and off, as administrator ----
@@ -342,7 +381,12 @@ fn copy(me: &Path, to: &Path, runs: impl Fn(&Path) -> bool) -> u32 {
 pub fn apply(on: bool) -> u32 {
     let now = state();
     if matches!(now, State::Other(_)) { if !on { unguard(); } return TAKEN; }
-    if !on { let ok = release(); unguard(); return if ok { DONE } else { WRITE }; }
+    if !on {
+        let ok = release();
+        unguard();
+        if ok && now != State::Off { if let Some(exe) = installed() { log(&exe, "Turned off."); } }
+        return if ok { DONE } else { WRITE };
+    }
     let Some(exe) = installed() else { return COPY };
     let Some(me) = me() else { return COPY };
     let done = copy_here(&me, &exe);
@@ -361,6 +405,9 @@ pub fn take(exe: &Path) -> u32 {
     if unsafe { RegSetKeyValueW(HKEY_LOCAL_MACHINE, KEY, w!("Debugger"), REG_SZ, v.as_ptr() as *const _, (v.len() * 2) as u32) } != 0 { return undo(WRITE); }
     if run(&format!("\"{}\" {PROVE}", system().join("Taskmgr.exe").display()), 30) != Some(YES) { return undo(REDIRECT); }
     if !task_manager(true) { return undo(BACK); }
+    let exe = Path::new(&exe);
+    let _ = std::fs::remove_file(exe.with_file_name(FAILED));
+    log(exe, "Took Windows' Task Manager's place.");
     DONE
 }
 
@@ -447,23 +494,63 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// The safety check, aimed at a harmless key. Set SAIHAI_EXE to a built saihai.exe to test the good case too.
+    /// The safety check, aimed at a harmless key, with a stand-in that fails or passes as told. Set SAIHAI_EXE to a
+    /// built saihai.exe to test the real one too.
     #[test]
-    fn a_missing_or_damaged_saihai_gives_the_place_back() {
-        let key = format!("Software\\SaihaiTest{}", std::process::id());
+    fn the_safety_check_gives_the_place_back_only_when_saihai_is_really_broken() {
+        let key = format!("Software\\SaihaiSafetyTest{}", std::process::id()); // not the setup test's key, which it deletes
         let k = wide(&key);
-        let survives = |exe: &str| unsafe {
-            let v = wide("x");
-            assert_eq!(RegSetKeyValueW(HKEY_CURRENT_USER, k.as_ptr(), w!("Debugger"), REG_SZ, v.as_ptr() as *const _, 4), 0);
-            run(&format!("\"{}\" {}", system().join("cmd.exe").display(), safety(exe, &format!("HKCU\\{key}"), "Saihai test, no such task")), 60);
-            RegGetValueW(HKEY_CURRENT_USER, k.as_ptr(), w!("Debugger"), RRF_RT_REG_SZ, null_mut(), null_mut(), null_mut()) == 0
-        };
-        let bad = std::env::temp_dir().join(format!("saihai test {}.exe", std::process::id()));
-        assert!(!survives(&bad.to_string_lossy()), "missing");
+        let dir = std::env::temp_dir().join(format!("saihai safety {}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let set = || unsafe { let v = wide("x"); assert_eq!(RegSetKeyValueW(HKEY_CURRENT_USER, k.as_ptr(), w!("Debugger"), REG_SZ, v.as_ptr() as *const _, 4), 0); };
+        let held = || unsafe { RegGetValueW(HKEY_CURRENT_USER, k.as_ptr(), w!("Debugger"), RRF_RT_REG_SZ, null_mut(), null_mut(), null_mut()) == 0 };
+        let check = |exe: &Path| { run(&format!("\"{}\" {}", system().join("cmd.exe").display(), safety(exe, &format!("HKCU\\{key}"), "Saihai test, no such task")), 90); held() };
+        let log = || std::fs::read_to_string(dir.join(LOG)).unwrap_or_default();
+        let marked = || dir.join(FAILED).exists();
+
+        // A stand-in that answers with the code in code.txt.
+        let exe = dir.join("saihai.cmd");
+        std::fs::write(&exe, "@set /p c=<\"%~dp0code.txt\"\r\n@exit /b %c%\r\n").unwrap();
+        let answer = |c: u32| std::fs::write(dir.join("code.txt"), c.to_string()).unwrap();
+        set();
+        answer(0);
+        assert!(check(&exe), "working: nothing happens");
+        assert!(!marked() && log().is_empty(), "{}", log());
+        answer(3);
+        assert!(check(&exe), "one failed check is not enough, after a start or waking from sleep");
+        assert!(marked() && log().contains("code 3. Looking again in five minutes."), "{}", log());
+        answer(0);
+        assert!(check(&exe) && !marked(), "passing again forgets it");
+        answer(1);
+        assert!(check(&exe) && marked());
+        assert!(!check(&exe), "failing on the next check too gives the place back");
+        assert!(!marked());
+        let (when, why) = given_back_in(&log()).expect("and says so");
+        assert!(!when.is_empty() && why.contains("two checks five minutes apart, the last with code 1."), "{when} {why}");
+
+        set();
+        assert!(!check(&dir.join("gone.exe")), "a missing file gives the place back at once");
+        assert_eq!(given_back_in(&log()).unwrap().1, "Saihai's file was missing.");
+
+        set();
+        let bad = dir.join("damaged.exe");
         std::fs::write(&bad, b"MZ this is not a program").unwrap();
-        assert!(!survives(&bad.to_string_lossy()), "damaged");
-        let _ = std::fs::remove_file(&bad);
-        if let Ok(good) = std::env::var("SAIHAI_EXE") { assert!(survives(&good), "working"); }
+        assert!(check(&bad) && !check(&bad), "a damaged file, on the second check");
+        if let Ok(good) = std::env::var("SAIHAI_EXE") {
+            let real = dir.join("saihai.exe");
+            std::fs::copy(good, &real).unwrap();
+            set();
+            assert!(check(&real) && check(&real) && !marked(), "the real one passes");
+        }
         unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, k.as_ptr()); }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+    #[test]
+    fn the_log_says_why_only_until_something_else_happened() {
+        let cmd = "Fri 12/11/2026  5:30:01.23 - Gave Windows' Task Manager its place back: Saihai's file was missing.\r\n";
+        assert_eq!(given_back_in(cmd), Some(("Fri 12/11/2026 5:30:01".into(), "Saihai's file was missing.".into())));
+        assert_eq!(given_back_in(&format!("{cmd}2026-12-11 12:00 - Took Windows' Task Manager's place.\r\n")), None);
+        assert_eq!(given_back_in("Fri 12/11/2026  5:25:01.23 - Saihai failed its test twice, with code 3. Looking again in five minutes.\r\n"), None);
+        assert_eq!(given_back_in(""), None);
     }
 }

@@ -565,9 +565,9 @@ impl Bench {
     }
 }
 
-/// Everything opening needs, short of the window: read the processes, draw a frame. Gives up after a minute.
+/// Everything opening needs, short of the window: read the processes, draw a frame. Gives up after a minute, with 3.
 fn selftest(ok: i32) -> i32 {
-    let _ = std::thread::Builder::new().spawn(|| { std::thread::sleep(std::time::Duration::from_secs(60)); std::process::exit(1) });
+    let _ = std::thread::Builder::new().spawn(|| { std::thread::sleep(std::time::Duration::from_secs(60)); std::process::exit(3) });
     let mut a = App::new(1.0);
     a.cv.resize(948, 640);
     a.tick();

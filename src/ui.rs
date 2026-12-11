@@ -284,7 +284,7 @@ impl App {
         for m in got {
             match m {
                 Msg::Perf(d) => { self.devs = d; perf = true; continue; }
-                Msg::Replaced(s) => { self.set.waiting = false; self.set.said = s; self.set.state = crate::replace::state(); list = true; continue; }
+                Msg::Replaced(s) => { self.set.waiting = false; self.set.said = s; self.set.state = crate::replace::state(); self.look_back(); list = true; continue; }
                 Msg::Restarted(ok) => { self.set.waiting = false; if ok { self.after.push(After::Quit) } list = true; continue; }
                 Msg::Startup(v, known) => { self.got_startup(v, known); list |= self.moved_rows(Page::Startup); continue; }
                 Msg::Net(h) => { list |= self.net.heard(h, &self.sys); continue; }

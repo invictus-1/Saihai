@@ -119,7 +119,7 @@ fn windows() -> PathBuf { let mut b = [0u16; 260]; unsafe { GetWindowsDirectoryW
 fn vacate(dir: &Path, aside: &Path) -> bool {
     for f in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let name = f.file_name().to_string_lossy().to_lowercase();
-        if !(name.starts_with("saihai") && name.ends_with(".exe") || name == "task.xml") { continue; }
+        if !(name.starts_with("saihai") && name.ends_with(".exe") || name == "task.xml" || name == replace::LOG || name == replace::FAILED) { continue; }
         if std::fs::remove_file(f.path()).is_ok() { continue; }
         let to = aside.join(format!("saihai-{}-{name}.tmp", std::process::id()));
         if std::fs::rename(f.path(), &to).is_ok() { unsafe { MoveFileExW(wide(&to.to_string_lossy()).as_ptr(), null(), MOVEFILE_DELAY_UNTIL_REBOOT); } }
