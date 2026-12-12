@@ -103,7 +103,7 @@ impl App {
     }
     pub(super) fn history_key(&mut self, vk: u32, ctrl: bool) {
         let (n, page) = (self.past.shown.len() as i32, (self.past.view.h / self.cv.px(ROW).max(1) - 1).max(1));
-        let by = match vk { 0x31..=0x33 if ctrl => return self.set_span(SPANS[vk as usize - 0x31].0), 0x26 => -1, 0x28 => 1, 0x21 => -page, 0x22 => page, 0x24 => -n, 0x23 => n, 0x1B => return self.act(Act::Filter), _ => return };
+        let by = match vk { 0x31..=0x33 if ctrl => return self.set_span(SPANS[vk as usize - 0x31].0), 0x26 => -1, 0x28 => 1, 0x21 => -page, 0x22 => page, 0x24 => -n, 0x23 => n, 0x1B => return self.act(Act::Wipe), _ => return };
         if n == 0 { return; }
         let to = match self.past_at() { Some(i) => (i as i32 + by).clamp(0, n - 1), None if vk == 0x23 => n - 1, None => 0 };
         self.pick_past(to as usize);

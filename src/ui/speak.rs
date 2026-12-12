@@ -33,6 +33,7 @@ impl App {
             Act::End => b("End task", "Delete"),
             Act::Themes => b(&format!("Theme: {}", self.th().name), "Ctrl+T"),
             Act::Filter => Some((Role::Edit, "Filter".into(), "")),
+            Act::Wipe => b("Clear the filter", "Esc"),
             Act::Serve(d) => b(match d { Do::Start => "Start", Do::Stop => "Stop", Do::Restart => "Restart" }, ""),
             Act::Leave(out) => b(if out { "Sign out" } else { "Disconnect" }, ""),
             Act::StartTurn(None) => b(if self.turn_label() == Some(false) { "Turn on" } else { "Turn off" }, "Enter"),
@@ -70,13 +71,15 @@ impl App {
             let v = self.stops();
             let i = v.iter().position(|s| *s == self.ring).unwrap_or(0);
             self.ring = v[(i + if shift { v.len() - 1 } else { 1 }) % v.len()];
+            self.caret = usize::MAX;
             return true;
         }
         let Some(a) = self.ring else { return false };
+        if a == Act::Filter && self.filter_key(vk, ctrl, shift) { return true; }
         match vk {
             0x0D | 0x20 if a != Act::Filter => { self.press_it(a); true }
             0x1B if a != Act::Filter || self.filter.is_empty() => { self.ring = None; true }
-            0x25 | 0x27 if a != Act::Filter => {
+            0x25 | 0x27 => {
                 // To the next of the same kind.
                 let v: Vec<Option<Act>> = self.stops().into_iter().filter(|s| s.is_some_and(|s| std::mem::discriminant(&s) == std::mem::discriminant(&a))).collect();
                 let i = v.iter().position(|s| *s == self.ring).unwrap_or(0);
@@ -92,7 +95,8 @@ impl App {
     /// As a click, for what a mouse would also drag.
     fn press_it(&mut self, a: Act) { match a { Act::Sort(t, c) => self.sort_by(t, c), a => self.act(a) } }
     pub(super) fn draw_ring(&mut self) {
-        let Some(a) = self.ring else { return };
+        // The filter shows it by its own outline.
+        let Some(a) = self.ring.filter(|a| *a != Act::Filter) else { return };
         let r = self.place_of(a);
         if r.w <= 0 { if !self.busy() { self.ring = None; } return; }
         let (c, d, r) = (self.th().focus, self.cv.px(2.0), r.inset(self.cv.px(1.0)));
@@ -109,7 +113,7 @@ impl App {
             if self.write_run(&s) { return; }
             if self.busy() || !self.finds() { return; }
             self.filter = s.chars().filter(|c| !c.is_control()).take(200).collect();
-            for i in [0, 5, 6, 8] { (self.scroll[i].0, self.scroll[i].1) = (0.0, 0.0); }
+            for i in [0, 4, 5, 6, 8] { (self.scroll[i].0, self.scroll[i].1) = (0.0, 0.0); }
             self.arrange(true);
             return self.refind();
         }
@@ -130,7 +134,7 @@ impl App {
                 Act::Yes | Act::No => if let Some(c) = &mut self.confirm { c.yes = act == Act::Yes; },
                 Act::Item(i) => self.point_item(i),
                 Act::Pick(i) => if let Some(p) = &mut self.pop { p.at = Some(i); },
-                a if self.stops().contains(&Some(a)) => self.ring = Some(a),
+                a if self.stops().contains(&Some(a)) => (self.ring, self.caret) = (Some(a), usize::MAX),
                 _ => {}
             },
             _ => {}
@@ -201,11 +205,12 @@ impl App {
             }
             Table::Startup => {
                 let (now, sel, h) = (self.running(), self.start_at(), self.cv.px(startup_page::LINE));
-                for (i, e) in self.starts.list.iter().enumerate() {
+                for (at, i) in self.starts_shown().into_iter().enumerate() {
+                    let e = &self.starts.list[i];
                     let uses = now.get(i).copied().flatten().map_or(String::new(), |n| if n.0 == 0 { "not running now".into() } else { format!("using {} now", size(n.1)) });
                     let more = [e.file.company.clone(), uses, e.impact.map_or(String::new(), |i| format!("{i:?} impact")), if e.gone { "its file is gone".into() } else { String::new() }, if e.locked { "your organisation decides this".into() } else { String::new() }];
                     let s = more.into_iter().filter(|s| !s.is_empty()).map(|s| format!(", {s}")).collect::<String>();
-                    v.push((Node { on: Some(e.on), chosen: Some(sel == Some(i)), ..Node::new(id(("startup", format!("{:?}", e.place), &e.name)), Role::Row, format!("{}{s}", e.title), R::default()) }, Act::Start(i), Some(Act::StartTurn(Some(i))), Some((4, i as i32 * h, h))));
+                    v.push((Node { on: Some(e.on), chosen: Some(sel == Some(i)), ..Node::new(id(("startup", format!("{:?}", e.place), &e.name)), Role::Row, format!("{}{s}", e.title), R::default()) }, Act::Start(i), Some(Act::StartTurn(Some(i))), Some((4, at as i32 * h, h))));
                 }
             }
             Table::Services => {
@@ -284,7 +289,7 @@ impl App {
         }
         let rail = t.add(0, Node::new(id("pages"), Role::Tabs, "Pages", R::default()));
         self.put_all(&mut t, rail, |a| matches!(a, Act::Page(_)));
-        self.put_all(&mut t, 0, |a| a == Act::Filter);
+        self.put_all(&mut t, 0, |a| matches!(a, Act::Filter | Act::Wipe));
         if self.page != Page::Settings {
             let bar = t.add(0, Node::new(id("commands"), Role::Bar, "Commands", R::default()));
             self.put_all(&mut t, bar, |a| matches!(a, Act::Deep | Act::Pause | Act::End | Act::Run | Act::Spikes | Act::StartTurn(None) | Act::Serve(_) | Act::Leave(_) | Act::Span(_)));
@@ -361,7 +366,7 @@ impl App {
         if self.page == Page::Settings { return if self.set.waiting { "Waiting for Windows to ask you.".into() } else { self.set.said.into() }; }
         if !self.empty.is_empty() { return self.empty.clone(); }
         if !self.filter.is_empty() && self.finds() {
-            let n = match self.page { Page::Services => self.svcs.list().count(), Page::History => self.past_rows(&[]).len(), Page::Links => self.links.list().count(), _ => self.lines.iter().filter(|l| matches!(l, Line::Proc(_))).count() };
+            let n = match self.page { Page::Startup => self.starts_shown().len(), Page::Services => self.svcs.list().count(), Page::History => self.past_rows(&[]).len(), Page::Links => self.links.list().count(), _ => self.lines.iter().filter(|l| matches!(l, Line::Proc(_))).count() };
             return format!("{}: {}", self.filter, plural(n, "match", "matches"));
         }
         if self.paused { "Paused".into() } else { String::new() }

@@ -46,7 +46,7 @@ pub const RAIL: f32 = 48.0;
 const TABS: [(Tab, &str); 5] = [(Tab::Overview, "Overview"), (Tab::Threads, "Threads"), (Tab::Modules, "Modules"), (Tab::Handles, "Handles"), (Tab::Network, "Network")];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Act { Min, Max, Close, Deep, Pause, End, Themes, Theme(usize), Filter, Sort(Table, Col), Edge(Table, Col), Slide(Table), Columns(Table), Toggle(Table, Col), Reset(Table), Pick(usize), EndAll, Priority(u32), Go(Page), Folder, Properties, Svc(usize), Serve(Do), User(u32), UserTwist(u32), Leave(bool), Past(usize), Span(Span), Group(Group), Row(Key), Twist(Key), Tab(Tab), Yes, No, Bar(usize), Shade, Page(Page), Dev(usize), Set(Set), Start(usize), StartTurn(Option<usize>), Run, Spikes, /** Something in a sheet. */ Item(usize), Link(u64), Eco(bool), Cores, Dump, /** What belongs to no program in the list. */ Rest }
+pub enum Act { Min, Max, Close, Deep, Pause, End, Themes, Theme(usize), Filter, /** Empties the filter. */ Wipe, Sort(Table, Col), Edge(Table, Col), Slide(Table), Columns(Table), Toggle(Table, Col), Reset(Table), Pick(usize), EndAll, Priority(u32), Go(Page), Folder, Properties, Svc(usize), Serve(Do), User(u32), UserTwist(u32), Leave(bool), Past(usize), Span(Span), Group(Group), Row(Key), Twist(Key), Tab(Tab), Yes, No, Bar(usize), Shade, Page(Page), Dev(usize), Set(Set), Start(usize), StartTurn(Option<usize>), Run, Spikes, /** Something in a sheet. */ Item(usize), Link(u64), Eco(bool), Cores, Dump, /** What belongs to no program in the list. */ Rest }
 
 pub enum After { Quit, Grow(bool), Command(u32), Title, Properties(String), Top(bool), /** The size of everything changed. */ Zoom }
 /// Stands for the inside of a dialog, where the other numbers are scroll bars.
@@ -124,6 +124,14 @@ pub struct App {
     pub exact: [bool; 3],
     pub sel: Option<Key>,
     pub filter: String,
+    /// Where typing goes in the filter once it was clicked, in letters. Past its end means there.
+    caret: usize,
+    /// Where the filter's text starts on screen.
+    filter_x: i32,
+    /// How long the typing line is there and then not, in milliseconds. Zero: it does not blink.
+    pub blinks: u32,
+    /// The last key or click: from then on the line is there first.
+    used: Instant,
     pub tab: Tab,
     pub det: Det,
     pub open: HashSet<Key>,
@@ -190,7 +198,7 @@ impl App {
     pub fn new(scale: f32) -> App {
         App {
             page: Page::Processes, set: Settings::default(), starts: Starts::default(), devs: vec![], dev: String::new(), cards: R::default(), body: R::default(),
-            cv: Canvas::new(scale), sys: Sys::default(), names: HashMap::new(), workers: None, theme: 0, deep: false, paused: false, grids: TABLES.map(Grid::new), wide: 0, pull: None, pop: None, svcs: Svcs::default(), users: Users::default(), past: History::default(), links: Links::default(), spikes: Default::default(), sheet: None, tip: None, zoom: 100, zoom_most: 200, top: false, tray: false, one: false, rest_at: 0, dress: Default::default(), gpu: None, net: Net::default(), exact: [false; 3], sel: None, filter: String::new(),
+            cv: Canvas::new(scale), sys: Sys::default(), names: HashMap::new(), workers: None, theme: 0, deep: false, paused: false, grids: TABLES.map(Grid::new), wide: 0, pull: None, pop: None, svcs: Svcs::default(), users: Users::default(), past: History::default(), links: Links::default(), spikes: Default::default(), sheet: None, tip: None, zoom: 100, zoom_most: 200, top: false, tray: false, one: false, rest_at: 0, dress: Default::default(), gpu: None, net: Net::default(), exact: [false; 3], sel: None, filter: String::new(), caret: usize::MAX, filter_x: 0, blinks: 0, used: Instant::now(),
             tab: Tab::Overview, det: Det::default(), open: HashSet::new(), shut: HashSet::new(), lines: vec![], tree: Tree { roots: vec![], kids: HashMap::new() }, order: HashMap::new(), hits: vec![], ring: None, spoken: vec![], totals: vec![], side_items: vec![], line: String::new(), empty: String::new(),
             mouse: (-1, -1), hot: None, press: None, moved: None, table: R::default(), follow: false, side: R::default(), scroll: [(0.0, 0.0, 0); 9], drag: None, smooth: true, confirm: None, menu: false, toast: None,
             after: vec![], maximized: false, focused: true, me: std::process::id(),
@@ -205,9 +213,64 @@ impl App {
     fn inspects(&self) -> bool { self.listing() || self.page == Page::Links }
     fn list_table(&self) -> Table { match self.page { Page::Details => Table::Details, Page::Users => Table::Users, _ => Table::Procs } }
     /// Whether typing filters what the page shows.
-    fn finds(&self) -> bool { self.listing() || matches!(self.page, Page::Services | Page::History | Page::Links) }
+    fn finds(&self) -> bool { self.listing() || matches!(self.page, Page::Startup | Page::Services | Page::History | Page::Links) }
     /// The filter changed: the pages with lists of their own look again.
     fn refind(&mut self) { self.sort_services(); self.sort_history(); self.sort_links(true); }
+    /// Whether the filter was clicked, or reached with Tab.
+    fn filtering(&self) -> bool { self.ring == Some(Act::Filter) && !self.busy() }
+    fn filter_len(&self) -> usize { self.filter.chars().count() }
+    /// Where typing goes. From the list it goes to the end.
+    fn filter_at(&self) -> usize { if self.filtering() { self.caret.min(self.filter_len()) } else { self.filter_len() } }
+    /// Whether the line that shows where typing goes is there at this moment.
+    fn blink(&self) -> bool { self.focused && (self.blinks == 0 || (self.used.elapsed().as_millis() / self.blinks as u128).is_multiple_of(2)) }
+    /// In how many milliseconds that line comes or goes, if there is one.
+    pub fn next_blink(&self) -> Option<u32> {
+        let line = self.filtering() || !self.busy() && !self.filter.is_empty() || self.sheet.as_ref().is_some_and(|s| s.writes());
+        (line && self.focused && self.blinks > 0).then(|| self.blinks - (self.used.elapsed().as_millis() % self.blinks as u128) as u32)
+    }
+    /// Replaces this part of the filter, and what it finds.
+    fn refill(&mut self, from: usize, to: usize, with: &str) {
+        let mut v: Vec<char> = self.filter.chars().collect();
+        let new: Vec<char> = with.chars().filter(|c| !c.is_control()).take(200usize.saturating_sub(v.len() - (to - from))).collect();
+        self.caret = from + new.len();
+        if from == to && new.is_empty() { return; }
+        v.splice(from..to, new);
+        self.filter = v.into_iter().collect();
+        if !self.listing() { for i in [4, 5, 6, 8] { self.scroll[i].0 = 0.0; self.scroll[i].1 = 0.0; } return self.refind(); }
+        self.scroll[0] = (0.0, 0.0, self.scroll[0].2);
+        self.arrange(true);
+    }
+    /// Keys in the filter. Returns whether that was all: up, down and the like go on to the list.
+    fn filter_key(&mut self, vk: u32, ctrl: bool, shift: bool) -> bool {
+        let (at, n) = (self.filter_at(), self.filter_len());
+        match vk {
+            0x25 => self.caret = at.saturating_sub(1),
+            0x27 => self.caret = (at + 1).min(n),
+            0x24 => self.caret = 0,
+            0x23 => self.caret = n,
+            0x2D if shift => self.refill(at, at, &crate::run::pasted()),
+            0x56 if ctrl => self.refill(at, at, &crate::run::pasted()),
+            0x2E => if at < n { self.refill(at, at + 1, "") },
+            0x0D => self.ring = None,
+            0x20 => {} // it comes again as a letter
+            _ => return false,
+        }
+        true
+    }
+    /// A click in the filter: typing goes on at the nearest letter.
+    fn click_filter(&mut self, x: i32) {
+        self.act(Act::Filter);
+        let (mut near, mut s) = ((self.filter_x - x).abs(), String::new());
+        self.caret = 0;
+        for (i, c) in self.filter.chars().enumerate() {
+            s.push(c);
+            let d = (self.filter_x + self.cv.width(F::Body, &s) - x).abs();
+            if d > near { break; }
+            (near, self.caret) = (d, i + 1);
+        }
+    }
+    /// Whether the pointer is over text that can be typed in.
+    pub fn over_text(&self) -> bool { self.at(self.mouse.0, self.mouse.1) == Some(Act::Filter) && !self.busy() }
     /// Whether something is open over the page.
     pub fn busy(&self) -> bool { self.confirm.is_some() || self.menu || self.pop.is_some() || self.sheet.is_some() }
     fn icon_px(&self) -> i32 { self.cv.px(16.0) }
@@ -611,7 +674,8 @@ impl App {
             Act::Set(s) => self.change(s),
             Act::Start(i) => self.pick_startup(i),
             Act::StartTurn(i) => self.turn_startup(i),
-            Act::Filter => { if !self.finds() { self.go_page(Page::Processes); } if !self.filter.is_empty() { self.filter.clear(); self.arrange(true); self.refind(); } }
+            Act::Filter => { if !self.finds() { self.go_page(Page::Processes); } (self.ring, self.caret) = (Some(Act::Filter), usize::MAX); }
+            Act::Wipe => { if !self.filter.is_empty() { self.filter.clear(); self.arrange(true); self.refind(); } }
             Act::Sort(t, c) => if c == Col::Name { self.sort_by(t, c) } else { self.pull = Some(Pull::Col(t, c, self.mouse.0, false)) },
             Act::Edge(t, c) => self.grab_edge(t, c),
             Act::Slide(t) => self.grab_bar(t),
@@ -670,9 +734,11 @@ impl App {
     }
     pub fn mouse_down(&mut self, x: i32, y: i32, double: bool) {
         self.mouse = (x, y);
-        self.ring = None;
+        (self.ring, self.used) = (None, Instant::now());
         match self.at(x, y) {
             Some(Act::Edge(t, c)) if double => self.fit(t, c),
+            Some(Act::Filter) => self.click_filter(x),
+            Some(Act::Wipe) => { self.act(Act::Wipe); self.act(Act::Filter); }
             Some(a @ (Act::Set(_) | Act::StartTurn(_) | Act::Serve(_) | Act::Leave(_) | Act::Pick(_) | Act::Item(_) | Act::Run | Act::Spikes | Act::End | Act::Yes | Act::No | Act::Min | Act::Max | Act::Close)) => self.press = Some(a),
             Some(Act::User(s)) if double => self.twist_user(s),
             Some(Act::Row(k)) if double => if self.row().is_some_and(|r| r.kids > 0) { self.twist(k) },
@@ -686,24 +752,27 @@ impl App {
         if let Some(a) = self.press.take() { if self.at(x, y) == Some(a) { self.act(a); } }
     }
     pub fn typed(&mut self, c: char) {
+        self.used = Instant::now();
         if self.sheet.is_some() { return self.sheet_typed(c); }
         if self.busy() { return; }
         // Space presses whatever Tab is on.
         if self.ring.is_some_and(|r| r != Act::Filter) { if c == ' ' || c.is_control() { return; } self.ring = None; }
         let (list, finds) = (self.listing(), self.finds());
+        let at = self.filter_at();
         match c {
-            ' ' if matches!(self.page, Page::Settings | Page::Startup) || finds && !list && self.filter.is_empty() => return,
-            '\u{8}' if finds => { self.filter.pop(); }
-            ' ' if list && self.filter.is_empty() || !finds => { self.paused = !self.paused; return; }
+            ' ' if self.filtering() && self.filter.is_empty() => {}
+            ' ' if self.page == Page::Settings || finds && !list && self.filter.is_empty() => return,
+            '\u{8}' if finds => if at > 0 { self.refill(at - 1, at, "") },
+            // Ctrl+Backspace.
+            '\u{7f}' if finds => self.refill(0, at, ""),
+            ' ' if list && self.filter.is_empty() || !finds => self.paused = !self.paused,
             c if c.is_control() => return,
             // Typing finds a process from any page without a filter of its own, starting afresh.
-            c => { if !finds { self.filter.clear(); self.go_page(Page::Processes); } self.filter.push(c) }
+            c => { if !finds { self.filter.clear(); self.go_page(Page::Processes); } let at = self.filter_at(); self.refill(at, at, c.encode_utf8(&mut [0; 4])); }
         }
-        if !self.listing() { for i in [5, 6, 8] { self.scroll[i].0 = 0.0; self.scroll[i].1 = 0.0; } return self.refind(); }
-        self.scroll[0] = (0.0, 0.0, self.scroll[0].2);
-        self.arrange(true);
     }
     pub fn key(&mut self, vk: u32, ctrl: bool, shift: bool) {
+        self.used = Instant::now();
         if self.sheet.is_some() { return self.sheet_key(vk, ctrl, shift); }
         if let Some(c) = &mut self.confirm {
             match vk {
@@ -747,7 +816,7 @@ impl App {
             // Nothing below may reach the list while it is out of sight, End task least of all.
             _ if !self.listing() => self.perf_key(vk),
             0x31..=0x35 if ctrl && self.deep => self.act(Act::Tab(TABS[vk as usize - 0x31].0)),
-            0x1B => self.act(Act::Filter),
+            0x1B => self.act(Act::Wipe),
             0x74 => { self.tick(); self.arrange(true); self.inspect(); }
             0x26 => self.go(-1),
             0x28 => self.go(1),
@@ -830,7 +899,7 @@ impl App {
         let t = self.th();
         let k1 = self.cv.scale;
         let p = move |v: f32| (v * k1).round() as i32;
-        let (p8, p14, p16, p46) = (p(8.0), p(14.0), p(16.0), p(46.0));
+        let (p14, p16, p46) = (p(14.0), p(16.0), p(46.0));
         let rail = p(RAIL);
         let (ground, ink, logo) = self.title_colors();
         if ground != t.bg { self.cv.fill(r, ground); }
@@ -838,22 +907,48 @@ impl App {
         let caps = r.right() - 3 * p46;
         let f = R::new(rail + p16, p(6.0), p(280.0).min(caps - rail - p16 - p(24.0)), r.h - p(12.0));
         self.draw_motif(R::new(f.right() + p16, 0, caps - f.right() - p16, r.h));
-        self.hit(f, Act::Filter);
-        let rad = self.rad(6.0);
-        self.cv.boxed(f, rad, t.surface_sunken, if self.filter.is_empty() { t.line } else { t.accent });
-        self.cv.icon(ic::SEARCH, f.x + p8, f.y + (f.h - p14) / 2, p14, t.ink_muted);
-        let tr = R::new(f.x + p8 + p14 + p8, f.y, f.w - p14 * 2 - p8 * 4, f.h);
-        if self.filter.is_empty() { self.cv.text(F::Body, tr, t.ink_faint, "Type to filter"); } else {
-            let s = self.filter.clone();
-            let w = self.cv.text(F::Body, tr, t.ink, &s);
-            self.cv.fill(R::new(tr.x + w + 1, f.y + p(7.0), p(1.0).max(1), f.h - p(14.0)), t.ink);
-            self.cv.icon(ic::CLOSE, f.right() - p14 - p8, f.y + (f.h - p14) / 2, p14, t.ink_muted);
-        }
+        // Pages with nothing to filter have no box. Typing there still goes to the processes.
+        if self.finds() { self.draw_filter(f); } else if self.ring == Some(Act::Filter) { self.ring = None; }
         for (i, (a, s)) in [(Act::Min, ic::MIN), (Act::Max, ic::MAX), (Act::Close, ic::CLOSE)].into_iter().enumerate() {
             let b = R::new(caps + i as i32 * p46, 0, p46, r.h);
             let hot = self.hit(b, a);
             if hot { self.cv.fill(b, if a == Act::Close { t.danger_fill } else { t.surface_raised }); }
             self.cv.icon(s, b.x + (b.w - p14) / 2, (b.h - p14) / 2, p14, if hot && a == Act::Close { t.on_danger } else if hot { t.ink } else { ink });
+        }
+    }
+
+    fn draw_filter(&mut self, f: R) {
+        let t = self.th();
+        let k1 = self.cv.scale;
+        let p = move |v: f32| (v * k1).round() as i32;
+        let (p8, p14) = (p(8.0), p(14.0));
+        let (hot, on) = (self.hit(f, Act::Filter), self.filtering());
+        let rad = self.rad(6.0);
+        self.cv.boxed(f, rad, t.surface_sunken, if on || !self.filter.is_empty() { t.accent } else if hot { t.line_strong } else { t.line });
+        if on {
+            let d = p(2.0);
+            // On a title bar of the same color the outline needs one of its own.
+            let edges: &[u32] = if self.title_colors().0 == t.accent { &[t.on_accent, t.accent, t.surface_sunken] } else { &[t.accent, t.surface_sunken] };
+            for (i, c) in edges.iter().enumerate() { let d = d * i as i32; self.cv.round(f.inset(d), (rad - d).max(0), *c); }
+        }
+        self.cv.icon(ic::SEARCH, f.x + p8, f.y + (f.h - p14) / 2, p14, if on { t.ink } else { t.ink_muted });
+        let tr = R::new(f.x + p8 + p14 + p8, f.y, f.w - p14 * 2 - p8 * 4, f.h);
+        let (all, left) = (self.filter.clone(), self.filter.chars().take(self.filter_at()).collect::<String>());
+        let at = self.cv.width(F::Body, &left);
+        // Text wider than the box moves along with the line.
+        let off = (at + p(3.0) - tr.w).max(0);
+        self.filter_x = tr.x - off;
+        if all.is_empty() && !on { self.cv.text(F::Body, tr, t.ink_faint, "Type to filter"); } else {
+            let whole = self.cv.width(F::Body, &all) + p8;
+            let old = self.cv.clip(tr);
+            self.cv.text(F::Body, R::new(tr.x - off, tr.y, whole, tr.h), t.ink, &all);
+            if self.blink() { self.cv.fill(R::new(tr.x - off + at + 1, f.y + p(7.0), p(1.5).max(1), f.h - p(14.0)), t.accent); }
+            self.cv.unclip(old);
+        }
+        if !all.is_empty() {
+            let x = R::new(f.right() - p14 - p8 * 2, f.y, p14 + p8 * 2, f.h);
+            let hot = self.hit(x, Act::Wipe);
+            self.cv.icon(ic::CLOSE, x.x + p8, f.y + (f.h - p14) / 2, p14, if hot { t.ink } else { t.ink_muted });
         }
     }
 
@@ -1599,6 +1694,129 @@ mod tests {
         a.key(0x20, false, false);
         a.typed(' ');
         assert!(a.paused, "pressed once, not twice");
+    }
+    /// A click in the filter shows where typing goes, without losing what is there.
+    #[test]
+    fn the_filter_is_a_search_box() {
+        let mut a = App::new(1.0);
+        a.cv.resize(900, 500);
+        crate::demo::fill(&mut a);
+        a.render();
+        let shot = |a: &mut App| { a.render(); let f = a.place_of(Act::Filter); a.cv.grab(f).1 };
+        let plain = shot(&mut a);
+        let f = a.place_of(Act::Filter);
+        let y = f.y + f.h / 2;
+        a.mouse_down(f.x + f.w / 2, y, false);
+        assert!(a.filtering() && a.sel.is_none());
+        let line = a.th().accent;
+        let clicked = shot(&mut a);
+        assert!(clicked != plain && clicked.iter().filter(|p| **p & 0xffffff == line).count() > f.w as usize * 2, "the outline and the line");
+        // The line comes and goes, and only while the window has the keyboard.
+        a.blinks = 500;
+        a.used = Instant::now();
+        assert!(a.blink() && a.next_blink().is_some_and(|ms| ms <= 500));
+        a.used = Instant::now() - std::time::Duration::from_millis(700);
+        assert!(!a.blink() && shot(&mut a) != clicked);
+        a.focused = false;
+        assert!(!a.blink() && a.next_blink().is_none());
+        (a.focused, a.blinks) = (true, 0);
+        // Space neither pauses nor counts as something to look for.
+        a.typed(' ');
+        assert!(!a.paused && a.filter.is_empty());
+        for c in "brwser".chars() { a.typed(c); }
+        for _ in 0..4 { a.key(0x25, false, false); }
+        a.typed('o');
+        assert_eq!((a.filter.as_str(), a.filter_at()), ("browser", 3));
+        a.key(0x2E, false, false);
+        a.typed('\u{8}');
+        assert_eq!((a.filter.as_str(), a.confirm.is_none()), ("brser", true));
+        a.key(0x24, false, false);
+        assert_eq!(a.filter_at(), 0);
+        a.key(0x23, false, false);
+        a.typed('\u{7f}');
+        assert!(a.filter.is_empty() && a.filtering());
+        // A second click keeps the text and goes to the letter that was clicked. Only the cross and Esc empty it.
+        for c in "browser".chars() { a.typed(c); }
+        a.render();
+        let x = a.filter_x + a.cv.width(F::Body, "bro");
+        a.mouse_down(x + 1, y, false);
+        assert_eq!((a.filter.as_str(), a.filter_at()), ("browser", 3));
+        a.mouse_down(f.right() - 60, y, false);
+        assert_eq!(a.filter_at(), 7);
+        a.render();
+        let cross = a.place_of(Act::Wipe);
+        a.mouse_down(cross.x + cross.w / 2, y, false);
+        assert!(a.filter.is_empty() && a.filtering());
+        a.typed('b');
+        a.key(0x1B, false, false);
+        assert!(a.filter.is_empty() && a.filtering());
+        a.key(0x1B, false, false);
+        assert!(!a.filtering());
+        // Down goes on to the list, and more typing to the end again.
+        for c in "bro".chars() { a.typed(c); }
+        a.mouse_down(f.x + 1, y, false);
+        assert_eq!(a.filter_at(), 0);
+        a.key(0x28, false, false);
+        assert!(!a.filtering() && a.sel.is_some());
+        a.typed('w');
+        assert_eq!(a.filter, "brow");
+        // More than fits moves along, and stops at some point.
+        a.act(Act::Filter);
+        for _ in 0..300 { a.typed('m'); }
+        a.render();
+        assert!(a.filter_len() == 200 && a.filter_x < f.x);
+        // Pages without a list have no box, and typing there goes to the processes.
+        for p in [Page::Settings, Page::Performance] {
+            a.go_page(p);
+            a.render();
+            assert!(a.place_of(Act::Filter).w == 0 && !a.filtering());
+        }
+        a.typed('b');
+        assert!(a.page == Page::Processes && a.filter == "b");
+        // Everywhere else a click stays on the page.
+        for p in [Page::Startup, Page::Services, Page::History, Page::Links, Page::Users, Page::Details] {
+            a.go_page(p);
+            a.render();
+            a.mouse_down(f.x + f.w / 2, y, false);
+            a.render();
+            assert!(a.page == p && a.filtering());
+        }
+    }
+    /// The filter on the Startup page, where Space and Enter turn things on and off.
+    #[test]
+    fn startup_apps_can_be_found() {
+        let mut a = App::new(1.0);
+        a.cv.resize(900, 500);
+        crate::demo::fill(&mut a);
+        crate::demo::startup(&mut a);
+        a.go_page(Page::Startup);
+        a.render();
+        let on = |a: &App| a.starts.list.iter().map(|e| e.on).collect::<Vec<_>>();
+        let (was, all) = (on(&a), a.starts_shown().len());
+        a.key(0x28, false, false);
+        let first = a.start_at();
+        assert!(first.is_some());
+        let f = a.place_of(Act::Filter);
+        a.mouse_down(f.x + 40, f.y + f.h / 2, false);
+        // As Windows sends them: the key, then its letter.
+        for c in "web b".chars() { a.key(c.to_ascii_uppercase() as u32, false, false); a.typed(c); }
+        a.render();
+        let found = a.starts_shown();
+        assert!(a.page == Page::Startup && a.filter == "web b" && found.len() == 1 && all > 1 && on(&a) == was);
+        assert!(a.hits.iter().all(|h| !matches!(h.1, Act::Start(i) if i != found[0])));
+        a.key(0x28, false, false);
+        assert_eq!(a.start_at(), Some(found[0]));
+        a.typed(' ');
+        a.key(0x20, false, false);
+        assert!(on(&a) == was, "a space only looks for something");
+        // What cannot be seen cannot be turned on or off.
+        for c in "zzz".chars() { a.typed(c); }
+        a.render();
+        assert!(a.starts_shown().is_empty() && a.start_at().is_none() && a.empty.contains("zzz"));
+        a.key(0x0D, false, false);
+        assert!(on(&a) == was);
+        a.key(0x1B, false, false);
+        assert!(a.starts_shown().len() == all && a.page == Page::Startup);
     }
     #[test]
     fn words_and_numbers() {

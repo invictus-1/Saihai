@@ -42,9 +42,10 @@ fn query(set: u128, counter: u32) -> Option<HANDLE> {
 
 impl Reader {
     fn new() -> Reader {
-        // "GPU Engine": Running Time. "GPU Process Memory": Dedicated Usage and Shared Usage.
+        // "GPU Engine": Running Time. "GPU Process Memory": Local Usage and Non Local Usage. Task Manager
+        // shows Dedicated Usage, which keeps counting memory some programs gave back: gigabytes the card does not have in use.
         const MEMORY: u128 = 0xf802502b_77b4_4713_81b3_3be05759da5d;
-        Reader { engines: query(0x978c167d_4764_4d9c_9824_14747351dc81, 1), memory: [query(MEMORY, 4), query(MEMORY, 5)], cards: crate::perf::gpus(), buf: vec![0; 64 << 10], last: HashMap::new(), at: None }
+        Reader { engines: query(0x978c167d_4764_4d9c_9824_14747351dc81, 1), memory: [query(MEMORY, 2), query(MEMORY, 3)], cards: crate::perf::gpus(), buf: vec![0; 64 << 10], last: HashMap::new(), at: None }
     }
     /// Each instance's name and value.
     fn values(&mut self, h: HANDLE) -> Vec<(String, u64)> {
@@ -127,6 +128,8 @@ mod tests {
         let t = Instant::now();
         let g = r.read().unwrap();
         println!("{} processes in {:?}, busiest engine {:.1}%", g.procs.len(), t.elapsed(), g.busy);
+        // The numbers this asks for are the ones it means: what is in use fits the GPUs, shared memory included.
+        if let Some(g) = g.procs.values().map(|u| u.mem).max() { println!("most memory of one process: {} MB", g >> 20); }
         assert!(g.procs.values().all(|u| (0.0..=100.0).contains(&u.busy) && u.mem < 1 << 40));
     }
 }

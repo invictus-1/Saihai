@@ -68,7 +68,7 @@ In Bitdefender, the exception has to include Advanced Threat Defense. If it does
 
 ### Shows what is slowing your PC down
 
-Apps, background and Windows processes are grouped, and the cells that use the most light up. Type to filter, press Del to end a task. Saihai asks first before it ends part of Windows or more than one program at once.
+Apps, background and Windows processes are grouped, and the cells that use the most light up. Type to filter, or click the box first, press Del to end a task. Saihai asks first before it ends part of Windows or more than one program at once.
 
 Each group adds up what its programs use, and **Everything else** holds the rest: interrupts, programs that came and went within a second, and memory Windows uses or programs share. So the list always explains the totals at the top. To see the biggest user first, whichever group it is in, turn on **One list** in Settings or in the column menu.
 
@@ -218,7 +218,7 @@ The ones worth knowing: **type** to filter, **Del** to end a task, **Ctrl+D** fo
 | Ctrl+Tab, Ctrl+Shift+Tab | Next and previous page |
 | Ctrl+, | Settings |
 | Tab, Shift+Tab | Next and previous control. Enter or Space presses it, Esc goes back to the list |
-| Type | Filter processes, services, connections or app history. From other pages it goes to the process list |
+| Type | Filter processes, startup apps, services, connections or app history. From Performance and Settings it goes to the process list |
 | Esc | Clear the filter |
 | Space | Pause or resume |
 | Arrows, Page Up/Down, Home, End | Move; Right and Left open and close a row. On Performance, Up and Down pick a device |

@@ -228,6 +228,8 @@ unsafe fn frame(h: HWND) -> i32 { let d = GetDpiForWindow(h); GetSystemMetricsFo
 fn xy(l: LPARAM) -> (i32, i32) { (l as i16 as i32, (l >> 16) as i16 as i32) }
 unsafe fn client(h: HWND, l: LPARAM) -> (i32, i32) { let (x, y) = xy(l); let mut p = POINT { x, y }; ScreenToClient(h, &mut p); (p.x, p.y) }
 const TICK: usize = 1;
+/// The typing line comes or goes.
+const BLINK: usize = 2;
 const WM_COME: u32 = WM_APP + 2;
 const LOCKING: usize = 0x5341_4901;
 const LONGEST: usize = 32_767;
@@ -281,6 +283,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         WM_MOUSEHWHEEL => { with(h, |a| a.wheel_side((wp >> 16) as i16 as f32 / 120.0)); redraw(h); return 1; }
         WM_MOUSEWHEEL if wp & 4 != 0 => { with(h, |a| a.wheel_side((wp >> 16) as i16 as f32 / -120.0)); redraw(h); return 0; }
         WM_SETCURSOR if lp as u32 & 0xffff == HTCLIENT && with(h, |a| a.sizing()) == Some(true) => { SetCursor(LoadCursorW(null_mut(), IDC_SIZEWE)); return 1; }
+        WM_SETCURSOR if lp as u32 & 0xffff == HTCLIENT && with(h, |a| a.over_text()) == Some(true) => { SetCursor(LoadCursorW(null_mut(), IDC_IBEAM)); return 1; }
         // Shift+F10 is the keyboard's right click.
         WM_SYSKEYDOWN if wp as u16 == VK_F10 && down(VK_SHIFT) => { with(h, |a| a.key(VK_APPS as u32, false, false)); redraw(h); return 0; }
         WM_SYSKEYDOWN if lp >> 30 & 1 == 0 && with(h, |a| a.alt_key(wp as u32)) == Some(true) => { redraw(h); return 0; }
@@ -297,6 +300,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             access::looked(with(h, |a| { if wp != access::LOOK { a.render(); } a.describe() }));
             return 0;
         }
+        WM_TIMER if wp == BLINK => { KillTimer(h, BLINK); redraw(h); return 0; }
         WM_TIMER if wp == TICK => {
             // The Performance page is redrawn when its figures arrive, a moment later.
             let list = with(h, |a| { if a.paused { a.hush() } else { a.tick() } a.page != Page::Performance || a.paused });
@@ -364,6 +368,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             let dc = BeginPaint(h, &mut ps);
             with(h, |a| { a.render(); BitBlt(dc, 0, 0, a.cv.w, a.cv.h, a.cv.dc, 0, 0, SRCCOPY); });
             EndPaint(h, &ps);
+            // Once for each time, so nothing runs while there is no such line or the window is out of sight.
+            match with(h, |a| a.next_blink()).flatten() { Some(ms) => { SetTimer(h, BLINK, ms.max(10), None); } None => { KillTimer(h, BLINK); } }
             access::drawn(|| with(h, |a| a.describe()));
             return 0;
         }
@@ -447,6 +453,7 @@ fn main() {
         let mut anim = 1;
         SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &mut anim as *mut _ as *mut _, 0);
         app.smooth = anim != 0;
+        app.blinks = match GetCaretBlinkTime() { u32::MAX => 0, ms => ms };
 
         let inst = GetModuleHandleW(null());
         let icon = |w, h| LoadImageW(inst, 1 as *const u16, IMAGE_ICON, GetSystemMetrics(w), GetSystemMetrics(h), LR_SHARED);
@@ -591,6 +598,13 @@ fn shots(dir: PathBuf, fake: bool) {
     }
     let snap = |a: &mut App, name: &str| { a.render(); a.render(); a.cv.png(&dir.join(format!("{name}.png"))); };
     snap(&mut a, "standard");
+    a.act(Act::Filter);
+    snap(&mut a, "filter");
+    for c in "cla".chars() { a.typed(c); }
+    snap(&mut a, "filter-typed");
+    for i in 1..THEMES.len() { a.theme = i; snap(&mut a, &format!("filter-{}", THEMES[i].id)); }
+    a.theme = 0;
+    for _ in 0..2 { a.key(VK_ESCAPE as u32, false, false); }
     a.act(Act::Set(ui::Set::One));
     snap(&mut a, "one-list");
     a.act(Act::Set(ui::Set::One));
@@ -634,6 +648,10 @@ fn shots(dir: PathBuf, fake: bool) {
     a.act(Act::Page(Page::Startup));
     if fake { demo::startup(&mut a); } else { settle(&mut a); settle(&mut a); }
     snap(&mut a, "startup");
+    a.act(Act::Filter);
+    for c in "web".chars() { a.typed(c); }
+    snap(&mut a, "startup-filter");
+    for _ in 0..2 { a.key(VK_ESCAPE as u32, false, false); }
     a.deep = true;
     a.cv.resize(1422 + 588, 960);
     for _ in 0..if fake { a.starts.list.len() } else { 1 } { a.key(0x28, false, false); }

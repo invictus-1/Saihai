@@ -72,7 +72,7 @@ impl App {
     }
     pub(super) fn services_key(&mut self, vk: u32) {
         let (n, page) = (self.svcs.shown.len() as i32, (self.svcs.view.h / self.cv.px(ROW).max(1) - 1).max(1));
-        let by = match vk { 0x26 => -1, 0x28 => 1, 0x21 => -page, 0x22 => page, 0x24 => -n, 0x23 => n, 0x1B => return self.act(Act::Filter), _ => return };
+        let by = match vk { 0x26 => -1, 0x28 => 1, 0x21 => -page, 0x22 => page, 0x24 => -n, 0x23 => n, 0x1B => return self.act(Act::Wipe), _ => return };
         if n == 0 { return; }
         let to = match self.svc_at() { Some(i) => (i as i32 + by).clamp(0, n - 1), None if vk == 0x23 => n - 1, None => 0 };
         self.pick_service(to as usize);

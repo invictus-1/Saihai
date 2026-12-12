@@ -30,6 +30,8 @@ impl Sheet {
             Kind::Spikes { .. } => "Programs that suddenly needed a lot in the last 10 minutes, noted while Saihai's window was open.",
         }
     }
+    /// Whether typing goes into its text.
+    pub(super) fn writes(&self) -> bool { self.at == 0 && matches!(self.kind, Kind::Run { busy: false, .. }) }
     fn bits(&self) -> Vec<Bit> {
         match &self.kind {
             Kind::Run { admin, busy, .. } => vec![Bit::Text, Bit::Tick("With administrator rights".into(), *admin), Bit::Press(if *busy { "Starting…" } else { "Run" }.into(), true), Bit::Press("Cancel".into(), false)],
@@ -108,7 +110,7 @@ impl App {
         self.sheet = None;
         if !self.sys.procs.contains_key(&k) { return self.say(format!("{title} has ended.")); }
         if !self.listing() { self.go_page(Page::Processes); }
-        self.act(Act::Filter);
+        self.act(Act::Wipe);
         self.select(k);
         self.go_to(self.page);
     }
@@ -228,7 +230,7 @@ impl App {
                     let old = self.cv.clip(tr);
                     let whole = self.cv.width(F::Body, &all) + p8;
                     self.cv.text(F::Body, R::new(tr.x - off, tr.y, whole, tr.h), t.ink, &all);
-                    if on { self.cv.fill(R::new(tr.x - off + at, tr.y + p8, p(1.0).max(1), tr.h - p8 * 2), t.ink); }
+                    if on && self.blink() { self.cv.fill(R::new(tr.x - off + at, tr.y + p8, p(1.5).max(1), tr.h - p8 * 2), t.accent); }
                     self.cv.unclip(old);
                     y += bh + p8;
                 },

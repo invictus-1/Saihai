@@ -71,12 +71,18 @@ impl App {
     }
 
     pub(super) fn start_path(&self) -> Option<String> { self.start_at().map(|i| &self.starts.list[i]).filter(|e| !e.gone && !e.path.is_empty()).map(|e| e.path.clone()) }
-    pub(super) fn start_at(&self) -> Option<usize> { let s = self.starts.sel.as_ref()?; self.starts.list.iter().position(|e| id(e) == *s) }
+    /// The chosen entry's place in the list. None while the filter hides it, so nothing out of sight is turned on or off.
+    pub(super) fn start_at(&self) -> Option<usize> { let s = self.starts.sel.as_ref()?; self.starts.list.iter().position(|e| id(e) == *s && self.start_fits(e)) }
+    /// Whether the filter finds it, by its name, who made it or its file.
+    fn start_fits(&self, e: &Entry) -> bool { let want = self.filter.to_lowercase(); want.is_empty() || [&e.title, &e.file.company, &e.path].iter().any(|s| s.to_lowercase().contains(&want)) }
+    /// Places in the list, as filtered.
+    pub(super) fn starts_shown(&self) -> Vec<usize> { (0..self.starts.list.len()).filter(|i| self.start_fits(&self.starts.list[*i])).collect() }
     pub(super) fn pick_startup(&mut self, i: usize) {
         let Some(e) = self.starts.list.get(i) else { return };
         let new = Some(id(e));
         if self.starts.sel != new { self.starts.sel = new; self.scroll[1] = (0.0, 0.0, 0); self.look_startup(); }
-        let (y, h, v) = (i as i32 * self.cv.px(LINE), self.cv.px(LINE), self.starts.view.h);
+        let Some(at) = self.starts_shown().iter().position(|s| *s == i) else { return };
+        let (y, h, v) = (at as i32 * self.cv.px(LINE), self.cv.px(LINE), self.starts.view.h);
         let s = &mut self.scroll[4];
         s.1 = s.1.min(y as f32).max((y + h - v) as f32);
         if !self.smooth { s.0 = s.1; }
@@ -90,11 +96,15 @@ impl App {
         if let Some(w) = &self.workers { w.later(move || { let s = crate::sign::check(&path); Msg::StartSigned(id, s) }); }
     }
     pub(super) fn startup_key(&mut self, vk: u32) {
-        let (n, page) = (self.starts.list.len() as i32, (self.starts.view.h / self.cv.px(LINE).max(1) - 1).max(1));
-        let by = match vk { 0x26 => -1, 0x28 => 1, 0x21 => -page, 0x22 => page, 0x24 => -n, 0x23 => n, 0x0D | 0x20 => return self.turn_startup(None), _ => return };
+        let (n, page) = (self.starts_shown().len() as i32, (self.starts.view.h / self.cv.px(LINE).max(1) - 1).max(1));
+        let by = match vk { 0x26 => -1, 0x28 => 1, 0x21 => -page, 0x22 => page, 0x24 => -n, 0x23 => n, 0x1B => return self.act(Act::Wipe),
+            0x0D => return self.turn_startup(None),
+            // While there is something to look for, it belongs to that.
+            0x20 if self.filter.is_empty() => return self.turn_startup(None), _ => return };
         if n == 0 { return; }
-        let to = match self.start_at() { Some(i) => (i as i32 + by).clamp(0, n - 1), None if vk == 0x23 => n - 1, None => 0 };
-        self.pick_startup(to as usize);
+        let shown = self.starts_shown();
+        let to = match self.start_at().and_then(|i| shown.iter().position(|s| *s == i)) { Some(i) => (i as i32 + by).clamp(0, n - 1), None if vk == 0x23 => n - 1, None => 0 };
+        self.pick_startup(shown[to as usize]);
     }
     /// Turns the given entry, or the chosen one, on or off.
     pub(super) fn turn_startup(&mut self, i: Option<usize>) {
@@ -128,16 +138,18 @@ impl App {
         let (p3, p8, p12, p16, head, line) = (p(3.0), p(8.0), p(12.0), p(16.0), p(HEAD), p(LINE));
         let v = R::new(r.x, r.y + head, r.w, r.h - head);
         self.starts.view = v;
-        self.scroll[4].2 = self.starts.list.len() as i32 * line + p8;
+        let shown = self.starts_shown();
+        self.scroll[4].2 = shown.len() as i32 * line + p8;
         self.bound();
         let all = self.processes();
         let now: Vec<_> = all.iter().map(|s| s.as_ref().map(|s| (s.len(), self.memory(s)))).collect();
-        let total = self.memory(&all.into_iter().flatten().flatten().collect()); // each process once
+        let total = self.memory(&all.into_iter().enumerate().filter(|x| shown.contains(&x.0)).filter_map(|x| x.1).flatten().collect()); // each process once
         let list = std::mem::take(&mut self.starts.list);
         let sel = self.starts.sel.clone();
         let old = self.cv.clip(v);
-        for (i, e) in list.iter().enumerate() {
-            let row = R::new(v.x, v.y + i as i32 * line - self.scroll[4].0 as i32, v.w, line);
+        for (at, &i) in shown.iter().enumerate() {
+            let e = &list[i];
+            let row = R::new(v.x, v.y + at as i32 * line - self.scroll[4].0 as i32, v.w, line);
             if row.bottom() <= v.y || row.y >= v.bottom() { continue; }
             let on = sel.as_ref().is_some_and(|s| s.0 == e.place && s.1 == e.name);
             let hot = self.hit(row.and(v), Act::Start(i));
@@ -180,13 +192,13 @@ impl App {
             }
             if on { self.cv.fill(R::new(row.x, row.y, p3, row.h), t.accent); }
         }
-        if list.is_empty() {
-            let s = if self.starts.loaded { "Nothing starts by itself when you sign in." } else { "Looking…" };
-            self.draw_empty(v, s.into());
+        if shown.is_empty() {
+            let s = if !self.starts.loaded { "Looking…".into() } else if list.is_empty() { "Nothing starts by itself when you sign in.".into() } else { format!("No startup app matches “{}”. Esc clears the filter.", self.filter) };
+            self.draw_empty(v, s);
         }
         self.cv.unclip(old);
         // The header, with what everything together costs now.
-        let on = list.iter().filter(|e| e.on).count();
+        let on = shown.iter().filter(|i| list[**i].on).count();
         self.draw_head(Table::Startup, R::new(r.x, r.y, r.w, head), |c| match c { Col::Now => size(total), Col::On => format!("{on} on"), _ => String::new() });
         self.starts.list = list;
         self.draw_scroll(4);

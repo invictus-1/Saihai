@@ -90,7 +90,7 @@ impl App {
         let by = match vk {
             0x31..=0x35 if ctrl && self.deep => return self.act(Act::Tab(TABS[vk as usize - 0x31].0)),
             0x2E => return self.end_task(false),
-            0x1B => return self.act(Act::Filter),
+            0x1B => return self.act(Act::Wipe),
             0x26 => -1, 0x28 => 1, 0x21 => -page, 0x22 => page, 0x24 => -n, 0x23 => n, _ => return,
         };
         if n == 0 { return; }
