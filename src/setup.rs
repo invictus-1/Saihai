@@ -72,8 +72,9 @@ pub fn install(h: HWND, place: bool, desktop: bool) -> u32 {
     let (Some(exe), Some(me)) = (replace::installed(), replace::me()) else { return replace::COPY };
     step(h, 0);
     close_open();
+    let was = replace::ours();
     let done = replace::copy_here(&me, &exe);
-    if done != replace::DONE { return done; }
+    if done != replace::DONE { if place || was { replace::note_tried(&exe, done, was); } return done; }
     step(h, 1);
     for (l, want) in links().into_iter().zip([true, desktop]) {
         let Some(l) = l else { continue };
@@ -84,7 +85,7 @@ pub fn install(h: HWND, place: bool, desktop: bool) -> u32 {
     for k in MENUS { menu(HKEY_LOCAL_MACHINE, k, &exe); } // Saihai works without
     step(h, 3);
     let code = match replace::state() {
-        State::Other(_) => if place { replace::TAKEN } else { replace::DONE },
+        State::Other(_) => if place { replace::note_tried(&exe, replace::TAKEN, false); replace::TAKEN } else { replace::DONE },
         _ if place => replace::take(&exe),
         State::Off => replace::DONE,
         _ => replace::apply(false),

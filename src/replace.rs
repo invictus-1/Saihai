@@ -287,13 +287,37 @@ fn log(exe: &Path, s: &str) {
 /// When and why the safety check last gave Task Manager its place back, if that is the last thing that happened.
 pub fn given_back() -> Option<(String, String)> { given_back_in(&std::fs::read_to_string(installed()?.with_file_name(LOG)).ok()?) }
 fn given_back_in(log: &str) -> Option<(String, String)> {
-    let (when, what) = log.lines().rev().find(|l| !l.trim().is_empty())?.split_once(" - ")?;
+    // A try that failed changed nothing while it was off, so it does not hide why it is.
+    let (when, what) = log.lines().rev().filter_map(|l| l.split_once(" - ")).find(|(_, w)| !w.starts_with(TRIED))?;
     let why = what.strip_prefix(GAVE)?;
     // cmd writes the time with hundredths: 5:30:01.23
     let when = when.split_whitespace().collect::<Vec<_>>().join(" ");
     let when = when.rsplit_once('.').filter(|(_, f)| f.len() == 2 && f.bytes().all(|b| b.is_ascii_digit())).map_or(when.as_str(), |(w, _)| w);
     Some((when.to_string(), why.trim().to_string()))
 }
+const TRIED: &str = "Could not take Windows' Task Manager's place: ";
+/// What the log says about a try to turn the switch on that failed. `n` is the only thing not written here: Windows'
+/// own error number, or the code the check ended with. `was`: the switch was on before, and `off`: it is off now.
+fn tried(code: u32, n: Option<u32>, was: bool, off: bool) -> String {
+    let why = match (code, n) {
+        (TAKEN, _) => "another program already has it.".into(),
+        (COPY, _) => "Saihai could not be copied to Program Files.".into(),
+        (BLOCKED, _) => "the copy in Program Files did not run.".into(),
+        (LOST, _) => "the copy in Program Files was lost.".into(),
+        (GUARD, _) => "the safety check could not be set up.".into(),
+        (WRITE, Some(n)) => format!("Windows or an antivirus refused the change, error {n}."),
+        (REDIRECT, Some(n)) => format!("Windows did not open Saihai there, code {n}."),
+        (REDIRECT, None) => "Windows did not open Saihai there, or it did not answer.".to_string(),
+        (BACK, _) => "the way back to Task Manager did not work.".into(),
+        _ => format!("code {code}."),
+    };
+    let then = match (was, off) { (true, true) => " It was on before and is off now.", (true, false) => " It was on before and still is.", (false, true) => "", (false, false) => " It could not be undone." };
+    format!("{TRIED}{why}{then}")
+}
+/// Whether Task Manager's place is ours, also with another build.
+pub fn ours() -> bool { matches!(state(), State::On | State::Older) }
+/// Notes a try that ended before `take`. Not where Saihai never was: the log would be all there is in the folder.
+pub fn note_tried(exe: &Path, code: u32, was: bool) { if code == LOST || exe.is_file() { log(exe, &tried(code, None, was, !ours())); } }
 fn task(exe: &str) -> String {
     let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;");
     format!("<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\
@@ -380,7 +404,10 @@ fn copy(me: &Path, to: &Path, runs: impl Fn(&Path) -> bool) -> u32 {
 /// Turns the switch. The registry value goes in last, after everything it relies on, and comes out again if either check fails.
 pub fn apply(on: bool) -> u32 {
     let now = state();
-    if matches!(now, State::Other(_)) { if !on { unguard(); } return TAKEN; }
+    if matches!(now, State::Other(_)) {
+        if !on { unguard(); } else if let Some(exe) = installed() { note_tried(&exe, TAKEN, false); }
+        return TAKEN;
+    }
     if !on {
         let ok = release();
         unguard();
@@ -390,21 +417,26 @@ pub fn apply(on: bool) -> u32 {
     let Some(exe) = installed() else { return COPY };
     let Some(me) = me() else { return COPY };
     let done = copy_here(&me, &exe);
-    if done != DONE { done } else { take(&exe) }
+    if done != DONE { note_tried(&exe, done, now != State::Off); done } else { take(&exe) }
 }
 pub fn copy_here(me: &Path, exe: &Path) -> u32 { copy(me, exe, |p| run(&format!("\"{}\" {PROVE}", p.display()), 30) == Some(YES)) }
 /// Gives the installed copy Task Manager's place.
 pub fn take(exe: &Path) -> u32 {
+    let was = ours();
+    let failed = |code, n| { log(exe, &tried(code, n, was, !ours())); code };
     let (exe, xml) = (exe.to_string_lossy().to_string(), exe.with_file_name("task.xml"));
     let bytes: Vec<u8> = [0xFEFFu16].into_iter().chain(task(&exe).encode_utf16()).flat_map(|c| c.to_le_bytes()).collect();
     let made = std::fs::write(&xml, bytes).is_ok() && schtasks(&format!("/create /tn \"{TASK}\" /xml \"{}\" /f", xml.display()));
     let _ = std::fs::remove_file(&xml);
-    if !made { return GUARD; }
-    let undo = |code| { release(); unguard(); code };
+    if !made { return failed(GUARD, None); }
+    // The log comes last, when Task Manager already has its place back.
+    let undo = |code, n| { release(); unguard(); failed(code, n) };
     let v = wide(&value(Path::new(&exe)));
-    if unsafe { RegSetKeyValueW(HKEY_LOCAL_MACHINE, KEY, w!("Debugger"), REG_SZ, v.as_ptr() as *const _, (v.len() * 2) as u32) } != 0 { return undo(WRITE); }
-    if run(&format!("\"{}\" {PROVE}", system().join("Taskmgr.exe").display()), 30) != Some(YES) { return undo(REDIRECT); }
-    if !task_manager(true) { return undo(BACK); }
+    let e = unsafe { RegSetKeyValueW(HKEY_LOCAL_MACHINE, KEY, w!("Debugger"), REG_SZ, v.as_ptr() as *const _, (v.len() * 2) as u32) };
+    if e != 0 { return undo(WRITE, Some(e)); }
+    let said = run(&format!("\"{}\" {PROVE}", system().join("Taskmgr.exe").display()), 30);
+    if said != Some(YES) { return undo(REDIRECT, said); }
+    if !task_manager(true) { return undo(BACK, None); }
     let exe = Path::new(&exe);
     let _ = std::fs::remove_file(exe.with_file_name(FAILED));
     log(exe, "Took Windows' Task Manager's place.");
@@ -552,5 +584,16 @@ mod tests {
         assert_eq!(given_back_in(&format!("{cmd}2026-12-11 12:00 - Took Windows' Task Manager's place.\r\n")), None);
         assert_eq!(given_back_in("Fri 12/11/2026  5:25:01.23 - Saihai failed its test twice, with code 3. Looking again in five minutes.\r\n"), None);
         assert_eq!(given_back_in(""), None);
+        let after = |s: String| format!("{cmd}2026-12-11 12:00 - {s}\r\n");
+        assert!(given_back_in(&after(tried(WRITE, Some(5), false, true))).is_some(), "a try that failed does not hide why it is off");
+        assert_eq!(given_back_in(&after("Turned off.".into())), None);
+    }
+    #[test]
+    fn a_failed_try_says_why_and_what_is_true_now() {
+        assert_eq!(tried(WRITE, Some(5), false, true), "Could not take Windows' Task Manager's place: Windows or an antivirus refused the change, error 5.");
+        assert_eq!(tried(REDIRECT, None, true, true), "Could not take Windows' Task Manager's place: Windows did not open Saihai there, or it did not answer. It was on before and is off now.");
+        assert!(tried(GUARD, None, true, false).ends_with("set up. It was on before and still is."));
+        assert!(tried(BACK, None, false, false).ends_with("did not work. It could not be undone."));
+        for c in [TAKEN, COPY, GUARD, REDIRECT, BACK, BLOCKED, LOST] { assert!(!tried(c, None, false, true).contains("code "), "{c} has words of its own"); }
     }
 }
