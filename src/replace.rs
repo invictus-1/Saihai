@@ -250,27 +250,35 @@ pub fn net() {
 
 /// Beside the installed copy, where only an administrator can write. A check that failed leaves this behind for the next.
 pub const FAILED: &str = "safety-check-failed";
+/// Left behind when a check was refused the change, so that the log says it once and not every five minutes.
+pub const REFUSED: &str = "safety-check-refused";
 /// When Task Manager's place was taken or given back, and why: a line each.
 pub const LOG: &str = "safety.log";
 const GAVE: &str = "Gave Windows' Task Manager its place back: ";
+const KEPT: &str = "Could not give Windows' Task Manager its place back: ";
 
 /// What the task runs every five minutes. If Saihai's file is gone, Task Manager gets its place back at once. If it is
 /// there but fails its test twice in a row, the next check, five minutes later, decides: failing again, Task Manager
 /// gets its place back and the task removes itself. Right after a start or waking from sleep a program can be slow
 /// for a while, while Windows and the antivirus catch up, and one bad moment is no reason to give up.
 /// Nothing but Windows' own programs is needed for that. An antivirus may take the file away at any moment, so a
-/// check at sign-in alone is not enough. Words in the log must not hold `( ) ! & | < > ^ %`: cmd would take them.
+/// check at sign-in alone is not enough. The task goes only once the place is really free: while the change is refused,
+/// it stays and tries again every five minutes. Only reg's answer 1 means that the value is gone.
+/// Words in the log must not hold `( ) ! & | < > ^ %`: cmd would take them.
 fn safety(exe: &Path, key: &str, task: &str) -> String {
     let sys = system();
     let dir = exe.parent().unwrap_or(Path::new("."));
     let (x, m, l) = (exe.display(), dir.join(FAILED), dir.join(LOG));
-    let (m, l) = (m.display(), l.display());
+    let (m, l, r) = (m.display(), l.display(), dir.join(REFUSED));
+    let r = r.display();
     let note = |s: &str| format!("(echo !date! !time! - {s}>>\"{l}\") 2>nul");
-    let give = |why: &str| format!("{} & \"{1}\\reg.exe\" delete \"{key}\" /v Debugger /f & (if exist \"{m}\" del \"{m}\") & \"{1}\\schtasks.exe\" /delete /tn \"{task}\" /f", note(&format!("{GAVE}{why}")), sys.display());
+    let gone = |why: &str| format!("{} & (if exist \"{m}\" del \"{m}\") & (if exist \"{r}\" del \"{r}\") & \"{}\\schtasks.exe\" /delete /tn \"{task}\" /f", note(&format!("{GAVE}{why}")), sys.display());
+    let kept = format!("if not exist \"{r}\" ({} & type nul>\"{r}\")", note(&format!("{KEPT}Windows or an antivirus refused the change. Trying again every five minutes.")));
+    let give = |why: &str| format!("\"{0}\\reg.exe\" delete \"{key}\" /v Debugger /f & \"{0}\\reg.exe\" query \"{key}\" /v Debugger >nul & if !errorlevel! equ 1 ({1}) else ({kept})", sys.display(), gone(why));
     let missing = give("Saihai's file was missing.");
-    let twice = give("Saihai failed its test on two checks five minutes apart, the last with code !errorlevel!.");
+    let twice = format!("set c=!errorlevel!& {}", give("Saihai failed its test on two checks five minutes apart, the last with code !c!."));
     let first = note("Saihai failed its test twice, with code !errorlevel!. Looking again in five minutes.");
-    format!("/d /v:on /s /c \"if not exist \"{x}\" ({missing}) else ((\"{x}\" --selftest || \"{x}\" --selftest) && (if exist \"{m}\" del \"{m}\") || (if exist \"{m}\" ({twice}) else ({first} & type nul>\"{m}\")))\"")
+    format!("/d /v:on /s /c \"if not exist \"{x}\" ({missing}) else ((\"{x}\" --selftest || \"{x}\" --selftest) && ((if exist \"{m}\" del \"{m}\") & (if exist \"{r}\" del \"{r}\")) || (if exist \"{m}\" ({twice}) else ({first} & type nul>\"{m}\")))\"")
 }
 /// Adds a line to the log, kept short. Only as administrator: the folder is Program Files.
 fn log(exe: &Path, s: &str) {
@@ -339,6 +347,8 @@ const REDIRECT: u32 = 6;
 const BACK: u32 = 7;
 pub const BLOCKED: u32 = 8;
 pub const LOST: u32 = 9;
+/// Saihai has the place although it should not: giving it back was refused.
+pub const STUCK: u32 = 11;
 /// What to tell the person, for each way `apply` can end.
 pub fn explain(code: Option<u32>, on: bool) -> &'static str {
     match code {
@@ -348,8 +358,10 @@ pub fn explain(code: Option<u32>, on: bool) -> &'static str {
         Some(TAKEN) => "Nothing changed: another program already replaces Task Manager.",
         Some(COPY) => "Nothing changed: Saihai could not be copied to Program Files.",
         Some(BLOCKED) => "Nothing changed: the copy in Program Files did not run. An antivirus may have stopped it.",
-        Some(LOST) => "Saihai's copy in Program Files was lost, so Windows' Task Manager has its place back.",
+        Some(LOST) => "Saihai's copy in Program Files was lost. Windows' Task Manager gets its place back.",
         Some(GUARD) => "Nothing changed: the safety check could not be set up.",
+        Some(WRITE) if !on => "Nothing changed, also not the safety check: Windows or an antivirus refused the change.",
+        Some(STUCK) => "Saihai still has Task Manager's place: Windows or an antivirus refused to give it back.",
         Some(WRITE) => "Nothing changed: Windows or an antivirus refused the change.",
         Some(REDIRECT) => "Undone: Windows did not open Saihai in Task Manager's place.",
         Some(BACK) => "Undone: the way back to Windows' Task Manager did not work.",
@@ -357,18 +369,31 @@ pub fn explain(code: Option<u32>, on: bool) -> &'static str {
     }
 }
 
-fn release() -> bool {
+/// Frees Task Manager's place. What counts is what is there afterwards, not Windows' answer: a change may be refused
+/// although there was nothing to free, or be put back at once. If it is not free: Windows' error number, 0 if it named none.
+fn release() -> Result<(), u32> { release_in(HKEY_LOCAL_MACHINE, KEY) }
+fn release_in(root: HKEY, key: PCWSTR) -> Result<(), u32> {
     unsafe {
-        let e = RegDeleteKeyValueW(HKEY_LOCAL_MACHINE, KEY, w!("Debugger"));
+        let e = RegDeleteKeyValueW(root, key, w!("Debugger"));
         // Leave no empty key behind, but keep one that holds anything else.
         let (mut k, mut subs, mut vals) = (null_mut(), 1, 1);
-        if RegOpenKeyExW(HKEY_LOCAL_MACHINE, KEY, 0, KEY_READ, &mut k) == 0 {
+        if RegOpenKeyExW(root, key, 0, KEY_READ, &mut k) == 0 {
             RegQueryInfoKeyW(k, null_mut(), null_mut(), null(), &mut subs, null_mut(), null_mut(), &mut vals, null_mut(), null_mut(), null_mut(), null_mut());
             RegCloseKey(k);
-            if subs == 0 && vals == 0 { RegDeleteKeyW(HKEY_LOCAL_MACHINE, KEY); }
+            if subs == 0 && vals == 0 { RegDeleteKeyW(root, key); }
         }
-        e == 0 || e == ERROR_FILE_NOT_FOUND
+        match RegGetValueW(root, key, w!("Debugger"), RRF_RT_ANY, null_mut(), null_mut(), null_mut()) {
+            ERROR_FILE_NOT_FOUND => Ok(()),
+            left => Err(if e != 0 { e } else { left }),
+        }
     }
+}
+/// Frees the place and then removes the safety check. While the place is still ours the check stays: it is what gives
+/// Task Manager its place back if Saihai goes missing or breaks.
+fn give_back() -> Result<(), u32> { release()?; unguard(); Ok(()) }
+fn kept(e: u32) -> String {
+    let why = if e == 0 { "something put Saihai back at once.".into() } else { format!("Windows or an antivirus refused the change, error {e}.") };
+    format!("{KEPT}{why} The safety check stays.")
 }
 fn schtasks(args: &str) -> bool { run(&format!("\"{}\" {args}", system().join("schtasks.exe").display()), 30) == Some(0) }
 
@@ -397,7 +422,7 @@ fn copy(me: &Path, to: &Path, runs: impl Fn(&Path) -> bool) -> u32 {
     let cleared = !placed || !to.exists() || patient(|| std::fs::rename(to, &new));
     let back = cleared && (!had || !moved || patient(|| std::fs::rename(&old, to)));
     let _ = std::fs::remove_file(&new);
-    if !back && had { release(); return LOST; }
+    if !back && had { let _ = release(); return LOST; } // the safety check stays, and sees the missing file
     if placed { BLOCKED } else { COPY }
 }
 
@@ -409,10 +434,10 @@ pub fn apply(on: bool) -> u32 {
         return TAKEN;
     }
     if !on {
-        let ok = release();
-        unguard();
-        if ok && now != State::Off { if let Some(exe) = installed() { log(&exe, "Turned off."); } }
-        return if ok { DONE } else { WRITE };
+        let freed = give_back();
+        // The log comes last, when Task Manager already has its place back.
+        if let Some(exe) = installed() { match freed { Ok(()) if now != State::Off => log(&exe, "Turned off."), Ok(()) => {} Err(e) => log(&exe, &kept(e)) } }
+        return if freed.is_ok() { DONE } else { WRITE };
     }
     let Some(exe) = installed() else { return COPY };
     let Some(me) = me() else { return COPY };
@@ -430,7 +455,7 @@ pub fn take(exe: &Path) -> u32 {
     let _ = std::fs::remove_file(&xml);
     if !made { return failed(GUARD, None); }
     // The log comes last, when Task Manager already has its place back.
-    let undo = |code, n| { release(); unguard(); failed(code, n) };
+    let undo = |code, n| { let freed = give_back(); failed(code, n); if freed.is_ok() || code == WRITE && was { code } else { STUCK } };
     let v = wide(&value(Path::new(&exe)));
     let e = unsafe { RegSetKeyValueW(HKEY_LOCAL_MACHINE, KEY, w!("Debugger"), REG_SZ, v.as_ptr() as *const _, (v.len() * 2) as u32) };
     if e != 0 { return undo(WRITE, Some(e)); }
@@ -439,6 +464,7 @@ pub fn take(exe: &Path) -> u32 {
     if !task_manager(true) { return undo(BACK, None); }
     let exe = Path::new(&exe);
     let _ = std::fs::remove_file(exe.with_file_name(FAILED));
+    let _ = std::fs::remove_file(exe.with_file_name(REFUSED));
     log(exe, "Took Windows' Task Manager's place.");
     DONE
 }
@@ -568,6 +594,20 @@ mod tests {
         let bad = dir.join("damaged.exe");
         std::fs::write(&bad, b"MZ this is not a program").unwrap();
         assert!(check(&bad) && !check(&bad), "a damaged file, on the second check");
+
+        // Refused: the place is still taken, so the marks stay for the next check, and the log says it once.
+        set();
+        refuse(HKEY_CURRENT_USER, k.as_ptr(), true);
+        let gave = || log().matches(GAVE).count();
+        let (before, gone) = (gave(), dir.join("gone.exe"));
+        assert!(check(&gone) && check(&gone), "still taken");
+        assert_eq!((gave(), log().matches(KEPT).count()), (before, 1), "{}", log());
+        answer(1);
+        assert!(check(&exe) && check(&exe) && check(&exe) && marked(), "a broken one too");
+        assert_eq!((gave(), log().matches(KEPT).count()), (before, 1), "{}", log());
+        refuse(HKEY_CURRENT_USER, k.as_ptr(), false);
+        assert!(!check(&exe) && !marked() && !dir.join(REFUSED).exists(), "given back as soon as it is allowed");
+        assert_eq!(given_back_in(&log()).unwrap().1, "Saihai failed its test on two checks five minutes apart, the last with code 1.");
         if let Ok(good) = std::env::var("SAIHAI_EXE") {
             let real = dir.join("saihai.exe");
             std::fs::copy(good, &real).unwrap();
@@ -576,6 +616,37 @@ mod tests {
         }
         unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, k.as_ptr()); }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+    /// Forbids changing the values of a harmless key, or allows it again.
+    fn refuse(root: HKEY, key: PCWSTR, on: bool) {
+        #[link(name = "advapi32")]
+        unsafe extern "system" { fn ConvertStringSecurityDescriptorToSecurityDescriptorW(s: PCWSTR, v: u32, out: *mut PSECURITY_DESCRIPTOR, n: *mut u32) -> i32; }
+        let (mut k, mut sd) = (null_mut(), null_mut());
+        unsafe {
+            assert_eq!(RegOpenKeyExW(root, key, 0, WRITE_DAC, &mut k), 0);
+            assert!(ConvertStringSecurityDescriptorToSecurityDescriptorW(if on { w!("D:(D;;0x2;;;WD)(A;;KA;;;WD)") } else { w!("D:(A;;KA;;;WD)") }, 1, &mut sd, null_mut()) != 0);
+            assert_eq!(RegSetKeySecurity(k, DACL_SECURITY_INFORMATION, sd), 0);
+            RegCloseKey(k);
+            LocalFree(sd);
+        }
+    }
+    /// The safety check is removed only after this says that the place is free.
+    #[test]
+    fn the_place_is_free_only_when_it_really_is() {
+        let key = wide(&format!("Software\\SaihaiReleaseTest{}", std::process::id()));
+        let (root, k) = (HKEY_CURRENT_USER, key.as_ptr());
+        let set = |name: PCWSTR| unsafe { assert_eq!(RegSetKeyValueW(root, k, name, REG_SZ, w!("x") as *const _, 4), 0) };
+        assert_eq!(release_in(root, k), Ok(()), "nothing there");
+        set(w!("Debugger"));
+        refuse(root, k, true);
+        assert_eq!(release_in(root, k), Err(ERROR_ACCESS_DENIED));
+        refuse(root, k, false);
+        set(w!("Other"));
+        assert_eq!(release_in(root, k), Ok(()));
+        refuse(root, k, true);
+        assert_eq!(release_in(root, k), Ok(()), "refused, but there was nothing to free");
+        refuse(root, k, false);
+        unsafe { assert_eq!(RegDeleteKeyW(root, k), 0, "a key that holds something else stays"); }
     }
     #[test]
     fn the_log_says_why_only_until_something_else_happened() {
@@ -594,6 +665,7 @@ mod tests {
         assert_eq!(tried(REDIRECT, None, true, true), "Could not take Windows' Task Manager's place: Windows did not open Saihai there, or it did not answer. It was on before and is off now.");
         assert!(tried(GUARD, None, true, false).ends_with("set up. It was on before and still is."));
         assert!(tried(BACK, None, false, false).ends_with("did not work. It could not be undone."));
+        assert_eq!(kept(5), "Could not give Windows' Task Manager its place back: Windows or an antivirus refused the change, error 5. The safety check stays.");
         for c in [TAKEN, COPY, GUARD, REDIRECT, BACK, BLOCKED, LOST] { assert!(!tried(c, None, false, true).contains("code "), "{c} has words of its own"); }
     }
 }

@@ -88,7 +88,7 @@ pub fn install(h: HWND, place: bool, desktop: bool) -> u32 {
         State::Other(_) => if place { replace::note_tried(&exe, replace::TAKEN, false); replace::TAKEN } else { replace::DONE },
         _ if place => replace::take(&exe),
         State::Off => replace::DONE,
-        _ => replace::apply(false),
+        _ => match replace::apply(false) { replace::WRITE => replace::STUCK, c => c },
     };
     if code != replace::DONE { return PLACE + code; }
     step(h, 4);
@@ -120,7 +120,7 @@ fn windows() -> PathBuf { let mut b = [0u16; 260]; unsafe { GetWindowsDirectoryW
 fn vacate(dir: &Path, aside: &Path) -> bool {
     for f in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let name = f.file_name().to_string_lossy().to_lowercase();
-        if !(name.starts_with("saihai") && name.ends_with(".exe") || name == "task.xml" || name == replace::LOG || name == replace::FAILED) { continue; }
+        if !(name.starts_with("saihai") && name.ends_with(".exe") || name == "task.xml" || name == replace::LOG || [replace::FAILED, replace::REFUSED].contains(&name.as_str())) { continue; }
         if std::fs::remove_file(f.path()).is_ok() { continue; }
         let to = aside.join(format!("saihai-{}-{name}.tmp", std::process::id()));
         if std::fs::rename(f.path(), &to).is_ok() { unsafe { MoveFileExW(wide(&to.to_string_lossy()).as_ptr(), null(), MOVEFILE_DELAY_UNTIL_REBOOT); } }
@@ -197,6 +197,7 @@ pub fn explain(code: Option<u32>, mode: Mode) -> &'static str {
         (Some(ENTRY_FAILED), _) => "Saihai was copied, but Windows did not add it to Installed apps. Try again.",
         (Some(c), Mode::Install) if fine(c) => match c - PLACE {
             replace::TAKEN => "Another program already replaces Task Manager, so it still does.",
+            replace::STUCK => replace::explain(Some(replace::STUCK), false),
             _ => "Task Manager could not be replaced. An antivirus may have stopped it. You can try again in Saihai's Settings.",
         },
         (Some(c), Mode::Install) => match c { replace::BLOCKED | replace::COPY | replace::LOST => replace::explain(code, true), _ => "Setup stopped before it was done. An antivirus may have ended it." },
