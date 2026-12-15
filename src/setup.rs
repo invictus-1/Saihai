@@ -68,7 +68,11 @@ fn close_open() {
     }
 }
 
-pub fn install(h: HWND, place: bool, desktop: bool) -> u32 {
+/// `place`: whether Saihai should have Task Manager's place, or none to leave it as it is, as when the setup window
+/// could not check whose it was.
+pub fn install(h: HWND, place: Option<bool>, desktop: bool) -> u32 {
+    let keep = place.is_none();
+    let place = place == Some(true);
     let (Some(exe), Some(me)) = (replace::installed(), replace::me()) else { return replace::COPY };
     step(h, 0);
     close_open();
@@ -85,6 +89,7 @@ pub fn install(h: HWND, place: bool, desktop: bool) -> u32 {
     for k in MENUS { menu(HKEY_LOCAL_MACHINE, k, &exe); } // Saihai works without
     step(h, 3);
     let code = match replace::state() {
+        _ if keep => replace::DONE,
         State::Other(_) => if place { replace::note_tried(&exe, replace::TAKEN, false); replace::TAKEN } else { replace::DONE },
         // Whoever has the place keeps it, and Saihai's safety check stays with it.
         State::Unknown => replace::DONE,
@@ -180,12 +185,30 @@ fn link(at: &Path, exe: &Path) -> bool {
     }
 }
 
-/// The administrator's start: `--install <window> <place> <desktop>` or `--remove <window>`, each choice 0 or 1.
+/// The administrator's start: `--install <window> <place> <desktop>` or `--remove <window>`, each choice 0 or 1,
+/// and `<place>` 2 to leave Task Manager's place as it is.
 pub fn from_args(a: &[String]) -> Option<u32> {
     let i = a.iter().position(|a| a == "--install" || a == "--remove")?;
     let n = |k: usize| a.get(i + k).and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
     let h = n(1) as HWND;
-    Some(if a[i] == "--install" { install(h, n(2) == 1, n(3) == 1) } else { remove(h) })
+    Some(if a[i] == "--install" { install(h, place_arg(n(2)), n(3) == 1) } else { remove(h) })
+}
+pub fn place_arg(n: usize) -> Option<bool> { match n { 0 => Some(false), 1 => Some(true), _ => None } }
+/// What the setup window asks for, from who has the place when it opens.
+pub fn place_for(state: &State) -> Option<bool> {
+    match state { State::On | State::Older => Some(true), State::Unknown => None, State::Off | State::Other(_) => Some(false) }
+}
+fn arg(place: Option<bool>) -> u8 { place.map_or(2, |p| p as u8) }
+pub fn install_args(window: usize, place: Option<bool>, desktop: bool) -> String { format!("--install {window} {} {}", arg(place), desktop as u8) }
+#[cfg(test)]
+#[test]
+fn setup_leaves_the_place_alone_when_it_could_not_check() {
+    for s in [State::Off, State::On, State::Older, State::Other("x".into()), State::Unknown] {
+        let p = place_for(&s);
+        assert_eq!(place_arg(arg(p) as usize), p, "{s:?} goes through the administrator's start unchanged");
+    }
+    assert_eq!(place_for(&State::Unknown), None);
+    assert_eq!(install_args(5, None, true), "--install 5 2 1");
 }
 
 /// Saihai itself is in place, whatever came of taking Task Manager's. A program that was ended can leave any number.

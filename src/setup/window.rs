@@ -35,6 +35,8 @@ struct Setup {
     had: bool,
     other: bool,
     place: bool,
+    /// Windows could not say whose Task Manager's place is: setup leaves it as it is.
+    unsure: bool,
     desktop: bool,
     data: bool,
     theme: usize,
@@ -62,7 +64,7 @@ struct Setup {
 impl Setup {
     fn new(mode: Mode, scale: f32, theme: usize) -> Setup {
         let mut s = Setup {
-            cv: Canvas::new(scale), icon: Icon { size: 1, px: vec![0] }, mode, had: false, other: false, place: false, desktop: true, data: false, theme, screen: Screen::Ask, now: 0.0, from: 0.0, step: None, shown: 0.0, end: None, said: "",
+            cv: Canvas::new(scale), icon: Icon { size: 1, px: vec![0] }, mode, had: false, other: false, unsure: false, place: false, desktop: true, data: false, theme, screen: Screen::Ask, now: 0.0, from: 0.0, step: None, shown: 0.0, end: None, said: "",
             hits: vec![], told: vec![], names: vec![], mouse: (-1, -1), press: None, at: usize::MAX, keys: false, motion: true, focused: true,
         };
         s.sized(scale);
@@ -219,6 +221,7 @@ impl Setup {
         self.cv.text(F::Small, R::new(x + kw + self.cv.px(14.0), self.cv.px(63.0), self.cv.px(80.0), self.cv.px(34.0)), ver, VERSION);
         let y = self.words(s, 1.0, 104.0, t.ink_muted, "Open before you have finished pressing the keys.") + 14.0;
         let y = if self.other { self.words(s, 2.0, y, t.ink_muted, "Another program replaces Task Manager on this PC, so Ctrl+Shift+Esc stays with it.") }
+            else if self.unsure { self.words(s, 2.0, y, t.ink_muted, "Windows couldn't check who has Task Manager's place just now, so setup leaves it as it is. Saihai's Settings has the switch.") }
             else { self.choice(s, 2.0, y, A::Place, self.place, "Replace Task Manager", "Ctrl+Shift+Esc opens Saihai. An antivirus may block this, as Saihai is not signed yet. Settings has it too.") };
         let y = self.choice(s, 3.0, y + 8.0, A::Desktop, self.desktop, "Desktop shortcut", "") + 14.0;
         let (e, x) = self.come(s, 4.0);
@@ -313,7 +316,8 @@ impl Setup {
                 x += w + 10.0;
             }
             self.words(s, 4.0, 232.0, t.ink_muted, "opens Saihai, any time.");
-        } else { self.words(s, 1.0, 170.0, t.ink_muted, "Saihai is in the Start menu. To open it with Ctrl+Shift+Esc, turn on Replace Task Manager in its Settings."); }
+        } else if self.unsure { self.words(s, 1.0, 170.0, t.ink_muted, "Saihai is in the Start menu. Replace Task Manager is as it was: its Settings shows which."); }
+        else { self.words(s, 1.0, 170.0, t.ink_muted, "Saihai is in the Start menu. To open it with Ctrl+Shift+Esc, turn on Replace Task Manager in its Settings."); }
         let x = self.button(s, W - 24.0, A::Open, "Open Saihai", Look::Main);
         self.button(s, x, A::Close, "Close", Look::Plain);
     }
@@ -334,7 +338,7 @@ fn at(l: LPARAM) -> (i32, i32) { (l as i16 as i32, (l >> 16) as i16 as i32) }
 
 /// Starts the administrator's part on a thread of its own, because Windows' question blocks it.
 fn begin(h: HWND, s: &mut Setup) {
-    let args = match s.mode { Mode::Install => format!("--install {} {} {}", h as usize, s.place as u8, s.desktop as u8), Mode::Remove => format!("--remove {}", h as usize) };
+    let args = match s.mode { Mode::Install => install_args(h as usize, if s.unsure { None } else { Some(s.place) }, s.desktop), Mode::Remove => format!("--remove {}", h as usize) };
     (s.step, s.shown, s.end, s.said) = (None, 0.0, None, "");
     s.go(Screen::Work);
     let to = h as usize;
@@ -453,15 +457,15 @@ unsafe fn fitting(h: HWND, scale: f32) -> f32 {
 
 pub fn run(mode: Mode, quiet: bool) -> i32 {
     let (had, state) = (is_installed(), replace::state());
-    let (place, desktop) = (matches!(state, State::On | State::Older), !had || on_desktop());
+    let (place, desktop) = (place_for(&state), !had || on_desktop());
     if quiet {
-        let args = if mode == Mode::Install { format!("--install 0 {} {}", place as u8, desktop as u8) } else { "--remove 0".into() };
+        let args = if mode == Mode::Install { install_args(0, place, desktop) } else { "--remove 0".into() };
         return replace::as_admin(&args, true).map_or(1, |c| c as i32);
     }
     unsafe {
         let scale = fitting(null_mut(), GetDpiForSystem() as f32 / 96.0);
         let mut s = Setup::new(mode, scale, crate::saved_theme());
-        (s.had, s.place, s.desktop, s.other) = (had, place, desktop, matches!(state, State::Other(_)));
+        (s.had, s.place, s.desktop, s.other, s.unsure) = (had, place == Some(true), desktop, matches!(state, State::Other(_)), place.is_none());
         let mut anim = 1;
         SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &mut anim as *mut _ as *mut _, 0);
         s.motion = anim != 0;
@@ -521,6 +525,12 @@ pub fn shots(dir: &Path) -> f64 {
         s.go(Screen::Done);
         for (t, part) in if i == 0 { vec![(0.3, "cut"), (0.6, "fall"), (0.8, "land"), (1.0, "ring"), (3.0, "done")] } else { vec![(0.85, "done")] } { s.now = s.from + t; snap(&mut s, &format!("{part}-{id}")); }
     }
+    let mut s = Setup::new(Mode::Install, 1.5, 0);
+    (s.unsure, s.now) = (true, 3.0);
+    snap(&mut s, "ask-unsure");
+    s.go(Screen::Done);
+    s.now += 3.0;
+    snap(&mut s, "done-unsure");
     let mut s = Setup::new(Mode::Remove, 1.5, 0);
     s.now = 3.0;
     snap(&mut s, "remove");
