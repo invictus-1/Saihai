@@ -47,8 +47,14 @@ impl App {
         if self.set.waiting { return; }
         match s {
             Set::Replace => {
-                let on = match self.set.state { State::Off | State::Older => true, State::On => false, State::Other(_) => return };
                 let Some(w) = &self.workers else { return };
+                let on = match self.set.state {
+                    State::Off | State::Older => true,
+                    State::On => false,
+                    State::Other(_) => return,
+                    // Only look again: the switch was not shown, so nobody chose on or off.
+                    State::Unknown => { self.set.state = replace::state(); self.look_back(); return }
+                };
                 self.set.waiting = true;
                 w.later(move || Msg::Replaced(replace::explain(replace::as_admin(if on { "--replace on" } else { "--replace off" }, true), on)));
             }
@@ -81,7 +87,9 @@ impl App {
                 }
                 State::Off | State::On => ("Replace Task Manager", "Ctrl+Shift+Esc, Ctrl+Alt+Del and the taskbar menu open Saihai. Windows asks for an administrator once. If Saihai ever fails, Windows' Task Manager opens instead.".to_string(), Control::Switch(self.set.state == State::On)),
                 State::Older => ("Replace Task Manager", "On, but Ctrl+Shift+Esc opens a different build of Saihai than this one.".into(), Control::Button("Use this one")),
+                State::Other(v) if v.is_empty() => ("Replace Task Manager", "Another program already does this. Turn it off there first.".into(), Control::None),
                 State::Other(v) => ("Replace Task Manager", format!("Another program already does this: {v}. Turn it off there first."), Control::None),
+                State::Unknown => ("Replace Task Manager", "Windows couldn't check just now. Try again.".into(), Control::Button("Try again")),
             },
             Set::Original => ("Windows' Task Manager", "Opens the original, whenever you want it.".into(), Control::Button("Open")),
             Set::Admin if self.set.admin => ("Administrator rights", "Saihai has them now, until you close it.".into(), Control::None),

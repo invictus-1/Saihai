@@ -41,25 +41,51 @@ pub fn instead(args: &mut Vec<String>) -> bool {
 }
 
 #[derive(Clone, PartialEq, Debug, Default)]
-pub enum State { #[default] Off, On, /** On, but the installed copy is not this build. */ Older, /** Another program has Task Manager's place. */ Other(String) }
+pub enum State {
+    #[default] Off, On, /** On, but the installed copy is not this build. */ Older,
+    /** Another program has Task Manager's place. Empty when its command is too long or odd to show. */ Other(String),
+    /** Windows could not say just now where Saihai belongs or who has the place: nothing may change then. */ Unknown,
+}
 
 fn text(u: &[u16]) -> String { String::from_utf16_lossy(&u[..u.iter().position(|c| *c == 0).unwrap_or(u.len())]) }
-fn read(key: PCWSTR, name: PCWSTR) -> Option<String> {
+/// A registry value, and why there is none.
+#[derive(Clone, PartialEq, Debug)]
+enum Read { Got(String), Absent, /** There, but longer than Saihai ever writes, or not plain text: not ours. */ Foreign, /** Windows did not say. */ Failed }
+fn get(key: PCWSTR, name: PCWSTR) -> Read { get_in(HKEY_LOCAL_MACHINE, key, name) }
+fn get_in(root: HKEY, key: PCWSTR, name: PCWSTR) -> Read {
     let (mut b, mut n) = ([0u16; 1024], 2048);
-    (unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, key, name, RRF_RT_REG_SZ, null_mut(), b.as_mut_ptr() as *mut _, &mut n) } == 0).then(|| text(&b))
+    match unsafe { RegGetValueW(root, key, name, RRF_RT_REG_SZ, null_mut(), b.as_mut_ptr() as *mut _, &mut n) } {
+        0 => Read::Got(text(&b)),
+        ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => Read::Absent,
+        ERROR_MORE_DATA | ERROR_UNSUPPORTED_TYPE => Read::Foreign,
+        _ => Read::Failed,
+    }
 }
+fn read(key: PCWSTR, name: PCWSTR) -> Option<String> { if let Read::Got(v) = get(key, name) { Some(v) } else { None } }
 // Both folders are asked of Windows, not of the environment, which any program of the user's can change.
 pub fn system() -> PathBuf { let mut b = [0u16; 300]; unsafe { GetSystemDirectoryW(b.as_mut_ptr(), 300); } PathBuf::from(text(&b)) }
 pub fn installed() -> Option<PathBuf> { Some(PathBuf::from(read(w!("SOFTWARE\\Microsoft\\Windows\\CurrentVersion"), w!("ProgramFilesDir"))?).join("Saihai").join("saihai.exe")) }
 
 pub fn state() -> State {
-    let Some(v) = read(KEY, w!("Debugger")).filter(|v| !v.trim().is_empty()) else { return State::Off };
-    let Some(exe) = installed() else { return State::Other(v) };
+    judge(get(KEY, w!("Debugger")), installed(), |exe| {
+        let me = me().unwrap_or_default();
+        same(&me, exe) || std::fs::read(exe).ok() == std::fs::read(&me).ok()
+    })
+}
+/// Who has Task Manager's place, from what is in it and where Saihai is installed. `this_build`: whether the
+/// installed copy is this one. Without the install folder there is no telling whether a value is ours.
+fn judge(debugger: Read, exe: Option<PathBuf>, this_build: impl FnOnce(&Path) -> bool) -> State {
+    let v = match debugger {
+        Read::Got(v) if !v.trim().is_empty() => v,
+        Read::Got(_) | Read::Absent => return State::Off,
+        Read::Foreign => return State::Other(String::new()),
+        Read::Failed => return State::Unknown,
+    };
+    let Some(exe) = exe else { return State::Unknown };
     let ours = v.eq_ignore_ascii_case(&value(&exe));
     if !ours && !v.trim_matches('"').eq_ignore_ascii_case(&exe.to_string_lossy()) { return State::Other(v); }
     if !ours { return State::Older; }
-    let me = me().unwrap_or_default();
-    if same(&me, &exe) || std::fs::read(&exe).ok() == std::fs::read(&me).ok() { State::On } else { State::Older }
+    if this_build(&exe) { State::On } else { State::Older }
 }
 fn value(exe: &Path) -> String { format!("\"{}\" {INSTEAD}", exe.display()) }
 fn same(a: &Path, b: &Path) -> bool { a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy()) }
@@ -263,7 +289,9 @@ const KEPT: &str = "Could not give Windows' Task Manager its place back: ";
 /// for a while, while Windows and the antivirus catch up, and one bad moment is no reason to give up.
 /// Nothing but Windows' own programs is needed for that. An antivirus may take the file away at any moment, so a
 /// check at sign-in alone is not enough. The task goes only once the place is really free: while the change is refused,
-/// it stays and tries again every five minutes. Only reg's answer 1 means that the value is gone.
+/// it stays and tries again every five minutes. reg answers 1 for any failure, so "the value is gone" counts only
+/// when the key itself can be read, or when it is not there at all in a parent that can be read: a read that was
+/// refused must not look like a place that is free.
 /// Words in the log must not hold `( ) ! & | < > ^ %`: cmd would take them.
 fn safety(exe: &Path, key: &str, task: &str) -> String {
     let sys = system();
@@ -274,7 +302,11 @@ fn safety(exe: &Path, key: &str, task: &str) -> String {
     let note = |s: &str| format!("(echo !date! !time! - {s}>>\"{l}\") 2>nul");
     let gone = |why: &str| format!("{} & (if exist \"{m}\" del \"{m}\") & (if exist \"{r}\" del \"{r}\") & \"{}\\schtasks.exe\" /delete /tn \"{task}\" /f", note(&format!("{GAVE}{why}")), sys.display());
     let kept = format!("if not exist \"{r}\" ({} & type nul>\"{r}\")", note(&format!("{KEPT}Windows or an antivirus refused the change. Trying again every five minutes.")));
-    let give = |why: &str| format!("\"{0}\\reg.exe\" delete \"{key}\" /v Debugger /f & \"{0}\\reg.exe\" query \"{key}\" /v Debugger >nul & if !errorlevel! equ 1 ({1}) else ({kept})", sys.display(), gone(why));
+    let (parent, name) = key.rsplit_once('\\').unwrap_or(("", key));
+    let reg = format!("\"{}\\reg.exe\"", sys.display());
+    // An `if` without `else` takes the rest of the line with it, so each stands in brackets of its own.
+    let free = format!("set g=& {reg} query \"{key}\" /v Debugger >nul 2>nul & (if !errorlevel! equ 1 ({reg} query \"{key}\" >nul 2>nul && set g=1& (if not defined g ({reg} query \"{parent}\" /ve >nul 2>nul && ({reg} query \"{parent}\" /k /f \"{name}\" /e >nul 2>nul || set g=1)))))");
+    let give = |why: &str| format!("{reg} delete \"{key}\" /v Debugger /f & {free}& if defined g ({}) else ({kept})", gone(why));
     let missing = give("Saihai's file was missing.");
     let twice = format!("set c=!errorlevel!& {}", give("Saihai failed its test on two checks five minutes apart, the last with code !c!."));
     let first = note("Saihai failed its test twice, with code !errorlevel!. Looking again in five minutes.");
@@ -349,6 +381,8 @@ pub const BLOCKED: u32 = 8;
 pub const LOST: u32 = 9;
 /// Saihai has the place although it should not: giving it back was refused.
 pub const STUCK: u32 = 11;
+/// Windows could not say who has the place, so nothing was changed.
+pub const UNSURE: u32 = 12;
 /// What to tell the person, for each way `apply` can end.
 pub fn explain(code: Option<u32>, on: bool) -> &'static str {
     match code {
@@ -361,6 +395,7 @@ pub fn explain(code: Option<u32>, on: bool) -> &'static str {
         Some(LOST) => "Saihai's copy in Program Files was lost. Windows' Task Manager gets its place back.",
         Some(GUARD) => "Nothing changed: the safety check could not be set up.",
         Some(WRITE) if !on => "Nothing changed, also not the safety check: Windows or an antivirus refused the change.",
+        Some(UNSURE) => "Nothing changed: Windows couldn't check just now. Try again.",
         Some(STUCK) => "Saihai still has Task Manager's place: Windows or an antivirus refused to give it back.",
         Some(WRITE) => "Nothing changed: Windows or an antivirus refused the change.",
         Some(REDIRECT) => "Undone: Windows did not open Saihai in Task Manager's place.",
@@ -427,8 +462,11 @@ fn copy(me: &Path, to: &Path, runs: impl Fn(&Path) -> bool) -> u32 {
 }
 
 /// Turns the switch. The registry value goes in last, after everything it relies on, and comes out again if either check fails.
-pub fn apply(on: bool) -> u32 {
-    let now = state();
+pub fn apply(on: bool) -> u32 { apply_to(state(), on) }
+fn apply_to(now: State, on: bool) -> u32 {
+    // Not knowing whose the place is, the safety check and the value both stay as they are.
+    if now == State::Unknown { return UNSURE; }
+    // Another program's value is deleted by the safety check without asking whose it is, so the check goes.
     if matches!(now, State::Other(_)) {
         if !on { unguard(); } else if let Some(exe) = installed() { note_tried(&exe, TAKEN, false); }
         return TAKEN;
@@ -617,14 +655,103 @@ mod tests {
         unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, k.as_ptr()); }
         std::fs::remove_dir_all(&dir).unwrap();
     }
+    /// Refused the change and the read too: reg's answer 1 then says nothing, so the check stays. A key that is
+    /// not there at all is a free place.
+    #[test]
+    fn a_refused_read_is_not_a_free_place() {
+        let key = format!("Software\\SaihaiReadTest{}", std::process::id());
+        let k = wide(&key);
+        let dir = std::env::temp_dir().join(format!("saihai read {}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let set = || unsafe { let v = wide("x"); assert_eq!(RegSetKeyValueW(HKEY_CURRENT_USER, k.as_ptr(), w!("Debugger"), REG_SZ, v.as_ptr() as *const _, 4), 0); };
+        let held = || unsafe { RegGetValueW(HKEY_CURRENT_USER, k.as_ptr(), w!("Debugger"), RRF_RT_REG_SZ, null_mut(), null_mut(), null_mut()) == 0 };
+        let gone = dir.join("gone.exe");
+        let check = || run(&format!("\"{}\" {}", system().join("cmd.exe").display(), safety(&gone, &format!("HKCU\\{key}"), "Saihai test, no such task")), 90);
+        let log = || std::fs::read_to_string(dir.join(LOG)).unwrap_or_default();
+
+        set();
+        deny(HKEY_CURRENT_USER, k.as_ptr(), 0xB); // no reading, no changing, no listing
+        check();
+        check();
+        deny(HKEY_CURRENT_USER, k.as_ptr(), 0);
+        assert!(held(), "still taken");
+        assert_eq!((log().matches(GAVE).count(), log().matches(KEPT).count()), (0, 1), "{}", log());
+        assert!(dir.join(REFUSED).exists());
+
+        unsafe { assert_eq!(RegDeleteKeyW(HKEY_CURRENT_USER, k.as_ptr()), 0); }
+        check();
+        assert_eq!(given_back_in(&log()).map(|g| g.1).as_deref(), Some("Saihai's file was missing."), "{}", log());
+        assert!(!dir.join(REFUSED).exists());
+
+        set();
+        check();
+        assert!(!held(), "and an ordinary one, of course");
+        unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, k.as_ptr()); }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+    #[test]
+    fn the_check_reads_the_key_before_it_believes_the_value_gone() {
+        let c = safety(Path::new("C:\\Program Files\\Saihai\\saihai.exe"), KEY_TEXT, TASK);
+        let reg = format!("\"{}\\reg.exe\" query ", system().display());
+        let ifeo = "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options";
+        for part in [format!("{reg}\"{KEY_TEXT}\" >nul 2>nul && set g=1"), format!("{reg}\"{ifeo}\" /ve"), format!("{reg}\"{ifeo}\" /k /f \"taskmgr.exe\" /e")] {
+            assert!(c.contains(&part), "{part}\n{c}");
+        }
+        assert_eq!(c.matches("if defined g (").count(), 2, "both ways of giving it back ask");
+    }
+
+    #[test]
+    fn who_has_the_place() {
+        let exe = PathBuf::from("C:\\Program Files\\Saihai\\saihai.exe");
+        let ours = value(&exe);
+        let j = |d: Read, e: Option<&PathBuf>| judge(d, e.cloned(), |_| true);
+        assert_eq!(j(Read::Absent, Some(&exe)), State::Off);
+        assert_eq!(j(Read::Absent, None), State::Off, "nobody has it, wherever Saihai is");
+        assert_eq!(j(Read::Got("  ".into()), Some(&exe)), State::Off);
+        assert_eq!(j(Read::Got(ours.clone()), Some(&exe)), State::On);
+        assert_eq!(judge(Read::Got(ours.clone()), Some(exe.clone()), |_| false), State::Older);
+        assert_eq!(j(Read::Got(format!("\"{}\"", exe.display())), Some(&exe)), State::Older, "as before 1.0");
+        assert_eq!(j(Read::Got(ours.clone()), None), State::Unknown, "no install folder: no telling whether it is ours");
+        assert_eq!(j(Read::Failed, Some(&exe)), State::Unknown);
+        assert_eq!(j(Read::Got("C:\\Tools\\other.exe".into()), Some(&exe)), State::Other("C:\\Tools\\other.exe".into()));
+        assert_eq!(j(Read::Foreign, Some(&exe)), State::Other(String::new()), "too long to be ours");
+        assert_eq!(j(Read::Foreign, None), State::Other(String::new()));
+    }
+    #[test]
+    fn a_value_too_long_or_odd_is_not_ours_and_not_nothing() {
+        let k = wide(&format!("Software\\SaihaiValueTest{}", std::process::id()));
+        let (root, kp) = (HKEY_CURRENT_USER, k.as_ptr());
+        assert_eq!(get_in(root, kp, w!("Debugger")), Read::Absent, "no key");
+        let put = |s: &str| unsafe { let v = wide(s); assert_eq!(RegSetKeyValueW(root, kp, w!("Debugger"), REG_SZ, v.as_ptr() as *const _, (v.len() * 2) as u32), 0) };
+        put("C:\\Tools\\other.exe");
+        assert_eq!(get_in(root, kp, w!("Debugger")), Read::Got("C:\\Tools\\other.exe".into()));
+        assert_eq!(get_in(root, kp, w!("Nothing")), Read::Absent);
+        put(&format!("C:\\Tools\\other.exe {}", "x".repeat(1500)));
+        assert_eq!(get_in(root, kp, w!("Debugger")), Read::Foreign);
+        let n = 7u32;
+        unsafe { assert_eq!(RegSetKeyValueW(root, kp, w!("Debugger"), REG_DWORD, &n as *const _ as *const _, 4), 0) };
+        assert_eq!(get_in(root, kp, w!("Debugger")), Read::Foreign);
+        unsafe { assert_eq!(RegDeleteKeyW(root, kp), 0); }
+    }
+    /// Without administrator rights, so that nothing could change even if it tried.
+    #[test]
+    fn not_knowing_changes_nothing() {
+        assert!(!elevated(), "run the tests without administrator rights");
+        for on in [true, false] { assert_eq!(apply_to(State::Unknown, on), UNSURE); }
+        assert_eq!(explain(Some(UNSURE), false), "Nothing changed: Windows couldn't check just now. Try again.");
+    }
+
     /// Forbids changing the values of a harmless key, or allows it again.
-    fn refuse(root: HKEY, key: PCWSTR, on: bool) {
+    fn refuse(root: HKEY, key: PCWSTR, on: bool) { deny(root, key, if on { 0x2 } else { 0 }); }
+    /// Denies everyone these rights to a harmless key, or with 0 allows them all again.
+    fn deny(root: HKEY, key: PCWSTR, rights: u32) {
         #[link(name = "advapi32")]
         unsafe extern "system" { fn ConvertStringSecurityDescriptorToSecurityDescriptorW(s: PCWSTR, v: u32, out: *mut PSECURITY_DESCRIPTOR, n: *mut u32) -> i32; }
         let (mut k, mut sd) = (null_mut(), null_mut());
         unsafe {
             assert_eq!(RegOpenKeyExW(root, key, 0, WRITE_DAC, &mut k), 0);
-            assert!(ConvertStringSecurityDescriptorToSecurityDescriptorW(if on { w!("D:(D;;0x2;;;WD)(A;;KA;;;WD)") } else { w!("D:(A;;KA;;;WD)") }, 1, &mut sd, null_mut()) != 0);
+            let sddl = wide(&if rights == 0 { "D:(A;;KA;;;WD)".into() } else { format!("D:(D;;{rights:#x};;;WD)(A;;KA;;;WD)") });
+            assert!(ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(), 1, &mut sd, null_mut()) != 0);
             assert_eq!(RegSetKeySecurity(k, DACL_SECURITY_INFORMATION, sd), 0);
             RegCloseKey(k);
             LocalFree(sd);

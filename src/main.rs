@@ -626,6 +626,12 @@ fn shots(dir: PathBuf, fake: bool) {
     a.theme = 0;
     a.act(Act::Page(Page::Settings));
     snap(&mut a, "settings");
+    if fake {
+        // Windows could not say who has Task Manager's place: one line, and a way to look again.
+        a.set.state = replace::State::Unknown;
+        for i in 0..THEMES.len() { a.theme = i; snap(&mut a, &format!("settings-unknown-{}", THEMES[i].id)); }
+        (a.set.state, a.theme) = (replace::State::Off, 0);
+    }
     a.act(Act::Page(Page::Processes));
     a.menu = true;
     snap(&mut a, "menu");

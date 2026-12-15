@@ -86,6 +86,8 @@ pub fn install(h: HWND, place: bool, desktop: bool) -> u32 {
     step(h, 3);
     let code = match replace::state() {
         State::Other(_) => if place { replace::note_tried(&exe, replace::TAKEN, false); replace::TAKEN } else { replace::DONE },
+        // Whoever has the place keeps it, and Saihai's safety check stays with it.
+        State::Unknown => replace::DONE,
         _ if place => replace::take(&exe),
         State::Off => replace::DONE,
         _ => match replace::apply(false) { replace::WRITE => replace::STUCK, c => c },
@@ -201,6 +203,7 @@ pub fn explain(code: Option<u32>, mode: Mode) -> &'static str {
             _ => "Task Manager could not be replaced. An antivirus may have stopped it. You can try again in Saihai's Settings.",
         },
         (Some(c), Mode::Install) => match c { replace::BLOCKED | replace::COPY | replace::LOST => replace::explain(code, true), _ => "Setup stopped before it was done. An antivirus may have ended it." },
+        (Some(replace::UNSURE), Mode::Remove) => "Nothing changed: Windows couldn't check who has Task Manager's place just now. Try again.",
         (Some(replace::WRITE), Mode::Remove) => "Nothing changed: Windows or an antivirus kept Saihai in Task Manager's place.",
         (Some(_), Mode::Remove) => "Some of Saihai could not be removed. Task Manager has its place back.",
     }
