@@ -1,6 +1,10 @@
-<img src="docs/icon.png" width="96" alt="The Saihai icon: the character 采 on a gold tile">
+![Saihai, the Windows task manager](docs/banner.svg)
 
 # 采配 Saihai
+
+**Saihai is a fast, light task manager for Windows 11, made to replace the one that comes with Windows.**
+
+[Installing](#installing) · [Building from source](#build)
 
 > [!CAUTION]
 > # ⚠️ NOT SIGNED YET: YOUR ANTIVIRUS MAY BLOCK SAIHAI
@@ -10,8 +14,6 @@
 > **[Why this happens, and when an exception is needed](#why-your-antivirus-may-block-it)**
 >
 > Never turn your antivirus off for Saihai. If you are unsure, wait for a signed release.
-
-**Saihai is a fast, light task manager for Windows 11, made to replace the one that comes with Windows.**
 
 ![The process list: apps, background and Windows processes, with heavy use of CPU, memory, I/O and network highlighted](docs/processes.png)
 
@@ -248,7 +250,7 @@ You always have a way back to the original:
 
 - If Saihai crashes, or has no window after five seconds, Windows' Task Manager opens.
 - If Saihai is open but frozen, the next Ctrl+Shift+Esc opens Windows' Task Manager.
-- A scheduled task looks every five minutes. If Saihai's file is missing, it removes the value. If the file is there but Saihai fails its test, it waits for the next check, so a slow moment after starting or waking the PC doesn't count; failing again, the value goes. The task then removes itself.
+- A scheduled task looks every five minutes. If Saihai's file is missing, it removes the value. If the file is there but Saihai fails its test, it waits for the next check, so a slow moment after starting or waking the PC doesn't count; failing again, the value goes. The task then removes itself. If Windows or an antivirus refuses the change, the check keeps trying every five minutes, and safety.log says so.
 - Each time that happens, a line in `C:\Program Files\Saihai\safety.log` says when and why, and Saihai's Settings page shows it beside the switch.
 - By hand, in a terminal opened as administrator:
 
