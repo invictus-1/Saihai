@@ -1,25 +1,16 @@
-# Draws the app icon: 采, in Noto Serif JP (SIL Open Font License), on a tile.
-# python design/tools/icon.py <NotoSerifJP-VF.ttf>  ->  saihai.ico
+# Packs the app icon, the Live monitor, into saihai.ico.
+# Its artwork is design/project/assets/Logos/saihai-icon.svg, and saihai-icon-small.svg for 24 px and below, where
+# the screen's inner border would blur. Render each to a square PNG named after its size (16.png ... 256.png),
+# the small drawing for 16, 20 and 24, the big one for the rest, then:
+# python design/tools/icon.py <folder of PNGs>  ->  saihai.ico
+# This no longer draws anything itself: the earlier script drew the old 采 tile.
 import sys
-from PIL import Image, ImageDraw, ImageFont
-GOLD, DARK = (230, 193, 90), (22, 21, 19)
+from pathlib import Path
+from PIL import Image
 SIZES = [16, 20, 24, 28, 32, 36, 40, 48, 64, 96, 128, 256]
 
-def tile(size, font, text="采", back=GOLD, ink=DARK, weight=None):
-    k = 8 if size < 128 else 4
-    n = size * k
-    im = Image.new("RGBA", (n, n))
-    d = ImageDraw.Draw(im)
-    d.rounded_rectangle((0, 0, n - 1, n - 1), n * 0.2, fill=back)
-    # Small sizes get a bigger, bolder character, so its strokes stay apart from the background.
-    part = (0.94 if size <= 24 else 0.88 if size <= 48 else 0.78) if len(text) == 1 else 0.45
-    f = ImageFont.truetype(font, int(n * part))
-    try: f.set_variation_by_axes([weight or (700 if size <= 24 else 800 if size <= 48 else 900)])
-    except OSError: pass
-    l, t, r, b = d.textbbox((0, 0), text, font=f)
-    d.text(((n - r - l) / 2, (n - b - t) / 2), text, font=f, fill=ink)
-    return im.resize((size, size), Image.LANCZOS)
-
 if __name__ == "__main__":
-    ims = [tile(s, sys.argv[1]) for s in SIZES]
-    ims[-1].save("saihai.ico", sizes=[(s, s) for s in SIZES], append_images=ims[:-1], bitmap_format="png")
+    ims = [Image.open(Path(sys.argv[1]) / f"{s}.png").convert("RGBA") for s in SIZES]
+    for s, im in zip(SIZES, ims): assert im.size == (s, s), f"{s}.png is {im.size}"
+    out = sys.argv[2] if len(sys.argv) > 2 else "saihai.ico"
+    ims[-1].save(out, sizes=[(s, s) for s in SIZES], append_images=ims[:-1], bitmap_format="png")

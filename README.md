@@ -42,7 +42,7 @@ A *saihai* (采配) is the baton a Japanese commander used to direct troops.
 
 | | |
 |---|---|
-| ![Setup at work: the baton's four paper strips fill as each step is done](docs/setup.png) | ![Setup finished: the 采 tile lands like a seal](docs/setup-ready.png) |
+| ![Setup at work: the baton's four paper strips fill as each step is done](docs/setup.png) | ![Setup finished: Saihai's icon lands like a seal](docs/setup-ready.png) |
 
 To update, run a newer setup. It keeps your choices. To remove Saihai, use Windows' Installed apps, and Task Manager gets its place back.
 

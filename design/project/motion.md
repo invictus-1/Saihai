@@ -14,7 +14,7 @@ Saihai is a tool people open in a hurry, often because something is already slow
 | Row flash (Deep) | holds 1 s, fades 300 ms | linear |
 | Menu, tooltip | appear at once; leave in 80 ms | linear |
 | Installer lines | 260 ms each, 12px from the right, 45 ms apart | ease-out cubic |
-| Installer finish | baton flourish 420 ms, the 采 tile lands in 260 ms, rings and sparks fade in about 1 s | ease-out cubic |
+| Installer finish | baton flourish 420 ms, the app icon lands in 260 ms, rings and sparks fade in about 1 s | ease-out cubic |
 
 ## Rules
 
