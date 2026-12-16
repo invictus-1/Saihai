@@ -54,6 +54,9 @@ pub fn is_installed() -> bool { replace::installed().is_some_and(|e| e.is_file()
 pub const ENTRY_FAILED: u32 = 10;
 /// Added to a code from `replace` when Saihai is installed but Task Manager's place could not be changed.
 pub const PLACE: u32 = 100;
+/// Removal stopped before it touched anything: a folder of Saihai's leads somewhere else or can't be read.
+/// Apart from `replace`'s codes, which removal also ends with.
+pub const FOLDER: u32 = 20;
 
 fn step(h: HWND, n: usize) { if !h.is_null() { unsafe { PostMessageW(h, WM_STEP, n, 0); } } }
 /// Asks an open Saihai to close, and waits a moment for it.
@@ -105,9 +108,10 @@ pub fn install(h: HWND, place: Option<bool>, desktop: bool) -> u32 {
 
 /// Task Manager gets its place back before anything else goes. If that fails, nothing else is touched.
 pub fn remove(h: HWND) -> u32 {
-    if !removal_settings_ok() { return replace::UNSURE; }
-    let Some(exe) = replace::installed() else { return replace::COPY };
-    if !safe_location(&exe, false) { return replace::COPY; }
+    // Nothing is touched yet: whoever has Task Manager's place keeps it.
+    if !removal_settings_ok() { return FOLDER; }
+    let Some(exe) = replace::installed() else { return FOLDER };
+    if !safe_location(&exe, false) { return FOLDER; }
     step(h, 0);
     // Another program in Task Manager's place stays there.
     let c = replace::apply(false);
@@ -273,6 +277,16 @@ fn setup_leaves_the_place_alone_when_it_could_not_check() {
     assert_eq!(install_args(5, None, true), "--install 5 2 1");
 }
 
+#[cfg(test)]
+#[test]
+fn removal_that_stops_early_says_nothing_was_removed() {
+    let said = explain(Some(FOLDER), Mode::Remove);
+    assert!(said.starts_with("Nothing was removed") && !said.contains("place back") && !said.contains("Try again"));
+    assert!(!fine(FOLDER) && ![replace::DONE, replace::TAKEN, replace::COPY, replace::BLOCKED, replace::LOST, replace::STUCK, replace::UNSURE, replace::WRITE, replace::DENIED, replace::WRITE_FREED, replace::DENIED_FREED, replace::HELD].contains(&FOLDER));
+    assert!(explain(Some(PLACE + replace::DENIED), Mode::Install).contains("(access denied, error 5)"));
+    assert!(explain(Some(PLACE + replace::DENIED_FREED), Mode::Install).contains("has it back"));
+}
+
 /// Saihai itself is in place, whatever came of taking Task Manager's. A program that was ended can leave any number.
 pub fn fine(c: u32) -> bool { c == 0 || (PLACE..PLACE + 20).contains(&c) }
 
@@ -285,9 +299,14 @@ pub fn explain(code: Option<u32>, mode: Mode) -> &'static str {
         (Some(c), Mode::Install) if fine(c) => match c - PLACE {
             replace::TAKEN => "Another program already replaces Task Manager, so it still does.",
             replace::STUCK => replace::explain(Some(replace::STUCK), false),
+            replace::DENIED => "Windows refused to let it replace Task Manager (access denied, error 5). Security software is the usual reason. Ctrl+Shift+Esc still opens Windows' Task Manager. Try again in Saihai's Settings after a restart.",
+            replace::DENIED_FREED => "Windows refused to let it keep Task Manager's place (access denied, error 5), so Windows' Task Manager has it back. Security software is the usual reason. Try again in Saihai's Settings after a restart.",
+            replace::HELD => "Windows refused to change Task Manager's place, so Saihai keeps it as before. Security software is the usual reason. You can try again in Saihai's Settings after a restart.",
+            replace::WRITE_FREED => "Windows refused to let it keep Task Manager's place, so Windows' Task Manager has it back. Security software is the usual reason. Try again in Saihai's Settings after a restart.",
             _ => "Task Manager could not be replaced. An antivirus may have stopped it. You can try again in Saihai's Settings.",
         },
         (Some(c), Mode::Install) => match c { replace::BLOCKED | replace::COPY | replace::LOST => replace::explain(code, true), _ => "Setup stopped before it was done. An antivirus may have ended it." },
+        (Some(FOLDER), Mode::Remove) => "Nothing was removed: one of Saihai's folders leads somewhere else or can't be read. Everything is as it was.",
         (Some(replace::UNSURE), Mode::Remove) => "Nothing changed: Windows couldn't check who has Task Manager's place just now. Try again.",
         (Some(replace::WRITE), Mode::Remove) => "Nothing changed: Windows or an antivirus kept Saihai in Task Manager's place.",
         (Some(_), Mode::Remove) => "Some of Saihai could not be removed. Task Manager has its place back.",

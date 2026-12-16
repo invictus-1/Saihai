@@ -555,7 +555,7 @@ pub fn shots(dir: &Path) -> f64 {
     s.go(Screen::Failed);
     s.now += 2.0;
     snap(&mut s, "failed");
-    (s.place, s.said) = (true, explain(Some(PLACE + replace::WRITE), Mode::Install));
+    (s.place, s.said) = (true, explain(Some(PLACE + replace::DENIED), Mode::Install));
     s.go(Screen::Done);
     s.now += 3.0;
     snap(&mut s, "half");

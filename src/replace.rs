@@ -374,7 +374,6 @@ pub const DONE: u32 = 0;
 pub const TAKEN: u32 = 2;
 pub const COPY: u32 = 3;
 const GUARD: u32 = 4;
-pub const WRITE: u32 = 5;
 const REDIRECT: u32 = 6;
 const BACK: u32 = 7;
 pub const BLOCKED: u32 = 8;
@@ -383,6 +382,17 @@ pub const LOST: u32 = 9;
 pub const STUCK: u32 = 11;
 /// Windows could not say who has the place, so nothing was changed.
 pub const UNSURE: u32 = 12;
+// Windows refused to write or remove the value. Not 5, which is Windows' own "access denied".
+pub const WRITE: u32 = 13;
+/// Windows refused to write the value with "access denied" (its error 5): nothing changed.
+pub const DENIED: u32 = 14;
+/// As `WRITE` and `DENIED`, where Saihai had the place from before: it is given back.
+pub const WRITE_FREED: u32 = 15;
+pub const DENIED_FREED: u32 = 16;
+/// Where Saihai had the place from before and Windows refused to free it too: it keeps the place, as before.
+pub const HELD: u32 = 17;
+/// Windows' own error number for "access denied".
+const ACCESS_DENIED: u32 = 5;
 /// What to tell the person, for each way `apply` can end.
 pub fn explain(code: Option<u32>, on: bool) -> &'static str {
     match code {
@@ -397,7 +407,11 @@ pub fn explain(code: Option<u32>, on: bool) -> &'static str {
         Some(WRITE) if !on => "Nothing changed, also not the safety check: Windows or an antivirus refused the change.",
         Some(UNSURE) => "Nothing changed: Windows couldn't check just now. Try again.",
         Some(STUCK) => "Saihai still has Task Manager's place: Windows or an antivirus refused to give it back.",
-        Some(WRITE) => "Nothing changed: Windows or an antivirus refused the change.",
+        Some(WRITE) => "Nothing changed: Windows refused the change. Security software is the usual reason. Windows' Task Manager still opens with Ctrl+Shift+Esc. Try again after a restart.",
+        Some(DENIED) => "Nothing changed: Windows refused the change (access denied, error 5). Security software is the usual reason. Windows' Task Manager still opens with Ctrl+Shift+Esc. Try again after a restart.",
+        Some(WRITE_FREED) => "Undone: Windows refused the change, so Windows' Task Manager has its place back. Security software is the usual reason. Try again after a restart.",
+        Some(HELD) => "Nothing changed: Windows refused the change, so Saihai keeps Task Manager's place as before. Security software is the usual reason. Try again after a restart.",
+        Some(DENIED_FREED) => "Undone: Windows refused the change (access denied, error 5), so Windows' Task Manager has its place back. Security software is the usual reason. Try again after a restart.",
         Some(REDIRECT) => "Undone: Windows did not open Saihai in Task Manager's place.",
         Some(BACK) => "Undone: the way back to Windows' Task Manager did not work.",
         Some(_) => "Something went wrong. Check the switch to see which task manager is in place.",
@@ -493,10 +507,10 @@ pub fn take(exe: &Path) -> u32 {
     let _ = std::fs::remove_file(&xml);
     if !made { return failed(GUARD, None); }
     // The log comes last, when Task Manager already has its place back.
-    let undo = |code, n| { let freed = give_back(); failed(code, n); if freed.is_ok() || code == WRITE && was { code } else { STUCK } };
+    let undo = |code, n| { let freed = give_back(); failed(code, n); if freed.is_ok() { code } else { STUCK } };
     let v = wide(&value(Path::new(&exe)));
     let e = unsafe { RegSetKeyValueW(HKEY_LOCAL_MACHINE, KEY, w!("Debugger"), REG_SZ, v.as_ptr() as *const _, (v.len() * 2) as u32) };
-    if e != 0 { return undo(WRITE, Some(e)); }
+    if e != 0 { let freed = give_back(); failed(WRITE, Some(e)); return refused(e, was, freed.is_ok()); }
     let said = run(&format!("\"{}\" {PROVE}", system().join("Taskmgr.exe").display()), 30);
     if said != Some(YES) { return undo(REDIRECT, said); }
     if !task_manager(true) { return undo(BACK, None); }
@@ -505,6 +519,18 @@ pub fn take(exe: &Path) -> u32 {
     let _ = std::fs::remove_file(exe.with_file_name(REFUSED));
     log(exe, "Took Windows' Task Manager's place.");
     DONE
+}
+
+/// How a refused write ends. `was`: Saihai had the place before, and `freed`: Task Manager has it now.
+fn refused(e: u32, was: bool, freed: bool) -> u32 {
+    let denied = e == ACCESS_DENIED;
+    match (was, freed) {
+        (false, true) => if denied { DENIED } else { WRITE },
+        (true, true) => if denied { DENIED_FREED } else { WRITE_FREED },
+        // Giving it back was refused too: the value from before is still there, and the safety check with it.
+        (true, false) => HELD,
+        (false, false) => STUCK,
+    }
 }
 
 /// Starts this program again with an administrator prompt. Blocks until the person has answered it.
@@ -739,6 +765,30 @@ mod tests {
         assert!(!elevated(), "run the tests without administrator rights");
         for on in [true, false] { assert_eq!(apply_to(State::Unknown, on), UNSURE); }
         assert_eq!(explain(Some(UNSURE), false), "Nothing changed: Windows couldn't check just now. Try again.");
+    }
+
+    #[test]
+    fn a_refused_write_says_what_happened() {
+        assert_eq!(refused(5, false, true), DENIED);
+        assert_eq!(refused(5, false, false), STUCK);
+        assert_eq!(refused(1018, false, true), WRITE);
+        // Saihai had the place from an older build: it is given back, and that is what it says.
+        assert_eq!(refused(5, true, true), DENIED_FREED);
+        assert_eq!(refused(1018, true, true), WRITE_FREED);
+        // Giving it back was refused too: the value from before is still there, so Saihai keeps the place.
+        assert_eq!(refused(5, true, false), HELD);
+        assert_eq!(refused(1018, true, false), HELD);
+        assert!(!explain(Some(HELD), true).contains("Ctrl+Shift+Esc") && explain(Some(HELD), true).contains("keeps"));
+        assert!(explain(Some(DENIED), true).contains("(access denied, error 5)") && explain(Some(DENIED), true).starts_with("Nothing changed"));
+        assert!(explain(Some(DENIED_FREED), true).starts_with("Undone") && explain(Some(DENIED_FREED), true).contains("has its place back"));
+        for c in [WRITE, WRITE_FREED] { assert!(!explain(Some(c), true).contains("error 5")); }
+        for c in [DENIED, DENIED_FREED] { assert!(explain(Some(c), true).contains("Ctrl+Shift+Esc") || explain(Some(c), true).contains("its place back")); }
+        // Saihai's own codes never read as one of Windows' error numbers in a log or a report, and stay below 20 for setup.
+        let all = [DONE, TAKEN, COPY, GUARD, REDIRECT, BACK, BLOCKED, LOST, STUCK, UNSURE, WRITE, DENIED, WRITE_FREED, DENIED_FREED, HELD];
+        assert!(!all.contains(&ACCESS_DENIED) && all.iter().all(|&c| c < 20));
+        assert!(all.iter().enumerate().all(|(i, a)| all[i + 1..].iter().all(|b| a != b)));
+        // The log keeps Windows' number in a fixed sentence, whatever Settings says.
+        assert_eq!(tried(WRITE, Some(5), true, true), "Could not take Windows' Task Manager's place: Windows or an antivirus refused the change, error 5. It was on before and is off now.");
     }
 
     /// Forbids changing the values of a harmless key, or allows it again.

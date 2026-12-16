@@ -130,7 +130,8 @@ impl App {
             let side = match &control { Control::Switch(_) => p(34.0), Control::Button(b) => self.cv.width(F::Body, b) + p(28.0), Control::None => 0 };
             let about = self.cv.wrap(F::Body, &about, w - side - p16 * 3, 4);
             let said = if s == Set::Replace { if wait { "Waiting for Windows to ask you…" } else { self.set.said } } else { "" };
-            let h = p(12.0) * 2 + lh * (1 + about.len() as i32 + !said.is_empty() as i32) + p4;
+            let said = if said.is_empty() { Vec::new() } else { self.cv.wrap(F::Body, said, w - side - p16 * 3, 4) };
+            let h = p(12.0) * 2 + lh * (1 + about.len() as i32 + said.len() as i32) + p4;
             let b = R::new(x, y, w, h);
             let hot = self.hit(b.and(r), Act::Set(s)) && !matches!(control, Control::None);
             self.cv.boxed(b, rad, if hot { t.surface_raised } else { t.bg }, if i == self.set.at { t.focus } else { t.line });
@@ -138,7 +139,7 @@ impl App {
             self.cv.text(F::Bold, R::new(x + p16, ty, w - side - p16 * 3, lh), t.ink, name);
             ty += lh + p4;
             for l in &about { self.cv.text(F::Body, R::new(x + p16, ty, w - side - p16 * 3, lh), t.ink_muted, l); ty += lh; }
-            self.cv.text(F::Body, R::new(x + p16, ty, w - side - p16 * 3, lh), t.accent_ink, said);
+            for l in &said { self.cv.text(F::Body, R::new(x + p16, ty, w - side - p16 * 3, lh), t.accent_ink, l); ty += lh; }
             match control {
                 Control::Switch(on) => self.draw_switch(R::new(b.right() - p16 - side, y + p(14.0), side, p(18.0)), on),
                 Control::Button(label) => {

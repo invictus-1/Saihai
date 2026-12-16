@@ -695,7 +695,10 @@ fn shots(dir: PathBuf, fake: bool) {
         // Windows could not say who has Task Manager's place: one line, and a way to look again.
         a.set.state = replace::State::Unknown;
         for i in 0..THEMES.len() { a.theme = i; snap(&mut a, &format!("settings-unknown-{}", THEMES[i].id)); }
-        (a.set.state, a.theme) = (replace::State::Off, 0);
+        // Windows refused to write the value: the longest thing Settings says, on lines of its own.
+        (a.set.state, a.set.said) = (replace::State::Off, replace::explain(Some(replace::DENIED), true));
+        for i in 0..THEMES.len() { a.theme = i; snap(&mut a, &format!("settings-denied-{}", THEMES[i].id)); }
+        (a.set.state, a.set.said, a.theme) = (replace::State::Off, "", 0);
     }
     a.act(Act::Page(Page::Processes));
     a.menu = true;
