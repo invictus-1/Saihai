@@ -155,6 +155,7 @@ pub fn pasted() -> String {
 /// Ends Windows Explorer and brings it back. Windows only does the second part by itself after a crash.
 pub fn restart_explorer(k: crate::sys::Key) -> Result<(), String> {
     let h = crate::info::open(k, PROCESS_TERMINATE | PROCESS_SYNCHRONIZE).ok_or(crate::info::DENIED)?;
+    crate::info::may_end(h.0)?;
     unsafe {
         if TerminateProcess(h.0, 1) == 0 { return Err(crate::info::DENIED.into()); }
         WaitForSingleObject(h.0, 5000);

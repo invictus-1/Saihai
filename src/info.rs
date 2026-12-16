@@ -30,15 +30,50 @@ impl Drop for Handle {
 }
 fn utf(u: &[u16]) -> String { String::from_utf16_lossy(&u[..u.iter().position(|c| *c == 0).unwrap_or(u.len())]) }
 
+// A failed query leaves a zero-filled time behind. It proves neither identity nor exit.
+fn started(h: HANDLE) -> Option<i64> {
+    unsafe {
+        let (mut c, mut a, mut b, mut d): (FILETIME, FILETIME, FILETIME, FILETIME) = std::mem::zeroed();
+        if GetProcessTimes(h, &mut c, &mut a, &mut b, &mut d) == 0 { return None; }
+        let t = (c.dwHighDateTime as i64) << 32 | c.dwLowDateTime as i64;
+        (t > 0).then_some(t)
+    }
+}
+
+fn same_start(expected: i64, observed: Option<i64>) -> bool {
+    expected > 0 && observed == Some(expected)
+}
+
+pub fn may_end(h: HANDLE) -> Result<(), &'static str> {
+    let mut critical = 0;
+    let checked = unsafe { IsProcessCritical(h, &mut critical) } != 0;
+    safe_status(checked, critical)
+}
+
+fn safe_status(checked: bool, critical: i32) -> Result<(), &'static str> {
+    if !checked { Err("Windows could not confirm it was safe to end this process.") }
+    else if critical != 0 { Err("Windows would crash without it.") }
+    else { Ok(()) }
+}
+
+#[test]
+fn unknown_is_never_permission_to_end() {
+    for stamp in [None, Some(0), Some(49)] { assert!(!same_start(50, stamp)); }
+    assert!(!same_start(0, Some(0)));
+    assert!(same_start(50, Some(50)));
+    for pair in [(false, 0), (false, 1), (true, 1), (true, -1)] {
+        assert!(safe_status(pair.0, pair.1).is_err());
+    }
+    assert!(safe_status(true, 0).is_ok());
+}
+
 /// Opens a process only if it is still the one we mean, not a newer one with its PID.
 pub fn open(k: Key, access: u32) -> Option<Handle> {
     unsafe {
         let h = OpenProcess(access | PROCESS_QUERY_LIMITED_INFORMATION, 0, k.0);
         if h.is_null() { return None; }
         let h = Handle(h);
-        let (mut c, mut a, mut b, mut d): (FILETIME, FILETIME, FILETIME, FILETIME) = std::mem::zeroed();
-        GetProcessTimes(h.0, &mut c, &mut a, &mut b, &mut d);
-        ((c.dwHighDateTime as i64) << 32 | c.dwLowDateTime as i64 == k.1).then_some(h)
+        same_start(k.1, started(h.0)).then_some(h)
     }
 }
 fn image_path(k: Key) -> Option<String> {
@@ -529,7 +564,7 @@ fn gone(k: Key) -> bool {
         let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, k.0);
         if h.is_null() { return k.0 != 0 && GetLastError() == ERROR_INVALID_PARAMETER; }
         let (_h, mut c) = (Handle(h), 0);
-        open(k, 0).is_none() || GetExitCodeProcess(h, &mut c) != 0 && c != STILL_ACTIVE as u32
+        started(h).is_some_and(|s| k.1 > 0 && s != k.1) || GetExitCodeProcess(h, &mut c) != 0 && c != STILL_ACTIVE as u32
     }
 }
 pub const DENIED: &str = "Windows did not allow it. Administrator rights may be needed.";
@@ -541,9 +576,7 @@ pub fn end(keys: &[Key]) -> (usize, Option<&'static str>) {
         let r = match h {
             None => Err(DENIED),
             Some(h) => unsafe {
-                let mut critical = 0;
-                IsProcessCritical(h.0, &mut critical);
-                if critical != 0 { Err("Windows would crash without it.") } else if TerminateProcess(h.0, 1) == 0 { Err("Windows did not allow it.") } else { Ok(()) }
+                if let Err(reason) = may_end(h.0) { Err(reason) } else if TerminateProcess(h.0, 1) == 0 { Err("Windows did not allow it.") } else { Ok(()) }
             },
         };
         match r { Err(_) if gone(*k) => n += 1, Ok(()) => n += 1, Err(e) => { why.get_or_insert(e); } }
