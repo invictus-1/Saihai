@@ -178,9 +178,28 @@ fn save_theme(id: &str) {
 }
 fn put(f: PathBuf, text: String) { replace::lowered(|| { let _ = f.parent().map(std::fs::create_dir_all); let _ = std::fs::write(f, text); }); }
 fn settings_file() -> Option<PathBuf> { Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Saihai").join("settings.txt")) }
-/// Returns the saved window rectangle and whether it was maximized.
-fn load(a: &mut App) -> (Option<R>, bool) {
-    let (mut rect, mut max) = (None, false);
+fn saved_rect(v: &str) -> Option<R> {
+    let mut numbers = v.split(',').map(|s| s.parse::<i32>().ok());
+    let (x, y, w, h) = (numbers.next()??, numbers.next()??, numbers.next()??, numbers.next()??);
+    if numbers.next().is_some() || w <= 0 || h <= 0 { return None; }
+    x.checked_add(w)?;
+    y.checked_add(h)?;
+    Some(R::new(x, y, w, h))
+}
+
+// A small invisible resize border may cross a screen edge. A window whose
+// middle has disappeared belongs back on the primary screen.
+fn restore_here(r: R, work: RECT) -> Option<R> {
+    let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
+    (x >= work.left && x < work.right && y >= work.top && y < work.bottom).then(|| fit(r, work))
+}
+
+fn start_minimized(saved: bool, rescue: bool, explicit: bool) -> bool {
+    saved && !rescue && !explicit
+}
+
+fn load(a: &mut App) -> (Option<R>, bool, bool) {
+    let (mut rect, mut max, mut min) = (None, false, false);
     let text = settings_file().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
     for (k, v) in text.lines().filter_map(|l| l.split_once('=')) {
         match k {
@@ -199,18 +218,20 @@ fn load(a: &mut App) -> (Option<R>, bool) {
             "exact" => for (e, c) in a.exact.iter_mut().zip(v.chars()) { *e = c == '1'; },
             "span" => a.past.span = match v { "0" => Span::Day, "2" => Span::Month, _ => Span::Week },
             "max" => max = v == "1",
-            "rect" => { let n: Vec<i32> = v.split(',').filter_map(|n| n.parse().ok()).collect(); if n.len() == 4 { rect = Some(R::new(n[0], n[1], n[2], n[3])); } }
+            "min" => min = v == "1",
+            "rect" => rect = saved_rect(v),
             _ => {}
         }
     }
     // Saved before there was a Network column: it joins the others once, as it would in a new window.
     if text.contains("table0=") && !text.contains("cols=") { for i in [0, 4] { a.grids[i].put(TABLES[i], Col::Net); } }
-    (rect, max)
+    (rect, max, min)
 }
 unsafe fn save(h: HWND) {
     let mut p: WINDOWPLACEMENT = std::mem::zeroed();
     p.length = size_of::<WINDOWPLACEMENT>() as u32;
-    GetWindowPlacement(h, &mut p);
+    if GetWindowPlacement(h, &mut p) == 0 { return; }
+    let min = (p.showCmd == SW_SHOWMINIMIZED as u32 || IsIconic(h) != 0) as u8;
     let r = p.rcNormalPosition;
     // Placement is measured from the work area; the window is created in screen coordinates.
     let mut m: MONITORINFO = std::mem::zeroed();
@@ -218,7 +239,7 @@ unsafe fn save(h: HWND) {
     GetMonitorInfoW(MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST), &mut m);
     let (dx, dy) = (m.rcWork.left - m.rcMonitor.left, m.rcWork.top - m.rcMonitor.top);
     let max = (p.showCmd == SW_SHOWMAXIMIZED as u32 || p.flags & WPF_RESTORETOMAXIMIZED != 0) as u8;
-    let text = with(h, |a| format!("theme={}\ncols=2\ndeep={}\ntop={}\ntray={}\none={}\nzoom={}\ngb={}\nexact={}\nspan={}\nmax={max}\nrect={},{},{},{}\n{}", THEMES[a.theme].id, a.deep as u8, a.top as u8, a.tray as u8, a.one as u8, a.zoom, ui::in_gb() as u8, a.exact.map(|e| if e { '1' } else { '0' }).iter().collect::<String>(), a.past.span as u8, r.left + dx, r.top + dy, r.right - r.left, r.bottom - r.top, a.grids.iter().enumerate().map(|(i, g)| format!("table{i}={}\n", g.save())).collect::<String>()));
+    let text = with(h, |a| format!("theme={}\ncols=2\ndeep={}\ntop={}\ntray={}\none={}\nzoom={}\ngb={}\nexact={}\nspan={}\nmax={max}\nmin={min}\nrect={},{},{},{}\n{}", THEMES[a.theme].id, a.deep as u8, a.top as u8, a.tray as u8, a.one as u8, a.zoom, ui::in_gb() as u8, a.exact.map(|e| if e { '1' } else { '0' }).iter().collect::<String>(), a.past.span as u8, r.left + dx, r.top + dy, r.right - r.left, r.bottom - r.top, a.grids.iter().enumerate().map(|(i, g)| format!("table{i}={}\n", g.save())).collect::<String>()));
     if let (Some(f), Some(t)) = (settings_file(), text) {
         put(f, t);
     }
@@ -375,7 +396,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         }
         // Signing out or shutting down: no other message follows.
         WM_ENDSESSION => { if wp != 0 && !BENCH.load(Relaxed) { save(h); } return 0; }
-        WM_DESTROY => { if AWAY.load(Relaxed) { tray(h, false); } access::close(h); if !BENCH.load(Relaxed) { save(h); } PostQuitMessage(0); return 0; }
+        WM_DESTROY => { if AWAY.load(Relaxed) { tray(h, false); } access::close(h); if !BENCH.load(Relaxed) && !AWAY.load(Relaxed) { save(h); } PostQuitMessage(0); return 0; }
         _ => {}
     }
     DefWindowProcW(h, m, wp, lp)
@@ -489,7 +510,8 @@ fn main() {
         replace::use_rights();
         let begun = age();
         let mut app = App::new(GetDpiForSystem() as f32 / 96.0);
-        let (rect, max) = if bench { app.deep = args.iter().any(|a| a == "--deep"); (None, false) } else { load(&mut app) };
+        let (rect, max, min) = if bench { app.deep = args.iter().any(|a| a == "--deep"); (None, false, false) } else { load(&mut app) };
+        let minimized = start_minimized(min, instead, page != 0 || locking.is_some() || has("--again"));
         let mut anim = 1;
         SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &mut anim as *mut _ as *mut _, 0);
         app.smooth = anim != 0;
@@ -509,7 +531,8 @@ fn main() {
             let m = MonitorFromRect(&RECT { left: r.x, top: r.y, right: r.right(), bottom: r.bottom() }, MONITOR_DEFAULTTONULL);
             let mut i: MONITORINFO = std::mem::zeroed();
             i.cbSize = size_of::<MONITORINFO>() as u32;
-            (GetMonitorInfoW(m, &mut i) != 0).then(|| fit(r, i.rcWork))
+            if GetMonitorInfoW(m, &mut i) == 0 { return None; }
+            restore_here(r, i.rcWork)
         }).unwrap_or(R::new(work.left + (ww - dw) / 2, work.top + (wh - dh) / 2, dw, dh));
         let h = CreateWindowExW(if app.top { WS_EX_TOPMOST } else { 0 }, CLASS, w!("Saihai"), WS_OVERLAPPEDWINDOW | if max { WS_MAXIMIZE } else { 0 }, r.x, r.y, r.w, r.h, null_mut(), null_mut(), inst, null());
         if h.is_null() { if instead { replace::task_manager(false); } return; }
@@ -528,12 +551,14 @@ fn main() {
         if let Some(p) = &locking { app.open_locks(p); }
         let sampled = age();
         APP.with(|a| *a.borrow_mut() = Some(app));
+        // The creation-time minimum did not yet know Deep mode or the saved zoom.
+        sized(h);
         frame_colors(h);
         // Windows fades new windows in; skip that so the first frame is simply there.
         let off = 1;
         DwmSetWindowAttribute(h, DWMWA_TRANSITIONS_FORCEDISABLED as u32, &off as *const _ as *const _, 4);
         // Paint before taking focus: focus loads the text input service, which takes ~40 ms.
-        ShowWindow(h, SW_SHOWNA);
+        ShowWindow(h, if minimized { SW_SHOWMINNOACTIVE } else { SW_SHOWNA });
         UpdateWindow(h);
         replace::shown();
         if fail("later") { std::ptr::write_volatile(8 as *mut u8, 0); }
@@ -543,7 +568,7 @@ fn main() {
             DwmFlush();
             println!("start of main {begun:.1} ms, window {made:.1} ms, processes read {sampled:.1} ms, drawn {drawn:.1} ms, on screen {:.1} ms", age());
         }
-        SetForegroundWindow(h);
+        if !minimized { SetForegroundWindow(h); }
         if bench { println!("ready for typing {:.1} ms", age()); }
         let on = 0;
         DwmSetWindowAttribute(h, DWMWA_TRANSITIONS_FORCEDISABLED as u32, &on as *const _ as *const _, 4);
@@ -802,6 +827,21 @@ fn shots(dir: PathBuf, fake: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn restore_ignores_broken_positions_and_always_shows_rescue() {
+        for bad in ["1,2,a,3,4", "0,0,10", "0,0,0,9", "-1,3,4,-1", "2147483647,0,2,8", "0,1,2,2147483647"] {
+            assert!(saved_rect(bad).is_none());
+        }
+        let left = RECT { left: -1920, top: 0, right: 0, bottom: 1040 };
+        assert_eq!(restore_here(saved_rect("-1700,100,960,600").unwrap(), left).unwrap().x, -1700);
+        assert!(restore_here(saved_rect("-15,100,960,600").unwrap(), left).is_none());
+        for saved in [true, false] {
+            assert_eq!(start_minimized(saved, false, false), saved);
+            assert!(!start_minimized(saved, true, false));
+            assert!(!start_minimized(saved, false, true));
+        }
+    }
+
     #[test]
     fn a_window_from_a_larger_screen_fits() {
         let work = RECT { left: 0, top: 0, right: 1920, bottom: 1032 };
