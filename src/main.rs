@@ -392,6 +392,45 @@ fn age() -> f64 {
     }
 }
 
+// The UI sends fixed-size orders. A stray word or a missing choice must
+// never become an instruction to change the machine.
+fn well_formed(args: &[String]) -> bool {
+    let window = |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()) && s.parse::<usize>().is_ok();
+    let text = |s: &str| {
+        if s.is_empty() || s.len() % 4 != 0 || !s.bytes().all(|c| c.is_ascii_hexdigit()) { return false; }
+        let units = (0..s.len()).step_by(4).map(|i| u16::from_str_radix(&s[i..i+4], 16).unwrap());
+        char::decode_utf16(units).all(|c| matches!(c, Ok(ch) if ch != '\0'))
+    };
+    for (i, arg) in args.iter().enumerate() {
+        let valid = match arg.as_str() {
+            "--install" => args.len() == 4 && window(&args[1]) && matches!(args[2].as_str(), "0" | "1" | "2") && matches!(args[3].as_str(), "0" | "1"),
+            "--remove" => args.len() == 2 && window(&args[1]),
+            "--replace" => args.len() == 2 && matches!(args[1].as_str(), "on" | "off"),
+            "--startup" => args.len() == 4 && text(&args[3]),
+            "--service" => args.len() == 3 && text(&args[2]),
+            run::RUN => args.len() == 2 && text(&args[1]),
+            _ => continue,
+        };
+        if i != 0 || !valid { return false; }
+    }
+    true
+}
+
+#[test]
+fn incomplete_orders_do_nothing() {
+    let accepts = |s: &str| well_formed(&s.split_whitespace().map(String::from).collect::<Vec<_>>());
+    for s in ["--install", "--install 0 2", "--install 0 x 1", "--install 0 0 9",
+              "--remove", "--remove -1", "--remove 0 more", "--settings --remove 0",
+              "--startup on run 004", "--service stop 00410000", "--service stop d800",
+              "--run +001", "--replace off extra", "--again --replace on"] {
+        assert!(!accepts(s), "{s}");
+    }
+    for s in ["--settings", "--again", "--remove 0", "--install 15 2 0", "--startup on run 0041",
+              "--service stop 690d", "--run d83cdf19", "--replace off"] {
+        assert!(accepts(s), "{s}");
+    }
+}
+
 fn main() {
     // From System32 only, never beside the exe. The linker's flag for this does not cover libraries loaded later.
     unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32); }
@@ -399,6 +438,7 @@ fn main() {
     unsafe { SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX); }
     let mut args: Vec<String> = std::env::args().collect();
     let instead = replace::instead(&mut args);
+    if !well_formed(&args[1..]) { std::process::exit(ERROR_INVALID_PARAMETER as i32); }
     replace::me(); // held from here on
     if let Some(i) = args.iter().position(|a| a == "--shot") { return shots(PathBuf::from(args.get(i + 1).map_or("shots", |s| s)), args.iter().any(|a| a == "--demo")); }
     let has = |s: &str| args.iter().any(|a| a == s);
