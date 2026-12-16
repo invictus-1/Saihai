@@ -116,6 +116,8 @@ pub const QUIT: usize = 1;
 const WM_TRAY: u32 = WM_APP + 6;
 /// The window is hidden, and the icon stands for it.
 static AWAY: AtomicBool = AtomicBool::new(false);
+/// The window is on its way out. A start that reached it then would be lost with it.
+static CLOSING: AtomicBool = AtomicBool::new(false);
 const KEYSELECT: u32 = NIN_SELECT | NINF_KEY;
 /// What the taskbar says to everyone when it has been started again.
 fn taskbar_made() -> u32 { static M: std::sync::OnceLock<u32> = std::sync::OnceLock::new(); *M.get_or_init(|| unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) }) }
@@ -248,6 +250,8 @@ const TICK: usize = 1;
 /// The typing line comes or goes.
 const BLINK: usize = 2;
 const WM_COME: u32 = WM_APP + 2;
+/// The answer to `WM_COME` from a window that came. One that is closing answers 0.
+const CAME: LRESULT = 0x5341_4902;
 const LOCKING: usize = 0x5341_4901;
 const LONGEST: usize = 32_767;
 /// Opens the page a start asked for.
@@ -326,7 +330,12 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             return 0;
         }
         // From a second start. It may have fewer rights than this window, and then it cannot restore it itself.
-        WM_COME => { if wp != 0 { with(h, |a| turn_to(a, wp)); redraw(h); } come(h); return 0; }
+        WM_COME => {
+            if CLOSING.load(Relaxed) { return 0; }
+            if wp != 0 { with(h, |a| turn_to(a, wp)); redraw(h); }
+            come(h);
+            return CAME;
+        }
         // The same, with a path. Any program can send this, so it is only ever looked at.
         WM_COPYDATA if lp != 0 => {
             let d = &*(lp as *const windows_sys::Win32::System::DataExchange::COPYDATASTRUCT);
@@ -355,6 +364,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         }
         m if m == taskbar_made() => { if AWAY.load(Relaxed) { tray(h, true); } return 0; }
         WM_CLOSE if wp != QUIT && !AWAY.load(Relaxed) && with(h, |a| a.tray) == Some(true) && hide(h) => return 0,
+        WM_CLOSE => CLOSING.store(true, Relaxed),
         info::WM_DATA => { if with(h, |a| a.receive()) == Some(true) { redraw(h); } return 0; }
         WM_SIZE => {
             // Minimized: no timer, so no work at all.
@@ -392,7 +402,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         }
         // Signing out or shutting down: no other message follows.
         WM_ENDSESSION => { if wp != 0 && !BENCH.load(Relaxed) { save(h); } return 0; }
-        WM_DESTROY => { if AWAY.load(Relaxed) { tray(h, false); } access::close(h); if !BENCH.load(Relaxed) && !AWAY.load(Relaxed) { save(h); } PostQuitMessage(0); return 0; }
+        WM_DESTROY => { CLOSING.store(true, Relaxed); if AWAY.load(Relaxed) { tray(h, false); } access::close(h); if !BENCH.load(Relaxed) && !AWAY.load(Relaxed) { save(h); } PostQuitMessage(0); return 0; }
         _ => {}
     }
     DefWindowProcW(h, m, wp, lp)
@@ -489,7 +499,12 @@ fn main() {
         let mut h = replace::open_window();
         // Restarting as administrator: wait for the first window to close.
         for _ in 0..100 { if h.is_null() || !has("--again") { break; } Sleep(50); h = replace::open_window(); }
-        if !bench && !h.is_null() {
+        // Gone within `n` × 50 ms.
+        let gone = |h: HWND, n: u32| { for _ in 0..n { if IsWindow(h) == 0 { return true; } Sleep(50); } IsWindow(h) == 0 };
+        // A window that is closing would take the start with it and nothing would open: then this start opens its own,
+        // once that one has gone and saved where it was.
+        for _ in 0..3 {
+            if bench || h.is_null() { break; }
             if IsHungAppWindow(h) != 0 { replace::task_manager(false); return; }
             let mut pid = 0;
             GetWindowThreadProcessId(h, &mut pid);
@@ -499,9 +514,14 @@ fn main() {
                 let d = windows_sys::Win32::System::DataExchange::COPYDATASTRUCT { dwData: LOCKING, cbData: u.len() as u32 * 2, lpData: u.as_ptr() as *mut _ };
                 SendMessageTimeoutW(h, WM_COPYDATA, 0, &d as *const _ as LPARAM, SMTO_ABORTIFHUNG, 3000, null_mut());
             }
-            PostMessageW(h, WM_COME, page, 0);
-            SetForegroundWindow(h);
-            return;
+            let mut said: usize = 0;
+            let answered = SendMessageTimeoutW(h, WM_COME, page, 0, SMTO_ABORTIFHUNG, 3000, &mut said) != 0;
+            // A close asked for just before is still to come after this answer: the window must outlast it.
+            if answered && said as LRESULT == CAME { if !gone(h, 6) { SetForegroundWindow(h); return; } }
+            else if answered { gone(h, 100); }
+            // Busy, not closing: as before, it comes when it can.
+            else if !gone(h, 20) { PostMessageW(h, WM_COME, page, 0); SetForegroundWindow(h); return; }
+            h = replace::open_window();
         }
         replace::use_rights();
         let begun = age();
