@@ -338,6 +338,11 @@ fn at(l: LPARAM) -> (i32, i32) { (l as i16 as i32, (l >> 16) as i16 as i32) }
 
 /// Starts the administrator's part on a thread of its own, because Windows' question blocks it.
 fn begin(h: HWND, s: &mut Setup) {
+    if s.mode == Mode::Remove && !removal_settings_ok() {
+        s.said = "The settings folder is linked or unreadable. Nothing was removed.";
+        s.go(Screen::Failed);
+        return;
+    }
     let args = match s.mode { Mode::Install => install_args(h as usize, if s.unsure { None } else { Some(s.place) }, s.desktop), Mode::Remove => format!("--remove {}", h as usize) };
     (s.step, s.shown, s.end, s.said) = (None, 0.0, None, "");
     s.go(Screen::Work);
@@ -442,6 +447,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
 }
 /// The person's own settings, which the administrator's part does not touch.
 fn forget() {
+    if !removal_settings_ok() { return; }
     if let Some(f) = crate::settings_file() { replace::lowered(|| { let _ = std::fs::remove_file(&f); let _ = f.parent().map(std::fs::remove_dir); }); }
     unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, w!("Software\\Saihai")); }
 }
