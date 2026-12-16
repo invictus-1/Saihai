@@ -74,6 +74,7 @@ pub fn install(h: HWND, place: Option<bool>, desktop: bool) -> u32 {
     let keep = place.is_none();
     let place = place == Some(true);
     let (Some(exe), Some(me)) = (replace::installed(), replace::me()) else { return replace::COPY };
+    if !safe_location(&exe, true) { return replace::COPY; }
     step(h, 0);
     close_open();
     let was = replace::ours();
@@ -105,6 +106,7 @@ pub fn install(h: HWND, place: Option<bool>, desktop: bool) -> u32 {
 /// Task Manager gets its place back before anything else goes. If that fails, nothing else is touched.
 pub fn remove(h: HWND) -> u32 {
     let Some(exe) = replace::installed() else { return replace::COPY };
+    if !safe_location(&exe, false) { return replace::COPY; }
     step(h, 0);
     // Another program in Task Manager's place stays there.
     let c = replace::apply(false);
@@ -122,18 +124,77 @@ pub fn remove(h: HWND) -> u32 {
 }
 fn windows() -> PathBuf { let mut b = [0u16; 260]; unsafe { GetWindowsDirectoryW(b.as_mut_ptr(), 260); } PathBuf::from(text(&b)) }
 
+// Only the installed program, its staging names and the files written by recovery.
+fn reserved(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    if ["saihai.exe", "saihai.new.exe", "task.xml", replace::LOG, replace::FAILED, replace::REFUSED].contains(&name.as_str()) { return true; }
+    name.strip_prefix("saihai.old").and_then(|s| s.strip_suffix(".exe"))
+        .is_some_and(|s| s.parse::<u32>().is_ok_and(|n| n != 0 && n.to_string() == s))
+}
+
+fn plain(attrs: u32, directory: bool) -> bool {
+    attrs & FILE_ATTRIBUTE_REPARSE_POINT == 0 && (attrs & FILE_ATTRIBUTE_DIRECTORY != 0) == directory
+}
+
+// Check before closing windows or changing shortcuts or registration. An unreadable
+// folder isn't evidence that the installation has already gone.
+fn safe_location(exe: &Path, installing: bool) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    let Some(dir) = exe.parent().filter(|p| p.is_absolute()) else { return false };
+    for p in dir.ancestors().skip(1) {
+        if !std::fs::symlink_metadata(p).is_ok_and(|m| plain(m.file_attributes(), true)) { return false; }
+    }
+    match std::fs::symlink_metadata(dir) {
+        Err(e) => return installing && e.kind() == std::io::ErrorKind::NotFound,
+        Ok(m) if !plain(m.file_attributes(), true) => return false,
+        _ => {}
+    }
+    let Ok(mut entries) = std::fs::read_dir(dir) else { return false };
+    entries.all(|f| f.is_ok_and(|f| {
+        !f.file_name().to_str().is_some_and(reserved) ||
+            std::fs::symlink_metadata(f.path()).is_ok_and(|m| plain(m.file_attributes(), false))
+    }))
+}
+
+#[test]
+fn uninstall_keeps_similar_names_and_refuses_links() {
+    for name in ["Saihai Notes.exe", "saihai.old.exe", "saihai.old0.exe", "saihai.old+7.exe",
+                 "saihai.old07.exe", "saihai.old4294967296.exe", "Saihai-Setup.exe", "saihai.backup.exe", "saihai椿.exe"] {
+        assert!(!reserved(name), "{name}");
+    }
+    for name in ["SAIHAI.EXE", "Saihai.old5.exe", "saihai.new.exe", replace::LOG] { assert!(reserved(name)); }
+    assert!(!plain(FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT, true));
+    assert!(!plain(FILE_ATTRIBUTE_REPARSE_POINT, false));
+    assert!(!plain(FILE_ATTRIBUTE_DIRECTORY, false));
+    assert!(plain(FILE_ATTRIBUTE_NORMAL, false));
+    assert!(plain(FILE_ATTRIBUTE_DIRECTORY, true));
+}
+
 /// Removes our own files, and the folder if nothing else is in it. A file that is running, as this one may be,
 /// cannot be deleted but can be moved: it goes to `aside`, where Windows removes it at the next restart.
 fn vacate(dir: &Path, aside: &Path) -> bool {
-    for f in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let name = f.file_name().to_string_lossy().to_lowercase();
-        if !(name.starts_with("saihai") && name.ends_with(".exe") || name == "task.xml" || name == replace::LOG || [replace::FAILED, replace::REFUSED].contains(&name.as_str())) { continue; }
+    use std::os::windows::fs::MetadataExt;
+    if !safe_location(&dir.join("saihai.exe"), false) { return false; }
+    let Ok(entries) = std::fs::read_dir(dir) else { return false };
+    for f in entries {
+        let Ok(f) = f else { return false };
+        let name = f.file_name().to_string_lossy().to_ascii_lowercase();
+        if !reserved(&name) { continue; }
+        if !std::fs::symlink_metadata(f.path()).is_ok_and(|m| plain(m.file_attributes(), false)) { return false; }
         if std::fs::remove_file(f.path()).is_ok() { continue; }
         let to = aside.join(format!("saihai-{}-{name}.tmp", std::process::id()));
-        if std::fs::rename(f.path(), &to).is_ok() { unsafe { MoveFileExW(wide(&to.to_string_lossy()).as_ptr(), null(), MOVEFILE_DELAY_UNTIL_REBOOT); } }
+        // No replacement if the holding name already exists.
+        use std::os::windows::ffi::OsStrExt;
+        let from: Vec<_> = f.path().as_os_str().encode_wide().chain([0]).collect();
+        let dest: Vec<_> = to.as_os_str().encode_wide().chain([0]).collect();
+        unsafe {
+            if MoveFileW(from.as_ptr(), dest.as_ptr()) != 0 {
+                MoveFileExW(dest.as_ptr(), null(), MOVEFILE_DELAY_UNTIL_REBOOT);
+            }
+        }
     }
     let _ = std::fs::remove_dir(dir);
-    !dir.join("saihai.exe").exists()
+    matches!(dir.join("saihai.exe").try_exists(), Ok(false))
 }
 
 /// "What's locking this?" when a file or a folder is right-clicked.
