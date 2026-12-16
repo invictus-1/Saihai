@@ -177,7 +177,7 @@ Tab reaches every control, and the row menu has its own key. Saihai describes it
 
 Settings can also keep Saihai on top of other windows, or in the notification area when you close it, where it does nothing until you open it again.
 
-Saihai remembers where you left the window and whether it was maximized or minimized. If the screen is gone, it uses your main screen. When Saihai replaces Task Manager, Ctrl+Shift+Esc always brings the window into view.
+Saihai remembers where you left the window, its size and whether it was maximized. If you quit it while minimized, it opens normally the next time. If the screen is gone, it uses your main screen. When Saihai replaces Task Manager, Ctrl+Shift+Esc always brings the window into view.
 
 ### Comes in twelve themes
 

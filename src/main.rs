@@ -194,12 +194,10 @@ fn restore_here(r: R, work: RECT) -> Option<R> {
     (x >= work.left && x < work.right && y >= work.top && y < work.bottom).then(|| fit(r, work))
 }
 
-fn start_minimized(saved: bool, rescue: bool, explicit: bool) -> bool {
-    saved && !rescue && !explicit
-}
-
-fn load(a: &mut App) -> (Option<R>, bool, bool) {
-    let (mut rect, mut max, mut min) = (None, false, false);
+/// Returns the saved window rectangle and whether it was maximized. A window quit while minimized opens normally:
+/// as it was before it was minimized.
+fn load(a: &mut App) -> (Option<R>, bool) {
+    let (mut rect, mut max) = (None, false);
     let text = settings_file().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
     for (k, v) in text.lines().filter_map(|l| l.split_once('=')) {
         match k {
@@ -218,20 +216,18 @@ fn load(a: &mut App) -> (Option<R>, bool, bool) {
             "exact" => for (e, c) in a.exact.iter_mut().zip(v.chars()) { *e = c == '1'; },
             "span" => a.past.span = match v { "0" => Span::Day, "2" => Span::Month, _ => Span::Week },
             "max" => max = v == "1",
-            "min" => min = v == "1",
             "rect" => rect = saved_rect(v),
             _ => {}
         }
     }
     // Saved before there was a Network column: it joins the others once, as it would in a new window.
     if text.contains("table0=") && !text.contains("cols=") { for i in [0, 4] { a.grids[i].put(TABLES[i], Col::Net); } }
-    (rect, max, min)
+    (rect, max)
 }
 unsafe fn save(h: HWND) {
     let mut p: WINDOWPLACEMENT = std::mem::zeroed();
     p.length = size_of::<WINDOWPLACEMENT>() as u32;
     if GetWindowPlacement(h, &mut p) == 0 { return; }
-    let min = (p.showCmd == SW_SHOWMINIMIZED as u32 || IsIconic(h) != 0) as u8;
     let r = p.rcNormalPosition;
     // Placement is measured from the work area; the window is created in screen coordinates.
     let mut m: MONITORINFO = std::mem::zeroed();
@@ -239,7 +235,7 @@ unsafe fn save(h: HWND) {
     GetMonitorInfoW(MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST), &mut m);
     let (dx, dy) = (m.rcWork.left - m.rcMonitor.left, m.rcWork.top - m.rcMonitor.top);
     let max = (p.showCmd == SW_SHOWMAXIMIZED as u32 || p.flags & WPF_RESTORETOMAXIMIZED != 0) as u8;
-    let text = with(h, |a| format!("theme={}\ncols=2\ndeep={}\ntop={}\ntray={}\none={}\nzoom={}\ngb={}\nexact={}\nspan={}\nmax={max}\nmin={min}\nrect={},{},{},{}\n{}", THEMES[a.theme].id, a.deep as u8, a.top as u8, a.tray as u8, a.one as u8, a.zoom, ui::in_gb() as u8, a.exact.map(|e| if e { '1' } else { '0' }).iter().collect::<String>(), a.past.span as u8, r.left + dx, r.top + dy, r.right - r.left, r.bottom - r.top, a.grids.iter().enumerate().map(|(i, g)| format!("table{i}={}\n", g.save())).collect::<String>()));
+    let text = with(h, |a| format!("theme={}\ncols=2\ndeep={}\ntop={}\ntray={}\none={}\nzoom={}\ngb={}\nexact={}\nspan={}\nmax={max}\nrect={},{},{},{}\n{}", THEMES[a.theme].id, a.deep as u8, a.top as u8, a.tray as u8, a.one as u8, a.zoom, ui::in_gb() as u8, a.exact.map(|e| if e { '1' } else { '0' }).iter().collect::<String>(), a.past.span as u8, r.left + dx, r.top + dy, r.right - r.left, r.bottom - r.top, a.grids.iter().enumerate().map(|(i, g)| format!("table{i}={}\n", g.save())).collect::<String>()));
     if let (Some(f), Some(t)) = (settings_file(), text) {
         put(f, t);
     }
@@ -510,8 +506,7 @@ fn main() {
         replace::use_rights();
         let begun = age();
         let mut app = App::new(GetDpiForSystem() as f32 / 96.0);
-        let (rect, max, min) = if bench { app.deep = args.iter().any(|a| a == "--deep"); (None, false, false) } else { load(&mut app) };
-        let minimized = start_minimized(min, instead, page != 0 || locking.is_some() || has("--again"));
+        let (rect, max) = if bench { app.deep = args.iter().any(|a| a == "--deep"); (None, false) } else { load(&mut app) };
         let mut anim = 1;
         SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &mut anim as *mut _ as *mut _, 0);
         app.smooth = anim != 0;
@@ -558,7 +553,7 @@ fn main() {
         let off = 1;
         DwmSetWindowAttribute(h, DWMWA_TRANSITIONS_FORCEDISABLED as u32, &off as *const _ as *const _, 4);
         // Paint before taking focus: focus loads the text input service, which takes ~40 ms.
-        ShowWindow(h, if minimized { SW_SHOWMINNOACTIVE } else { SW_SHOWNA });
+        ShowWindow(h, SW_SHOWNA);
         UpdateWindow(h);
         replace::shown();
         if fail("later") { std::ptr::write_volatile(8 as *mut u8, 0); }
@@ -568,7 +563,7 @@ fn main() {
             DwmFlush();
             println!("start of main {begun:.1} ms, window {made:.1} ms, processes read {sampled:.1} ms, drawn {drawn:.1} ms, on screen {:.1} ms", age());
         }
-        if !minimized { SetForegroundWindow(h); }
+        SetForegroundWindow(h);
         if bench { println!("ready for typing {:.1} ms", age()); }
         let on = 0;
         DwmSetWindowAttribute(h, DWMWA_TRANSITIONS_FORCEDISABLED as u32, &on as *const _ as *const _, 4);
@@ -838,11 +833,6 @@ mod tests {
         let left = RECT { left: -1920, top: 0, right: 0, bottom: 1040 };
         assert_eq!(restore_here(saved_rect("-1700,100,960,600").unwrap(), left).unwrap().x, -1700);
         assert!(restore_here(saved_rect("-15,100,960,600").unwrap(), left).is_none());
-        for saved in [true, false] {
-            assert_eq!(start_minimized(saved, false, false), saved);
-            assert!(!start_minimized(saved, true, false));
-            assert!(!start_minimized(saved, false, true));
-        }
     }
 
     #[test]
