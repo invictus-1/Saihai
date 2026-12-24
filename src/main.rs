@@ -176,13 +176,40 @@ const MIN_W: f32 = 688.0;
 const WIDTH: f32 = 900.0 + ui::RAIL;
 
 /// The theme alone, for setup, which keeps the rest of the file as it is.
-fn saved_theme() -> usize { settings_file().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| THEMES.iter().position(|th| t.lines().any(|l| l.strip_prefix("theme=") == Some(th.id)))).unwrap_or(0) }
+fn saved_theme() -> usize { settings_file().and_then(|p| kept(&p).ok()).and_then(|t| THEMES.iter().position(|th| t.lines().any(|l| l.strip_prefix("theme=") == Some(th.id)))).unwrap_or(0) }
 fn save_theme(id: &str) {
     let Some(f) = settings_file() else { return };
-    let rest: String = std::fs::read_to_string(&f).unwrap_or_default().lines().filter(|l| !l.starts_with("theme=")).map(|l| format!("{l}\n")).collect();
+    theme_in(f, id);
+}
+fn theme_in(f: PathBuf, id: &str) {
+    // One that cannot be read holds more than a theme.
+    let Ok(old) = kept(&f) else { return };
+    let rest: String = old.lines().filter(|l| !l.starts_with("theme=")).map(|l| format!("{l}\n")).collect();
     put(f, format!("theme={id}\n{rest}"));
 }
-fn put(f: PathBuf, text: String) { replace::lowered(|| { let _ = f.parent().map(std::fs::create_dir_all); let _ = std::fs::write(f, text); }); }
+/// What the settings file says: nothing when there is none, and an error when it cannot be read just now.
+fn kept(f: &std::path::Path) -> std::io::Result<String> {
+    match std::fs::read(f) {
+        // A damaged one may still have good lines.
+        Ok(b) => Ok(String::from_utf8_lossy(&b).into_owned()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(e),
+    }
+}
+/// The settings could not be read when Saihai opened, so what it has now is not the person's own.
+static UNREAD: AtomicBool = AtomicBool::new(false);
+/// Written beside the old file and safely on the disk before it takes its place: a full disk or a PC that goes off leaves the old one.
+fn put(f: PathBuf, text: String) -> bool {
+    use std::{io::Write, os::windows::fs::OpenOptionsExt};
+    replace::lowered(|| {
+        let _ = f.parent().map(std::fs::create_dir_all);
+        let new = f.with_extension("new");
+        // Nobody else may write into it meanwhile.
+        let done = std::fs::OpenOptions::new().write(true).create(true).truncate(true).share_mode(0).open(&new).and_then(|mut o| { o.write_all(text.as_bytes())?; o.sync_all() }).and_then(|()| std::fs::rename(&new, &f)).is_ok();
+        if !done { let _ = std::fs::remove_file(&new); }
+        done
+    }) == Some(true)
+}
 fn settings_file() -> Option<PathBuf> { Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Saihai").join("settings.txt")) }
 fn saved_rect(v: &str) -> Option<R> {
     let mut numbers = v.split(',').map(|s| s.parse::<i32>().ok());
@@ -204,7 +231,7 @@ fn restore_here(r: R, work: RECT) -> Option<R> {
 /// as it was before it was minimized.
 fn load(a: &mut App) -> (Option<R>, bool) {
     let (mut rect, mut max) = (None, false);
-    let text = settings_file().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+    let text = settings_file().map_or(Ok(String::new()), |p| kept(&p)).unwrap_or_else(|_| { UNREAD.store(true, Relaxed); String::new() });
     for (k, v) in text.lines().filter_map(|l| l.split_once('=')) {
         match k {
             "theme" => a.theme = THEMES.iter().position(|t| t.id == v).unwrap_or(0),
@@ -242,7 +269,7 @@ unsafe fn save(h: HWND) {
     let (dx, dy) = (m.rcWork.left - m.rcMonitor.left, m.rcWork.top - m.rcMonitor.top);
     let max = (p.showCmd == SW_SHOWMAXIMIZED as u32 || p.flags & WPF_RESTORETOMAXIMIZED != 0) as u8;
     let text = with(h, |a| format!("theme={}\ncols=2\ndeep={}\ntop={}\ntray={}\none={}\nzoom={}\ngb={}\nexact={}\nspan={}\nmax={max}\nrect={},{},{},{}\n{}", THEMES[a.theme].id, a.deep as u8, a.top as u8, a.tray as u8, a.one as u8, a.zoom, ui::in_gb() as u8, a.exact.map(|e| if e { '1' } else { '0' }).iter().collect::<String>(), a.past.span as u8, r.left + dx, r.top + dy, r.right - r.left, r.bottom - r.top, a.grids.iter().enumerate().map(|(i, g)| format!("table{i}={}\n", g.save())).collect::<String>()));
-    if let (Some(f), Some(t)) = (settings_file(), text) {
+    if let (Some(f), Some(t), false) = (settings_file(), text, UNREAD.load(Relaxed)) {
         put(f, t);
     }
 }
@@ -880,6 +907,37 @@ mod tests {
         assert!(restore_here(saved_rect("-15,100,960,600").unwrap(), left).is_none());
     }
 
+    #[test]
+    fn settings_are_never_half_written_or_taken_for_empty() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("saihai settings {}", std::process::id()));
+        let f = dir.join("in").join("settings.txt");
+        let read = || std::fs::read_to_string(&f).unwrap();
+        let alone = || std::fs::read_dir(dir.join("in")).unwrap().count() == 1;
+        theme_in(f.clone(), "jin");
+        assert_eq!(read(), "theme=jin\n", "there was none");
+        assert!(put(f.clone(), "theme=jin\ntray=1\n".into()) && alone());
+        theme_in(f.clone(), "sumi");
+        assert!(read() == "theme=sumi\ntray=1\n" && alone(), "the rest stays");
+        // Another program lets nobody read it for a moment.
+        let held = std::fs::OpenOptions::new().read(true).write(true).share_mode(0).open(&f).unwrap();
+        assert!(kept(&f).is_err());
+        theme_in(f.clone(), "jin");
+        drop(held);
+        assert_eq!(read(), "theme=sumi\ntray=1\n");
+        // It may be read but not replaced: the old one stays whole, and nothing is left beside it.
+        let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(&f).unwrap();
+        assert!(!put(f.clone(), "x".into()));
+        drop(held);
+        assert!(read() == "theme=sumi\ntray=1\n" && alone());
+        // No room to write: here something else already has the name beside it.
+        std::fs::create_dir(f.with_extension("new")).unwrap();
+        assert!(!put(f.clone(), "x".into()));
+        assert_eq!(read(), "theme=sumi\ntray=1\n", "the old one is untouched until the new one is whole");
+        std::fs::write(&f, b"theme=sumi\nrect=\xff\xfe\ntray=1\n").unwrap();
+        assert!(kept(&f).unwrap().lines().any(|l| l == "tray=1"), "damaged in one place");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
     #[test]
     fn a_window_from_a_larger_screen_fits() {
         let work = RECT { left: 0, top: 0, right: 1920, bottom: 1032 };
