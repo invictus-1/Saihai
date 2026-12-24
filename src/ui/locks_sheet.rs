@@ -91,7 +91,8 @@ impl App {
                 let keys: Vec<Key> = v.iter().flat_map(|o| o.keys.clone()).collect();
                 let names: Vec<String> = v.iter().map(|o| self.lock_title(o)).collect();
                 let name = if let [one] = &names[..] { one.clone() } else { plural(names.len(), "program", "programs") };
-                let body = format!("{}Unsaved work is lost, so close them yourself if you can.", if names.len() > 1 { format!("This ends {}. ", names.join(", ")) } else { String::new() });
+                if keys.len() > 1 { return self.ask_end(keys, name, false, Some(path)); }
+                let body = "Unsaved work is lost, so close it yourself if you can.".to_string();
                 self.sheet = None;
                 self.confirm = Some(Confirm { title: format!("End {name}?"), body, verb: "End", what: What::EndLocks(keys, name, path), yes: false });
             }

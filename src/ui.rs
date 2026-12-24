@@ -6,6 +6,7 @@
 mod dress;
 mod history_page;
 mod links_page;
+mod end_sheet;
 mod locks_sheet;
 mod net_use;
 mod perf_page;
@@ -594,8 +595,8 @@ impl App {
         exes.dedup();
         let title = self.called(r.key);
         if r.group != Group::Windows && exes.len() == 1 && !(whole && keys.len() > 1) { return self.finish(&keys, title); }
-        let mut body = if keys.len() > 1 { format!("This ends {} processes: {}. ", keys.len(), exes.join(", ")) } else { String::new() };
-        body += if r.group == Group::Windows { "Windows uses this. Ending it can make the PC unstable or sign you out." } else { "Unsaved work in them is lost." };
+        if keys.len() > 1 { return self.ask_end(keys, title, r.group == Group::Windows, None); }
+        let body = "Windows uses this. Ending it can make the PC unstable or sign you out.".to_string();
         self.confirm = Some(Confirm { title: format!("End {title}?"), body, verb: "End task", what: What::End(keys, title), yes: false });
     }
     fn finish(&mut self, keys: &[Key], title: String) {
@@ -1598,11 +1599,11 @@ mod tests {
                 for (page, name, _) in perf_page::PAGES {
                     a.go_page(page);
                     a.key(0x28, false, false);
-                    for over in 0..8 {
-                        match over { 1 => a.act(Act::Themes), 2 => a.key(0x5D, false, false), 3 => a.confirm = Some(Confirm { title: "End everything?".into(), body: "This ends 12 processes: ".to_string() + &"program.exe, ".repeat(30), verb: "End task", what: What::Admin, yes: false }), 4 => a.fake_run(&"C:\\Program Files\\A long folder name\\".repeat(5)), 5 => a.act(Act::Spikes), 6 => a.fake_cores(32), 7 => a.fake_cores(64), _ => {} }
+                    for over in 0..9 {
+                        match over { 1 => a.act(Act::Themes), 2 => a.key(0x5D, false, false), 3 => a.confirm = Some(Confirm { title: "End everything?".into(), body: "This ends 12 processes: ".to_string() + &"program.exe, ".repeat(30), verb: "End task", what: What::Admin, yes: false }), 4 => a.fake_run(&"C:\\Program Files\\A long folder name\\".repeat(5)), 5 => a.act(Act::Spikes), 6 => a.fake_cores(32), 7 => a.fake_cores(64), 8 => a.fake_end(), _ => {} }
                         a.render();
                         a.render();
-                        let at = format!("{w}x{h} at {:.0}%, {name}{}{}", scale * 100.0, if deep { ", Deep" } else { "" }, ["", ", themes", ", menu", ", dialog", ", run", ", spikes", ", cores", ", 64 cores"][over]);
+                        let at = format!("{w}x{h} at {:.0}%, {name}{}{}", scale * 100.0, if deep { ", Deep" } else { "" }, ["", ", themes", ", menu", ", dialog", ", run", ", spikes", ", cores", ", 64 cores", ", end list"][over]);
                         let full = a.cv.full();
                         let v: Vec<(R, Act)> = a.hits.iter().filter(|h| h.0.w > 0 && h.0.h > 0 && !matches!(h.1, Act::Edge(..) | Act::Slide(_) | Act::Bar(_) | Act::Shade | Act::Twist(_) | Act::UserTwist(_) | Act::StartTurn(Some(_)))).copied().collect();
                         for (i, (r, x)) in v.iter().enumerate() {
@@ -2001,9 +2002,12 @@ mod tests {
         a.render();
         // Explorer is last. The first two are the browser, as one, and Notes; then come the buttons.
         a.act(Act::Item(3));
-        assert!(a.sheet.is_none() && matches!(&a.confirm, Some(Confirm { what: What::EndLocks(k, ..), yes: false, .. }) if k.len() == 3 && !k.contains(&p[&1300])));
+        let listed = |a: &App| if let Some(sheet::Sheet { kind: sheet::Kind::End(e), .. }) = &a.sheet { (e.keys.clone(), e.list.iter().map(|l| (l.title.clone(), l.n)).collect::<Vec<_>>()) } else { panic!("no list") };
+        let (keys, lines) = listed(&a);
+        assert!(keys.len() == 3 && !keys.contains(&p[&1300]));
+        lines.iter().for_each(|l| assert!([("Web Browser".into(), 2), ("Notes".into(), 1)].contains(l), "{l:?}"));
         a.key(0x0D, false, false);
-        assert!(a.confirm.is_none() && a.sys.procs.contains_key(&p[&2400]));
+        assert!(a.confirm.is_none() && a.sheet.is_none() && a.toast.is_none() && a.sys.procs.contains_key(&p[&2400]));
         a.fake_locks(dir, found);
         a.act(Act::Item(2));
         assert!(a.sheet.is_none() && a.sel == Some(p[&1300]), "a line leads to its process");
@@ -2242,6 +2246,70 @@ mod tests {
         assert!(a.confirm.as_ref().is_some_and(|c| !c.yes && c.body.contains("Sound Effects")));
         a.key(0x0D, false, false);
         assert!(a.confirm.is_none() && a.svc().unwrap().running());
+    }
+    /// Everything that ends is in the list with its place, nothing else ends, and Enter alone ends nothing.
+    #[test]
+    fn a_group_is_listed_before_it_ends() {
+        let mut a = App::new(1.0);
+        a.cv.resize(1200, 700);
+        crate::demo::fill(&mut a);
+        let p = a.sys.by_pid();
+        a.select(p[&2100]);
+        let kids = a.tree.all(p[&2100]);
+        assert_eq!(kids.len(), 2);
+        let ends = |a: &App| if let Some(sheet::Sheet { kind: sheet::Kind::End(e), .. }) = &a.sheet { Some(e.keys.clone()) } else { None };
+        a.act(Act::End);
+        assert_eq!(ends(&a), Some(kids.clone()));
+        a.render();
+        let t = a.describe();
+        let said = t.nodes.iter().map(|n| n.name.clone()).collect::<Vec<_>>().join("\n");
+        for want in ["End Code Editor?", "Code Editor, C:\\Program Files\\Code Editor\\editor.exe", "Build Tool, C:\\Program Files\\Build Tool\\buildtool.exe", "Unsaved work in them is lost."] { assert!(said.contains(want), "{want} in {said}"); }
+        assert_eq!(t.nodes[t.focus].name, "Cancel");
+        a.key(0x0D, false, false);
+        assert!(ends(&a).is_none() && a.toast.is_none() && a.sys.procs.contains_key(&p[&2110]), "Enter means Cancel");
+        // A line can be looked at, but does nothing.
+        a.act(Act::End);
+        for vk in [0x24, 0x0D, 0x20, 0x28, 0x0D] { a.key(vk, false, false); }
+        a.act(Act::Item(0));
+        assert!(ends(&a).is_some() && a.toast.is_none());
+        // What starts meanwhile is not in the list, so it does not end either.
+        let mut new = a.sys.procs[&p[&2110]].clone();
+        new.key = (2111, new.key.1 + 5);
+        a.sys.procs.insert(new.key, new);
+        a.arrange(true);
+        assert_eq!(ends(&a), Some(kids));
+        a.key(0x1B, false, false);
+        assert!(ends(&a).is_none() && a.toast.is_none());
+        // One program alone ends as before, without a list.
+        a.select(p[&2400]);
+        a.act(Act::End);
+        assert!(a.sheet.is_none() && a.toast.is_some(), "{:?}", a.confirm.as_ref().map(|c| &c.title));
+    }
+    #[test]
+    fn a_long_list_scrolls_and_keeps_its_warning() {
+        let mut a = App::new(1.0);
+        a.cv.resize(900, 420);
+        crate::demo::fill(&mut a);
+        a.fake_end();
+        a.render();
+        let seen = |a: &App| a.hits.iter().filter_map(|h| if let Act::Item(i) = h.1 { Some(i) } else { None }).collect::<Vec<_>>();
+        let (first, n) = (seen(&a), a.describe().nodes.iter().filter(|n| n.role == crate::access::Role::Row).count());
+        // 46 processes, 12 of them the same program in the same place.
+        assert_eq!(n, 35);
+        assert!(first.contains(&0) && !first.contains(&34) && first.contains(&35) && first.contains(&36), "the buttons are always there: {first:?}");
+        a.wheel(-99.0);
+        a.render();
+        assert!(seen(&a).contains(&34) && seen(&a).contains(&36));
+        a.key(0x24, false, false);
+        a.render();
+        assert!(seen(&a).contains(&0));
+        let t = a.describe();
+        let said = |s: &str| t.nodes.iter().any(|n| n.name.contains(s));
+        assert!(said("Launcher Page, 12 processes, D:\\Games\\Launcher\\bin\\page.exe") && said("Overlay Helper, Windows doesn't say where") && said("This ends 46 processes."));
+        let long = "C:\\Program Files\\Example Software\\Shared Components\\tool.exe";
+        let s = a.squeezed(long, 200);
+        assert!(a.cv.width(F::Body, &s) <= 200 && s.starts_with("C:\\") && s.ends_with("tool.exe") && s.contains('…'), "{s}");
+        assert_eq!(a.squeezed(long, 2000), long);
     }
     #[test]
     fn ending_windows_processes_asks_first_and_enter_means_cancel() {
