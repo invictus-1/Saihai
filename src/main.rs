@@ -18,6 +18,7 @@ mod run;
 mod services;
 mod setup;
 mod sign;
+mod start;
 mod startup;
 mod sys;
 mod ui;
@@ -252,6 +253,10 @@ unsafe fn client(h: HWND, l: LPARAM) -> (i32, i32) { let (x, y) = xy(l); let mut
 const TICK: usize = 1;
 /// The typing line comes or goes.
 const BLINK: usize = 2;
+/// Comes after everything that was asked of the window before.
+const SETTLED: usize = 3;
+/// The starts that wait to hear that this window stays.
+static WAITING: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
 const WM_COME: u32 = WM_APP + 2;
 /// The answer to `WM_COME` from a window that came. One that is closing answers 0.
 const CAME: LRESULT = 0x5341_4902;
@@ -325,6 +330,14 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             return 0;
         }
         WM_TIMER if wp == BLINK => { KillTimer(h, BLINK); redraw(h); return 0; }
+        // Windows hands out timers when no message, key or click is left. Had one of them closed the window, this would never
+        // come; had one hidden it, whoever started Saihai after that would still see nothing.
+        WM_TIMER if wp == SETTLED => {
+            KillTimer(h, SETTLED);
+            if IsWindowVisible(h) == 0 || IsIconic(h) != 0 { come(h); }
+            for pid in std::mem::take(&mut *WAITING.lock().unwrap_or_else(|e| e.into_inner())) { start::answer(pid); }
+            return 0;
+        }
         WM_TIMER if wp == TICK => {
             // The Performance page is redrawn when its figures arrive, a moment later.
             let list = with(h, |a| { if a.paused { a.hush() } else { a.tick() } a.page != Page::Performance || a.paused });
@@ -337,6 +350,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             if CLOSING.load(Relaxed) { return 0; }
             if wp != 0 { with(h, |a| turn_to(a, wp)); redraw(h); }
             come(h);
+            if lp != 0 {
+                WAITING.lock().unwrap_or_else(|e| e.into_inner()).push(lp as u32);
+                SetTimer(h, SETTLED, USER_TIMER_MINIMUM, None);
+            }
             return CAME;
         }
         // The same, with a path. Any program can send this, so it is only ever looked at.
@@ -502,6 +519,10 @@ fn main() {
         let mut h = replace::open_window();
         // Restarting as administrator: wait for the first window to close.
         for _ in 0..100 { if h.is_null() || !has("--again") { break; } Sleep(50); h = replace::open_window(); }
+        // From here until the window is there, one start at a time: two that look at the same moment would each find none.
+        let turn = if bench { None } else { start::Turn::wait(start::OPENING, start::PATIENCE) };
+        if !bench { h = replace::open_window(); }
+        let reply = if bench || h.is_null() { None } else { start::Reply::new(GetCurrentProcessId()) };
         // Gone within `n` × 50 ms.
         let gone = |h: HWND, n: u32| { for _ in 0..n { if IsWindow(h) == 0 { return true; } Sleep(50); } IsWindow(h) == 0 };
         // A window that is closing would take the start with it and nothing would open: then this start opens its own,
@@ -518,9 +539,9 @@ fn main() {
                 SendMessageTimeoutW(h, WM_COPYDATA, 0, &d as *const _ as LPARAM, SMTO_ABORTIFHUNG, 3000, null_mut());
             }
             let mut said: usize = 0;
-            let answered = SendMessageTimeoutW(h, WM_COME, page, 0, SMTO_ABORTIFHUNG, 3000, &mut said) != 0;
+            let answered = SendMessageTimeoutW(h, WM_COME, page, if reply.is_some() { GetCurrentProcessId() as LPARAM } else { 0 }, SMTO_ABORTIFHUNG, 3000, &mut said) != 0;
             // A close asked for just before is still to come after this answer: the window must outlast it.
-            if answered && said as LRESULT == CAME { if !gone(h, 6) { SetForegroundWindow(h); return; } }
+            if answered && said as LRESULT == CAME { if start::stays(reply.as_ref(), if reply.is_some() { 2000 } else { 300 }, || IsWindow(h) != 0) { SetForegroundWindow(h); return; } }
             else if answered { gone(h, 100); }
             // Busy, not closing: as before, it comes when it can.
             else if !gone(h, 20) { PostMessageW(h, WM_COME, page, 0); SetForegroundWindow(h); return; }
@@ -579,6 +600,7 @@ fn main() {
         ShowWindow(h, SW_SHOWNA);
         UpdateWindow(h);
         replace::shown();
+        drop(turn);
         if fail("later") { std::ptr::write_volatile(8 as *mut u8, 0); }
         if fail("freeze") { Sleep(20000); return; }
         if bench {
