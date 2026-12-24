@@ -12,24 +12,24 @@ pub(super) struct Lock { pub keys: Vec<Key>, exe: String, /** One of the things 
 pub(super) struct Locks { path: String, /** Which question this is, so that an old answer is not taken for a new one. */ ask: u32, busy: bool, found: Found, pub list: Vec<Lock>, pub top: usize, admin: bool }
 
 impl Lock {
-    pub fn what(&self) -> String { if self.n > 1 { format!("{} and {} more", self.path, commas(self.n as u64 - 1)) } else { self.path.clone() } }
-    pub fn many(&self) -> String { if self.keys.len() > 1 { plural(self.keys.len(), "process", "processes") } else { String::new() } }
+    pub fn what(&self) -> String { if self.n > 1 { count("{path} and {n} more||files", self.n - 1, &[("path", &self.path)]) } else { self.path.clone() } }
+    pub fn many(&self) -> String { if self.keys.len() > 1 { count("{n} processes", self.keys.len(), &[]) } else { String::new() } }
 }
 impl Locks {
-    pub fn title(&self) -> String { format!("What's locking {}?", split(&self.path).1) }
+    pub fn title(&self) -> String { fill("What's locking {name}?", &[("name", &split(&self.path).1)]) }
     pub fn body(&self) -> &'static str {
         let more = self.found.hidden && !self.admin;
-        match self.found.why {
-            _ if self.busy => "Looking…",
-            Why::Failed => "Saihai could not look at this one. It looks at files and folders on this PC's own drives.",
-            Why::Gone => "It is no longer there.",
-            _ if !self.list.is_empty() && more => "These programs use it. Close them, then try again. Programs with administrator rights may use it too, and only an administrator can look into those.",
-            _ if !self.list.is_empty() => "These programs use it. Close them, then try again. Choose one to see it in the list.",
-            Why::Denied => "No program was found using it, but this account is not allowed to delete it. An administrator may be.",
-            Why::Held => "Something uses it, but Windows does not say what. It may be a driver or an antivirus program. Try again in a moment, or after a restart.",
-            Why::Free if more => "No program was found using it. Programs with administrator rights may be, and only an administrator can look into those.",
-            Why::Free => "Nothing. No program uses it.",
-        }
+        tr(match self.found.why {
+            _ if self.busy => key("Looking…"),
+            Why::Failed => key("Saihai could not look at this one. It looks at files and folders on this PC's own drives."),
+            Why::Gone => key("It is no longer there."),
+            _ if !self.list.is_empty() && more => key("These programs use it. Close them, then try again. Programs with administrator rights may use it too, and only an administrator can look into those."),
+            _ if !self.list.is_empty() => key("These programs use it. Close them, then try again. Choose one to see it in the list."),
+            Why::Denied => key("No program was found using it, but this account is not allowed to delete it. An administrator may be."),
+            Why::Held => key("Something uses it, but Windows does not say what. It may be a driver or an antivirus program. Try again in a moment, or after a restart."),
+            Why::Free if more => key("No program was found using it. Programs with administrator rights may be, and only an administrator can look into those."),
+            Why::Free => key("Nothing. No program uses it."),
+        })
     }
     /// Those Saihai offers to end. Windows' own are left to the list, one at a time.
     fn ends(&self) -> Vec<&Lock> { self.list.iter().filter(|l| !l.windows).collect() }
@@ -38,11 +38,11 @@ impl Locks {
         let mut v = vec![];
         if !self.busy {
             let n = self.ends().len();
-            if n > 0 { v.push((Press::End, format!("End {}…", plural(n, "program", "programs")))); }
-            v.push((Press::Again, "Look again".into()));
-            if !self.admin && (self.found.hidden || self.found.why == Why::Denied) { v.push((Press::Admin, "As administrator".into())); }
+            if n > 0 { v.push((Press::End, count("End {n} programs…", n, &[]))); }
+            v.push((Press::Again, tr("Look again").into()));
+            if !self.admin && (self.found.hidden || self.found.why == Why::Denied) { v.push((Press::Admin, tr("As administrator").into())); }
         }
-        v.push((Press::Close, "Close".into()));
+        v.push((Press::Close, tr("Close").into()));
         v
     }
 }
@@ -71,7 +71,7 @@ impl App {
             let Some(p) = self.sys.procs.get(&u.key) else { continue };
             // Each service host is a different thing.
             if let Some(o) = l.list.iter_mut().find(|o| o.exe == p.exe && !p.exe.eq_ignore_ascii_case("svchost.exe")) { o.keys.push(u.key); o.n = o.n.max(u.n); continue; }
-            let path = u.path.get(l.path.len() + 1..).filter(|_| u.path.get(..l.path.len()).is_some_and(|a| a.eq_ignore_ascii_case(&l.path))).map_or_else(|| if f.folder { "the folder itself".into() } else { String::new() }, String::from);
+            let path = u.path.get(l.path.len() + 1..).filter(|_| u.path.get(..l.path.len()).is_some_and(|a| a.eq_ignore_ascii_case(&l.path))).map_or_else(|| if f.folder { tr("the folder itself").into() } else { String::new() }, String::from);
             l.list.push(Lock { keys: vec![u.key], exe: p.exe.clone(), path, n: u.n, windows: false });
         }
         for o in &mut l.list { o.windows = o.exe.eq_ignore_ascii_case("explorer.exe") || o.keys.iter().any(|k| k.0 == self.me || self.group_of(*k) == Group::Windows); }
@@ -90,11 +90,11 @@ impl App {
                 let v = l.ends();
                 let keys: Vec<Key> = v.iter().flat_map(|o| o.keys.clone()).collect();
                 let names: Vec<String> = v.iter().map(|o| self.lock_title(o)).collect();
-                let name = if let [one] = &names[..] { one.clone() } else { plural(names.len(), "program", "programs") };
+                let name = if let [one] = &names[..] { one.clone() } else { count("{n} programs", names.len(), &[]) };
                 if keys.len() > 1 { return self.ask_end(keys, name, false, Some(path)); }
-                let body = "Unsaved work is lost, so close it yourself if you can.".to_string();
+                let body = tr("Unsaved work is lost, so close it yourself if you can.").to_string();
                 self.sheet = None;
-                self.confirm = Some(Confirm { title: format!("End {name}?"), body, verb: "End", what: What::EndLocks(keys, name, path), yes: false });
+                self.confirm = Some(Confirm { title: fill("End {name}?||a program or process, as in End task", &[("name", &name)]), body, verb: tr("End||a program"), what: What::EndLocks(keys, name, path), yes: false });
             }
             _ => self.sheet = None,
         }

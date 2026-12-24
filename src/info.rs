@@ -3,7 +3,7 @@
 
 //! Facts that need a handle or a file: names, icons, and everything Deep mode shows.
 //! All of it runs on worker threads, so a slow file or a stuck handle never stalls the window.
-use crate::{gfx::Icon, sign, sys::*, wide};
+use crate::{gfx::Icon, sign, sys::*, wide, words::{fill, key, tr}};
 use std::{
     collections::{BTreeMap, HashMap},
     ffi::c_void,
@@ -51,8 +51,8 @@ pub fn may_end(h: HANDLE) -> Result<(), &'static str> {
 }
 
 fn safe_status(checked: bool, critical: i32) -> Result<(), &'static str> {
-    if !checked { Err("Windows could not confirm it was safe to end this process.") }
-    else if critical != 0 { Err("Windows would crash without it.") }
+    if !checked { Err(key("Windows could not confirm it was safe to end this process.")) }
+    else if critical != 0 { Err(key("Windows would crash without it.")) }
     else { Ok(()) }
 }
 
@@ -300,7 +300,7 @@ fn name_all(v: Vec<(Key, String, Option<String>)>, size: i32, files: &mut Files,
         let services = svc.remove(&key.0).unwrap_or_default();
         let stem = if exe.to_lowercase().ends_with(".exe") { exe[..exe.len() - 4].to_string() } else { exe.clone() };
         let title = if exe.eq_ignore_ascii_case("svchost.exe") {
-            match services.len() { 0 => "Service Host".into(), 1 => format!("Service Host: {}", services[0]), n => format!("Service Host: {} +{}", services[0], n - 1) }
+            match services.len() { 0 => tr("Service Host").into(), 1 => fill("Service Host: {service}", &[("service", &services[0])]), n => fill("Service Host: {service} +{n}||n: how many more services", &[("service", &services[0]), ("n", &(n - 1))]) }
         } else {
             f.as_ref().map(|f| f.0.desc.clone()).filter(|d| !d.is_empty()).unwrap_or(stem)
         };
@@ -382,7 +382,7 @@ fn ask_process(k: Key, f: &mut Facts) {
         if q(TokenIntegrityLevel, &mut b) {
             let sid = (*(b.as_ptr() as *const TOKEN_MANDATORY_LABEL)).Label.Sid;
             let rid = *GetSidSubAuthority(sid, (*GetSidSubAuthorityCount(sid)) as u32 - 1);
-            f.integrity = match rid { 0..=0xfff => "Untrusted", 0x1000..=0x1fff => "Low (sandboxed)", 0x2000..=0x2fff => "Medium (normal)", 0x3000..=0x3fff => "High (administrator)", _ => "System" };
+            f.integrity = match rid { 0..=0xfff => key("Untrusted"), 0x1000..=0x1fff => key("Low (sandboxed)"), 0x2000..=0x2fff => key("Medium (normal)"), 0x3000..=0x3fff => key("High (administrator)"), _ => key("System||how much Windows trusts it") };
         }
         if q(TokenUser, &mut b) {
             let (mut nm, mut dm, mut a, mut d, mut u) = ([0u16; 128], [0u16; 128], 128, 128, 0);
@@ -504,7 +504,13 @@ fn handles(k: Key) -> Option<(Vec<Obj>, usize)> {
     Some((out, unnamed))
 }
 
-pub const KINDS: &[&str] = &["Files and folders", "Registry keys", "Pipes and devices", "Shared objects"];
+pub const KINDS: &[&str] = &[key("Files and folders"), key("Registry keys"), key("Pipes and devices"), key("Shared objects")];
+/// What a shared object is, as it is shown. A kind that has no word here keeps Windows' own name.
+pub fn word(kind: &str) -> &str { match kind { LOCK => tr(LOCK), MEMORY => tr(MEMORY), OBJECTS => tr(OBJECTS), PORT => tr(PORT), k => k } }
+const LOCK: &str = key("Lock (mutex)");
+const MEMORY: &str = key("Shared memory");
+const OBJECTS: &str = key("Object folder");
+const PORT: &str = key("Message port");
 fn describe(ty: &str, name: String, drives: &[(String, String)]) -> Obj {
     let cut = |kind, p: &str| { let (dir, n) = split(p); Obj { kind, name: if n.is_empty() { p.to_string() } else { n }, dir } };
     match ty {
@@ -514,7 +520,7 @@ fn describe(ty: &str, name: String, drives: &[(String, String)]) -> Obj {
         },
         "Key" => cut(KINDS[1], &name.replacen("\\REGISTRY\\MACHINE", "HKLM", 1).replacen("\\REGISTRY\\USER", "HKU", 1)),
         _ => {
-            let word = match ty { "Mutant" => "Lock (mutex)", "Section" => "Shared memory", "Directory" => "Object folder", "ALPC Port" => "Message port", t => t };
+            let word = match ty { "Mutant" => LOCK, "Section" => MEMORY, "Directory" => OBJECTS, "ALPC Port" => PORT, t => t };
             Obj { kind: KINDS[3], name: split(&name).1, dir: word.to_string() }
         }
     }
@@ -530,7 +536,7 @@ fn network(k: Key) -> Vec<Conn> { connections().into_iter().filter(|c| c.0 == k.
 pub fn connections() -> Vec<Owned> {
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
     let show = |a: IpAddr, p: u32| SocketAddr::new(a, (p as u16).swap_bytes()).to_string();
-    let state = |s: u32| match s { 2 => "Listening", 5 => "Connected", 3 | 4 => "Connecting", _ => "Closing" };
+    let state = |s: u32| match s { 2 => key("Listening"), 5 => key("Connected"), 3 | 4 => key("Connecting"), _ => key("Closing||a connection") };
     let v4 = |a: u32| IpAddr::V4(Ipv4Addr::from(a.to_ne_bytes()));
     let v6 = |a: [u8; 16]| IpAddr::V6(Ipv6Addr::from(a));
     let table = |tcp: bool, af: u32| -> Vec<u64> {
@@ -559,7 +565,7 @@ pub fn connections() -> Vec<Owned> {
         let b = table(false, 23);
         out.extend(rows::<MIB_UDP6ROW_OWNER_MODULE>(&b).iter().map(|r| (r.dwOwningPid, r.liCreateTimestamp, udp(show(v6(r.ucLocalAddr), r.dwLocalPort)))));
     }
-    let rank = |c: &Conn| match c.state { "Connected" => 0, "Connecting" => 1, "Closing" => 2, _ => 3 };
+    let rank = |c: &Conn| match c.state { "Connected" => 0, "Connecting" => 1, "Closing||a connection" => 2, _ => 3 };
     out.sort_by(|(_, _, a), (_, _, b)| rank(a).cmp(&rank(b)).then_with(|| a.remote.cmp(&b.remote)).then_with(|| a.local.cmp(&b.local)));
     out
 }
@@ -572,7 +578,7 @@ pub fn gone(k: Key) -> bool {
         started(h).is_some_and(|s| k.1 > 0 && s != k.1) || GetExitCodeProcess(h, &mut c) != 0 && c != STILL_ACTIVE as u32
     }
 }
-pub const DENIED: &str = "Windows did not allow it. Administrator rights may be needed.";
+pub const DENIED: &str = key("Windows did not allow it. Administrator rights may be needed.");
 /// Ends the given processes. Returns how many ended, and why the first failure failed.
 pub fn end(keys: &[Key]) -> (usize, Option<&'static str>) {
     let (mut n, mut why) = (0, None);
@@ -581,7 +587,7 @@ pub fn end(keys: &[Key]) -> (usize, Option<&'static str>) {
         let r = match h {
             None => Err(DENIED),
             Some(h) => unsafe {
-                if let Err(reason) = may_end(h.0) { Err(reason) } else if TerminateProcess(h.0, 1) == 0 { Err("Windows did not allow it.") } else { Ok(()) }
+                if let Err(reason) = may_end(h.0) { Err(reason) } else if TerminateProcess(h.0, 1) == 0 { Err(key("Windows did not allow it.")) } else { Ok(()) }
             },
         };
         match r { Err(_) if gone(*k) => n += 1, Ok(()) => n += 1, Err(e) => { why.get_or_insert(e); } }
@@ -613,22 +619,22 @@ pub fn dump(k: Key, exe: &str) -> Result<String, String> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::System::Diagnostics::Debug::*;
     // This one holds everyone's sign-in secrets.
-    if exe.eq_ignore_ascii_case("lsass.exe") { return Err("Saihai does not copy this one: it holds passwords.".into()); }
-    if k.0 == std::process::id() { return Err("Saihai cannot copy itself.".into()); }
-    let h = open(k, PROCESS_QUERY_INFORMATION | PROCESS_VM_READ | PROCESS_DUP_HANDLE).ok_or(DENIED)?;
+    if exe.eq_ignore_ascii_case("lsass.exe") { return Err(tr("Saihai does not copy this one: it holds passwords.").into()); }
+    if k.0 == std::process::id() { return Err(tr("Saihai cannot copy itself.").into()); }
+    let h = open(k, PROCESS_QUERY_INFORMATION | PROCESS_VM_READ | PROCESS_DUP_HANDLE).ok_or(tr(DENIED))?;
     let name: String = exe.trim_end_matches(".exe").chars().filter(|c| c.is_alphanumeric() || " -_.".contains(*c)).collect();
     // Without administrator rights, so that nobody can use Saihai's to write somewhere else.
     let made = crate::replace::lowered(|| (1..1000).find_map(|i| {
         let f = std::env::temp_dir().join(if i == 1 { format!("{name}.dmp") } else { format!("{name} ({i}).dmp") });
         match std::fs::File::create_new(&f) { Ok(o) => Some(Some((f, o))), Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => None, Err(_) => Some(None) }
     })).flatten().flatten();
-    let (path, file) = made.ok_or("The dump file could not be made in your temporary folder.")?;
+    let (path, file) = made.ok_or(tr("The dump file could not be made in your temporary folder."))?;
     let kind = MiniDumpWithFullMemory | MiniDumpWithHandleData | MiniDumpWithUnloadedModules | MiniDumpWithFullMemoryInfo | MiniDumpWithThreadInfo | MiniDumpIgnoreInaccessibleMemory;
     let ok = unsafe { MiniDumpWriteDump(h.0, k.0, file.as_raw_handle() as HANDLE, kind, null(), null(), null()) } != 0;
     drop(file);
     if ok { return Ok(path.display().to_string()); }
     crate::replace::lowered(|| std::fs::remove_file(&path));
-    Err("The dump file could not be written. The disk may be full, or Windows or an antivirus program did not allow it.".into())
+    Err(tr("The dump file could not be written. The disk may be full, or Windows or an antivirus program did not allow it.").into())
 }
 /// Opens the folder with the file chosen in it.
 pub fn show_file(path: &str) {

@@ -3,7 +3,7 @@
 
 //! Starting programs: Run new task, and giving the desktop back when Windows Explorer is gone.
 //! When Saihai has administrator rights, what it starts does not get them unless the person asked for that.
-use crate::{info::Handle, replace, sys::Sys, wide};
+use crate::{info::Handle, replace, sys::Sys, wide, words::{fill, key, tr}};
 use std::{path::Path, ptr::{null, null_mut}};
 use windows_sys::{
     w,
@@ -65,11 +65,11 @@ fn open(what: &str, admin: bool) -> u32 {
 fn explain(what: &str, e: u32) -> Result<(), String> {
     match e {
         0 => Ok(()),
-        ERROR_CANCELLED => Err("Nothing was started: Windows did not get an administrator's OK.".into()),
-        ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => Err(format!("Windows cannot find “{}”.", what.trim())),
-        ERROR_NO_ASSOCIATION => Err("No program is set to open that.".into()),
-        ERROR_ACCESS_DENIED => Err("Windows did not allow it.".into()),
-        _ => Err(format!("Windows could not start it (error {e}).")),
+        ERROR_CANCELLED => Err(tr("Nothing was started: Windows did not get an administrator's OK.").into()),
+        ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => Err(fill("Windows cannot find “{name}”.", &[("name", &what.trim())])),
+        ERROR_NO_ASSOCIATION => Err(tr("No program is set to open that.").into()),
+        ERROR_ACCESS_DENIED => Err(tr("Windows did not allow it.").into()),
+        _ => Err(fill("Windows could not start it (error {code}).", &[("code", &e)])),
     }
 }
 
@@ -117,14 +117,14 @@ fn as_person(cmd: &str) -> Option<Handle> {
     }
 }
 
-const LOST: &str = "Windows did not let Saihai start it without administrator rights. Tick the box to start it with them.";
+const LOST: &str = key("Windows did not let Saihai start it without administrator rights. Tick the box to start it with them.");
 /// Run new task. Can take a while, so never on the window's thread.
 pub fn go(what: &str, admin: bool) -> Result<(), String> {
     if admin || !raised() { return explain(what, open(what, admin && !replace::elevated())); }
     // A second Saihai with the person's rights does it.
-    let me = replace::me().ok_or(LOST)?;
+    let me = replace::me().ok_or(tr(LOST))?;
     let hex: String = what.encode_utf16().map(|c| format!("{c:04x}")).collect();
-    let h = as_person(&format!("\"{}\" {RUN} {hex}", me.display())).ok_or(LOST)?;
+    let h = as_person(&format!("\"{}\" {RUN} {hex}", me.display())).ok_or(tr(LOST))?;
     let mut e = 0;
     unsafe { if WaitForSingleObject(h.0, 30_000) == WAIT_OBJECT_0 { GetExitCodeProcess(h.0, &mut e); } }
     explain(what, e)
@@ -154,10 +154,10 @@ pub fn pasted() -> String {
 
 /// Ends Windows Explorer and brings it back. Windows only does the second part by itself after a crash.
 pub fn restart_explorer(k: crate::sys::Key) -> Result<(), String> {
-    let h = crate::info::open(k, PROCESS_TERMINATE | PROCESS_SYNCHRONIZE).ok_or(crate::info::DENIED)?;
+    let h = crate::info::open(k, PROCESS_TERMINATE | PROCESS_SYNCHRONIZE).ok_or(tr(crate::info::DENIED))?;
     crate::info::may_end(h.0)?;
     unsafe {
-        if TerminateProcess(h.0, 1) == 0 { return Err(crate::info::DENIED.into()); }
+        if TerminateProcess(h.0, 1) == 0 { return Err(tr(crate::info::DENIED).into()); }
         WaitForSingleObject(h.0, 5000);
         for _ in 0..10 { if !GetShellWindow().is_null() { return Ok(()); } std::thread::sleep(std::time::Duration::from_millis(100)); }
     }

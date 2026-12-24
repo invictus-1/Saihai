@@ -3,6 +3,7 @@
 
 //! Who is signed in to this PC, and signing out or disconnecting one of them.
 use std::ptr::{null_mut, read_unaligned};
+use crate::words::{key, tr};
 use windows_sys::Win32::{Foundation::*, System::RemoteDesktop::*};
 
 #[derive(Clone, Default, Debug)]
@@ -22,8 +23,8 @@ pub struct User {
     pub me: bool,
 }
 impl User {
-    pub fn status(&self) -> &'static str { if !self.active { "Disconnected" } else if self.locked { "Locked" } else { "Active" } }
-    pub fn called(&self) -> &str { if self.name.is_empty() { "Another user" } else { &self.name } }
+    pub fn status(&self) -> &'static str { if !self.active { key("Disconnected") } else if self.locked { key("Locked") } else { key("Active") } }
+    pub fn called(&self) -> &str { if self.name.is_empty() { tr("Another user") } else { &self.name } }
 }
 
 fn utf(u: &[u16]) -> String { String::from_utf16_lossy(&u[..u.iter().position(|c| *c == 0).unwrap_or(u.len())]) }

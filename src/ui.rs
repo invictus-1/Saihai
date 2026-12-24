@@ -5,6 +5,8 @@
 //! Drawn in one pass per change; each thing that can be clicked records its rectangle as it is drawn.
 mod dress;
 mod history_page;
+#[cfg(test)]
+mod language_tests;
 mod links_page;
 mod end_sheet;
 mod locks_sheet;
@@ -29,7 +31,7 @@ pub use startup_page::Starts;
 pub use table::{Col, Grid, Pop, Pull, Table, COLS, TABLES};
 pub use users_page::Users;
 
-use crate::{gfx::*, gpu::Gpus, icons as ic, info::*, services::Do, sign::Signed, sys::*, Theme, THEMES};
+use crate::{gfx::*, words::{self, count, fill, key, num, percent, sentences, tr}, gpu::Gpus, icons as ic, info::*, services::Do, sign::Signed, sys::*, Theme, THEMES};
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
@@ -44,10 +46,10 @@ const GROUP: f32 = 34.0;
 const STATUS: f32 = 28.0;
 pub const INSPECTOR: f32 = 392.0;
 pub const RAIL: f32 = 48.0;
-const TABS: [(Tab, &str); 5] = [(Tab::Overview, "Overview"), (Tab::Threads, "Threads"), (Tab::Modules, "Modules"), (Tab::Handles, "Handles"), (Tab::Network, "Network")];
+const TABS: [(Tab, &str); 5] = [(Tab::Overview, key("Overview")), (Tab::Threads, key("Threads")), (Tab::Modules, key("Modules")), (Tab::Handles, key("Handles")), (Tab::Network, key("Network"))];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Act { Min, Max, Close, Deep, Pause, End, Themes, Theme(usize), Filter, /** Empties the filter. */ Wipe, Sort(Table, Col), Edge(Table, Col), Slide(Table), Columns(Table), Toggle(Table, Col), Reset(Table), Pick(usize), EndAll, Priority(u32), Go(Page), Folder, Properties, Svc(usize), Serve(Do), User(u32), UserTwist(u32), Leave(bool), Past(usize), Span(Span), Group(Group), Row(Key), Twist(Key), Tab(Tab), Yes, No, Bar(usize), Shade, Page(Page), Dev(usize), Set(Set), Start(usize), StartTurn(Option<usize>), Run, Spikes, /** Something in a sheet. */ Item(usize), Link(u64), Eco(bool), Cores, Dump, /** What belongs to no program in the list. */ Rest }
+pub enum Act { Min, Max, Close, Deep, Pause, End, Themes, Theme(usize), Filter, /** Empties the filter. */ Wipe, Sort(Table, Col), Edge(Table, Col), Slide(Table), Columns(Table), Toggle(Table, Col), Reset(Table), Pick(usize), EndAll, Priority(u32), Go(Page), Folder, Properties, Svc(usize), Serve(Do), User(u32), UserTwist(u32), Leave(bool), Past(usize), Span(Span), Group(Group), Row(Key), Twist(Key), Tab(Tab), Yes, No, Bar(usize), Shade, Page(Page), Dev(usize), Set(Set), Start(usize), StartTurn(Option<usize>), Run, Spikes, /** Something in a sheet. */ Item(usize), Link(u64), Eco(bool), Cores, Dump, /** What belongs to no program in the list. */ Rest, /** What Saihai speaks. Nothing: as Windows. */ Lang(Option<words::Lang>) }
 
 pub enum After { Quit, Grow(bool), Command(u32), Title, Properties(String), Top(bool), /** The size of everything changed. */ Zoom }
 /// Stands for the inside of a dialog, where the other numbers are scroll bars.
@@ -73,10 +75,10 @@ pub struct Det {
     pub pending: bool,
 }
 pub struct Confirm { title: String, body: String, /** What the button says. */ verb: &'static str, what: What, yes: bool }
-const ENDED: &str = "That program has already ended.";
+const ENDED: &str = key("That program has already ended.");
 pub enum What { End(Vec<Key>, String), Admin, Serve(String, Do), /** A session: sign out, or only disconnect. */ Leave(u32, bool), /** Programs in the way of this file, as in End. */ EndLocks(Vec<Key>, String, String), /** Restart Windows Explorer. */ Explorer(Key), /** Open the folder a file is in. */ Show(String) }
 
-/// One entry in the inspector.
+/// One entry in the inspector. What `Bars` begins with is a key, the rest is as it is shown.
 enum It { Head(String), Say(Option<(&'static str, u32)>, String), Note(String), Figures, Graph, Kv(&'static str, String, bool), Two(String, String, String), Cores(Vec<f32>, Vec<bool>), Bars(Vec<f32>, u32, &'static str, String) }
 
 pub struct App {
@@ -93,9 +95,13 @@ pub struct App {
     pub names: HashMap<Key, Named>,
     pub workers: Option<Workers>,
     pub theme: usize,
+    /// The language that was chosen. Nothing: the one of Windows.
+    pub lang: Option<words::Lang>,
     pub deep: bool,
     pub paused: bool,
     pub grids: [Grid; 7],
+    /// How wide columns must be at least in a language, once measured.
+    broads: std::cell::RefCell<HashMap<(u8, u8, u8, u32), f32>>,
     /// How wide the page is, without the rail and the side panel.
     wide: i32,
     pull: Option<Pull>,
@@ -171,12 +177,7 @@ pub struct App {
     pub me: u32,
 }
 
-pub fn commas(n: u64) -> String {
-    let s = n.to_string();
-    let mut o = String::new();
-    for (i, c) in s.chars().enumerate() { if i > 0 && (s.len() - i) % 3 == 0 { o.push(','); } o.push(c); }
-    o
-}
+pub fn commas(n: u64) -> String { words::whole(n) }
 /// How much larger than usual everything can be, in percent.
 const ZOOMS: [u32; 6] = [100, 110, 125, 150, 175, 200];
 thread_local! { /** Whether a gigabyte and more is written as GB. Only the window's thread writes sizes. */ static GB: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
@@ -184,23 +185,24 @@ pub fn in_gb() -> bool { GB.get() }
 pub fn set_gb(on: bool) { GB.set(on); }
 pub fn size(b: u64) -> String {
     let m = b as f64 / 1048576.0;
-    if m >= 1024.0 && GB.get() { let g = m / 1024.0; return if g < 99.95 { format!("{g:.1} GB") } else { format!("{} GB", commas(g.round() as u64)) }; }
-    if m >= 99.95 { format!("{} MB", commas(m.round() as u64)) } else { format!("{m:.1} MB") }
+    if m >= 1024.0 && GB.get() { let g = m / 1024.0; return fill("{n} GB", &[("n", &if g < 99.95 { num(&format!("{g:.1}")) } else { commas(g.round() as u64) })]); }
+    fill("{n} MB", &[("n", &if m >= 99.95 { commas(m.round() as u64) } else { num(&format!("{m:.1}")) })])
 }
-fn pct(c: f32) -> String { if c < 0.05 { "0%".into() } else { format!("{c:.1}%") } }
-fn rate(b: f64) -> String { let m = b / 1048576.0; if m < 0.05 { "0 MB/s".into() } else { format!("{m:.1} MB/s") } }
-fn plural(n: usize, one: &str, many: &str) -> String { format!("{} {}", commas(n as u64), if n == 1 { one } else { many }) }
+fn pct(c: f32) -> String { percent(c as f64, (c >= 0.05) as usize) }
+fn rate(b: f64) -> String { let m = b / 1048576.0; fill("{n} MB/s", &[("n", &if m < 0.05 { "0".into() } else { num(&format!("{m:.1}")) })]) }
 pub fn ago(secs: i64) -> String {
-    let (n, u) = match secs { i64::MIN..=9 => return "just now".into(), 10..=59 => (secs, "second"), 60..=3599 => (secs / 60, "minute"), 3600..=86399 => (secs / 3600, "hour"), _ => (secs / 86400, "day") };
-    format!("{n} {u}{} ago", if n == 1 { "" } else { "s" })
+    let n = |per: i64| (secs / per) as usize;
+    match secs { i64::MIN..=9 => tr("just now").into(), 10..=59 => count("{n} seconds ago", n(1), &[]), 60..=3599 => count("{n} minutes ago", n(60), &[]), 3600..=86399 => count("{n} hours ago", n(3600), &[]), _ => count("{n} days ago", n(86400), &[]) }
 }
+/// As Task Manager calls the parts of its list.
+fn group_name(g: Group) -> &'static str { match g { Group::App => tr("Apps"), Group::Background => tr("Background||processes that have no window, a part of the list"), Group::Windows => tr("Windows||Windows' own processes, a part of the list") } }
 fn heat(v: f64, steps: [f64; 4]) -> usize { steps.iter().take_while(|s| v >= **s).count() }
 
 impl App {
     pub fn new(scale: f32) -> App {
         App {
             page: Page::Processes, set: Settings::default(), starts: Starts::default(), devs: vec![], dev: String::new(), cards: R::default(), body: R::default(),
-            cv: Canvas::new(scale), sys: Sys::default(), names: HashMap::new(), workers: None, theme: 0, deep: false, paused: false, grids: TABLES.map(Grid::new), wide: 0, pull: None, pop: None, svcs: Svcs::default(), users: Users::default(), past: History::default(), links: Links::default(), spikes: Default::default(), sheet: None, tip: None, zoom: 100, zoom_most: 200, top: false, tray: false, one: false, rest_at: 0, dress: Default::default(), gpu: None, net: Net::default(), exact: [false; 3], sel: None, filter: String::new(), caret: usize::MAX, filter_x: 0, blinks: 0, used: Instant::now(),
+            cv: Canvas::new(scale), sys: Sys::default(), names: HashMap::new(), workers: None, theme: 0, lang: None, deep: false, paused: false, grids: TABLES.map(Grid::new), broads: Default::default(), wide: 0, pull: None, pop: None, svcs: Svcs::default(), users: Users::default(), past: History::default(), links: Links::default(), spikes: Default::default(), sheet: None, tip: None, zoom: 100, zoom_most: 200, top: false, tray: false, one: false, rest_at: 0, dress: Default::default(), gpu: None, net: Net::default(), exact: [false; 3], sel: None, filter: String::new(), caret: usize::MAX, filter_x: 0, blinks: 0, used: Instant::now(),
             tab: Tab::Overview, det: Det::default(), open: HashSet::new(), shut: HashSet::new(), lines: vec![], tree: Tree { roots: vec![], kids: HashMap::new() }, order: HashMap::new(), hits: vec![], ring: None, spoken: vec![], totals: vec![], side_items: vec![], line: String::new(), empty: String::new(),
             mouse: (-1, -1), hot: None, press: None, moved: None, table: R::default(), follow: false, side: R::default(), scroll: [(0.0, 0.0, 0); 9], drag: None, smooth: true, confirm: None, menu: false, toast: None,
             after: vec![], maximized: false, focused: true, me: std::process::id(),
@@ -288,7 +290,7 @@ impl App {
         for (k, _) in &new { self.names.insert(*k, Named::default()); }
         if let (Some(w), false) = (&self.workers, new.is_empty()) { w.ask(Ask::Names(new, self.icon_px())); }
         if let Some(k) = self.sel {
-            if !self.sys.procs.contains_key(&k) { self.sel = None; if list { self.say("The selected process has ended.".into()); } }
+            if !self.sys.procs.contains_key(&k) { self.sel = None; if list { self.say(tr("The selected process has ended.").into()); } }
         }
         if self.page == Page::Services { self.load_services(); }
         if self.page == Page::Users { self.load_users(); }
@@ -324,6 +326,9 @@ impl App {
     pub fn new_scale(&mut self, s: f32) {
         if s == self.cv.scale { return; }
         self.cv.set_scale(s);
+        self.ask_names();
+    }
+    fn ask_names(&mut self) {
         let all = self.sys.procs.values().filter(|p| p.key.0 != 0).map(|p| (p.key, p.exe.clone())).collect();
         if let Some(w) = &self.workers { w.ask(Ask::Names(all, self.icon_px())); }
     }
@@ -580,13 +585,13 @@ impl App {
     /// Asks first when that reaches beyond one program, or into Windows itself.
     fn end_task(&mut self, whole: bool) {
         let Some(r) = self.target() else {
-            if self.page == Page::Links && self.link_at().is_some() { self.say(ENDED.into()); }
+            if self.page == Page::Links && self.link_at().is_some() { self.say(tr(ENDED).into()); }
             return;
         };
-        if self.page == Page::Links && self.workers.is_some() && gone(r.key) { return self.say(ENDED.into()); }
+        if self.page == Page::Links && self.workers.is_some() && gone(r.key) { return self.say(tr(ENDED).into()); }
         // The desktop and taskbar are part of it, so it comes straight back.
         if !whole && self.page != Page::Details && self.is_explorer(r.key) {
-            self.confirm = Some(Confirm { title: "Restart Windows Explorer?".into(), body: "The desktop and taskbar vanish and come back. Open folder windows close.".into(), verb: "Restart", what: What::Explorer(r.key), yes: false });
+            self.confirm = Some(Confirm { title: tr("Restart Windows Explorer?").into(), body: tr("The desktop and taskbar vanish and come back. Open folder windows close.").into(), verb: tr("Restart"), what: What::Explorer(r.key), yes: false });
             return;
         }
         let keys = if whole { self.tree.all(r.key) } else { self.reach(&r) };
@@ -596,16 +601,16 @@ impl App {
         let title = self.called(r.key);
         if r.group != Group::Windows && exes.len() == 1 && !(whole && keys.len() > 1) { return self.finish(&keys, title); }
         if keys.len() > 1 { return self.ask_end(keys, title, r.group == Group::Windows, None); }
-        let body = "Windows uses this. Ending it can make the PC unstable or sign you out.".to_string();
-        self.confirm = Some(Confirm { title: format!("End {title}?"), body, verb: "End task", what: What::End(keys, title), yes: false });
+        let body = tr("Windows uses this. Ending it can make the PC unstable or sign you out.").to_string();
+        self.confirm = Some(Confirm { title: fill("End {name}?||a program or process, as in End task", &[("name", &title)]), body, verb: tr("End task"), what: What::End(keys, title), yes: false });
     }
     fn finish(&mut self, keys: &[Key], title: String) {
         let (n, why) = end(keys);
         if n == 0 && why == Some(DENIED) && !crate::replace::elevated() {
-            self.confirm = Some(Confirm { title: "Restart as administrator?".into(), body: format!("{title} runs with more rights than Saihai, so only an administrator can end it. Windows will ask you."), verb: "Restart", what: What::Admin, yes: false });
+            self.confirm = Some(Confirm { title: tr("Restart as administrator?").into(), body: fill("{name} runs with more rights than Saihai, so only an administrator can end it. Windows will ask you.", &[("name", &title)]), verb: tr("Restart"), what: What::Admin, yes: false });
             return;
         }
-        self.say(match why { None => format!("Ended {title}."), Some(w) if n == 0 => format!("Could not end {title}. {w}"), Some(w) => format!("Ended {n} of {}. {w}", keys.len()) });
+        self.say(match why { None => fill("Ended {name}.", &[("name", &title)]), Some(w) => sentences(&[&if n == 0 { fill("Could not end {name}.", &[("name", &title)]) } else { fill("Ended {n} of {all}.||processes", &[("n", &n), ("all", &keys.len())]) }, tr(w)]) });
         self.sel = None;
         self.tick();
     }
@@ -615,7 +620,8 @@ impl App {
         let (Some(r), true) = (self.target().filter(|r| r.group != Group::Windows), self.workers.is_some()) else { return };
         let (name, keys) = (self.called(r.key), self.reach(&r));
         let n = keys.iter().filter(|k| set_eco(**k, on)).count();
-        self.say(if n == 0 { format!("{name} stays as it was. {DENIED}") } else if on { format!("{name} is in efficiency mode: it saves power and lets others go first.") } else { format!("{name} is out of efficiency mode.") });
+        let name: [(&str, &dyn std::fmt::Display); 1] = [("name", &name)];
+        self.say(if n == 0 { sentences(&[&fill("{name} stays as it was.", &name), tr(DENIED)]) } else if on { fill("{name} is in efficiency mode: it saves power and lets others go first.", &name) } else { fill("{name} is out of efficiency mode.", &name) });
         self.ask();
     }
     fn dump_it(&mut self) {
@@ -624,13 +630,13 @@ impl App {
         let Some(exe) = self.sys.procs.get(&k).map(|p| p.exe.clone()) else { return };
         let title = name.clone();
         w.later(move || Msg::Dumped(title, dump(k, &exe)));
-        self.say(format!("Writing a dump file of {name}…"));
+        self.say(fill("Writing a dump file of {name}…", &[("name", &name)]));
     }
     fn dumped(&mut self, name: String, r: Result<String, String>) {
         match r {
             Err(e) => self.say(e),
-            Ok(path) if self.busy() => self.say(format!("The dump file of {name} is ready: {path}")),
-            Ok(path) => { self.toast = None; self.confirm = Some(Confirm { title: format!("Dump file of {name}"), body: format!("It is in {path}. It holds everything the program had in memory, which can include passwords, so only give it to someone you trust."), verb: "Show it", what: What::Show(path), yes: false }); }
+            Ok(path) if self.busy() => self.say(fill("The dump file of {name} is ready: {path}", &[("name", &name), ("path", &path)])),
+            Ok(path) => { self.toast = None; self.confirm = Some(Confirm { title: fill("Dump file of {name}", &[("name", &name)]), body: fill("It is in {path}. It holds everything the program had in memory, which can include passwords, so only give it to someone you trust.", &[("path", &path)]), verb: tr("Show it"), what: What::Show(path), yes: false }); }
         }
     }
     /// Larger or smaller text and buttons, from the steps that fit this screen. Nothing means back to normal.
@@ -690,7 +696,7 @@ impl App {
             Act::Reset(t) => self.reset(t),
             Act::Pick(i) => self.pick(i),
             Act::EndAll => self.end_task(true),
-            Act::Priority(c) => if let Some(k) = self.sel { let name = table::PRIORITIES.iter().find(|p| p.0 == c).map_or("", |p| p.1); let s = if set_priority(k, c) { format!("{} now has {} priority.", self.called(k), name.to_lowercase()) } else { format!("Could not change its priority. {DENIED}") }; self.say(s); self.tick(); },
+            Act::Priority(c) => if let Some(k) = self.sel { let s = if set_priority(k, c) { fill(table::now_has(c), &[("name", &self.called(k))]) } else { sentences(&[tr("Could not change its priority."), tr(DENIED)]) }; self.say(s); self.tick(); },
             Act::Go(p) => self.go_to(p),
             Act::Folder => if let Some(f) = self.file() { show_file(&f) },
             Act::Properties => if let Some(f) = self.file() { self.after.push(After::Properties(f)) },
@@ -705,15 +711,16 @@ impl App {
             Act::Row(k) => self.select(k),
             Act::Twist(k) => self.twist(k),
             Act::Tab(t) => if self.tab != t { self.tab = t; self.scroll[1] = (0.0, 0.0, 0); self.inspect(); },
-            Act::Yes => if let Some(c) = self.confirm.take() { match c.what { What::Admin => self.restart_as_admin(), What::End(keys, name) => self.finish(&keys, name), What::EndLocks(keys, name, path) => { self.finish(&keys, name); if self.confirm.is_none() { self.open_locks(&path); } } What::Serve(name, what) => self.served(name, what), What::Leave(s, out) => self.left(s, out), What::Show(f) => show_file(&f), What::Explorer(k) => if let Some(w) = &self.workers { w.later(move || Msg::Did(crate::run::restart_explorer(k).map_or_else(|e| e, |_| "Windows Explorer was restarted.".into()))); } } },
+            Act::Yes => if let Some(c) = self.confirm.take() { match c.what { What::Admin => self.restart_as_admin(), What::End(keys, name) => self.finish(&keys, name), What::EndLocks(keys, name, path) => { self.finish(&keys, name); if self.confirm.is_none() { self.open_locks(&path); } } What::Serve(name, what) => self.served(name, what), What::Leave(s, out) => self.left(s, out), What::Show(f) => show_file(&f), What::Explorer(k) => if let Some(w) = &self.workers { w.later(move || Msg::Did(crate::run::restart_explorer(k).map_or_else(|e| e, |_| tr("Windows Explorer was restarted.").into()))); } } },
             Act::Run => self.open_run(),
             Act::Spikes => self.open_spikes(),
             Act::Item(i) => self.press_item(i),
             Act::Link(l) => self.pick_link(l),
             Act::Eco(on) => self.set_eco(on),
+            Act::Lang(l) => self.set_lang(l),
             Act::Cores => self.open_cores(),
             Act::Dump => self.dump_it(),
-            Act::Rest => self.say("Interrupts, programs that came and went within a second, and memory Windows uses or programs share.".into()),
+            Act::Rest => self.say(tr("Interrupts, programs that came and went within a second, and memory Windows uses or programs share.").into()),
             Act::No | Act::Shade => { self.confirm = None; self.menu = false; self.pop = None; self.sheet = None; }
             Act::Bar(i) => if let Some(s) = self.scroll.get(i) { self.drag = Some((i, self.mouse.1, s.0)); },
         }
@@ -938,17 +945,17 @@ impl App {
             for (i, c) in edges.iter().enumerate() { let d = d * i as i32; self.cv.round(f.inset(d), (rad - d).max(0), *c); }
         }
         self.cv.icon(ic::SEARCH, f.x + p8, f.y + (f.h - p14) / 2, p14, if on { t.ink } else { t.ink_muted });
-        let tr = R::new(f.x + p8 + p14 + p8, f.y, f.w - p14 * 2 - p8 * 4, f.h);
+        let cell = R::new(f.x + p8 + p14 + p8, f.y, f.w - p14 * 2 - p8 * 4, f.h);
         let (all, left) = (self.filter.clone(), self.filter.chars().take(self.filter_at()).collect::<String>());
         let at = self.cv.width(F::Body, &left);
         // Text wider than the box moves along with the line.
-        let off = (at + p(3.0) - tr.w).max(0);
-        self.filter_x = tr.x - off;
-        if all.is_empty() && !on { self.cv.text(F::Body, tr, t.ink_faint, "Type to filter"); } else {
+        let off = (at + p(3.0) - cell.w).max(0);
+        self.filter_x = cell.x - off;
+        if all.is_empty() && !on { self.cv.text(F::Body, cell, t.ink_faint, tr("Type to filter")); } else {
             let whole = self.cv.width(F::Body, &all) + p8;
-            let old = self.cv.clip(tr);
-            self.cv.text(F::Body, R::new(tr.x - off, tr.y, whole, tr.h), t.ink, &all);
-            if self.blink() { self.cv.fill(R::new(tr.x - off + at + 1, f.y + p(7.0), p(1.5).max(1), f.h - p(14.0)), t.accent); }
+            let old = self.cv.clip(cell);
+            self.cv.text(F::Body, R::new(cell.x - off, cell.y, whole, cell.h), t.ink, &all);
+            if self.blink() { self.cv.fill(R::new(cell.x - off + at + 1, f.y + p(7.0), p(1.5).max(1), f.h - p(14.0)), t.accent); }
             self.cv.unclip(old);
         }
         if !all.is_empty() {
@@ -958,13 +965,22 @@ impl App {
         }
     }
 
+    /// How much more room the words of the list's own bar take than in English.
+    fn stretch(&self) -> f32 {
+        if words::lang() == words::Lang::En { return 1.0; }
+        // The rest of the bar: icons, gaps, the keys and the switch.
+        let rest = 240.0 * self.cv.scale;
+        let all = |f: fn(&'static str) -> &'static str| [key("Deep"), key("Pause"), key("End task"), key("Spikes"), key("Run")].into_iter().map(|s| self.cv.width(F::Body, f(s))).sum::<i32>() as f32 + rest;
+        (all(tr) / all(|s| s)).max(1.0)
+    }
     /// A button; returns the x where it starts, so the next can sit to its left.
     fn button(&mut self, right: i32, y: i32, icon: &'static str, label: &str, key: &str, a: Act, on: bool) -> i32 {
         let t = self.th();
         let (p6, p10, p16, h) = (self.cv.px(6.0), self.cv.px(10.0), self.cv.px(16.0), self.cv.px(30.0));
         let whole = label;
         // A narrow list leaves room for the icons only.
-        let (label, key) = if self.wide < self.cv.px(450.0) { ("", "") } else if self.wide < self.cv.px(560.0) { (label, "") } else { (label, key) };
+        let (key, more) = (words::keys(key), self.stretch());
+        let (label, key) = if self.wide < self.cv.px(450.0 * more) { ("", "") } else if self.wide < self.cv.px(560.0 * more) { (label, "") } else { (label, &*key) };
         let (lw, kw) = (if label.is_empty() { 0 } else { p6 + self.cv.width(F::Body, label) }, if key.is_empty() { 0 } else { self.cv.width(F::Small, key) + p10 });
         let b = R::new(right - (p10 * 2 + p16 + lw + kw), y, p10 * 2 + p16 + lw + kw, h);
         let hot = on && self.hit(b, a);
@@ -998,7 +1014,7 @@ impl App {
         let p = move |v: f32| (v * k1).round() as i32;
         let (p4, p16) = (p(4.0), p(16.0));
         let left = if self.page == Page::Settings { r.right() } else { self.draw_commands(r) };
-        let name = perf_page::PAGES.iter().find(|p| p.0 == self.page).map_or("", |p| p.1);
+        let name = perf_page::PAGES.iter().find(|p| p.0 == self.page).map_or("", |p| tr(p.1));
         // Whole or not at all: the rail says it too.
         let room = left - r.x - p16 - p4;
         if self.cv.width(F::Title, name) <= room { self.cv.text(F::Title, R::new(r.x + p16, r.y, room, r.h), t.ink, name); }
@@ -1007,45 +1023,45 @@ impl App {
     fn draw_commands(&mut self, r: R) -> i32 {
         let k1 = self.cv.scale;
         let p = move |v: f32| (v * k1).round() as i32;
-        let (p4, sw, sh) = (p(4.0), p(34.0), p(18.0));
+        let (p4, sw, sh, more) = (p(4.0), p(34.0), p(18.0), self.stretch());
         let y = r.y + (r.h - p(30.0)) / 2;
         // The Deep switch sits at the end of the list's own bar, so it stays under the pointer when the window grows.
         let s = R::new(r.right() - p(12.0) - sw, r.y + (r.h - sh) / 2, sw, sh);
-        let x = self.button(s.x + p4, y, ic::DEEP, "Deep", "Ctrl+D", Act::Deep, true);
+        let x = self.button(s.x + p4, y, ic::DEEP, tr("Deep"), "Ctrl+D", Act::Deep, true);
         self.hit(s, Act::Deep);
         self.draw_switch(s, self.deep);
         if self.page == Page::Startup {
             let on = self.turn_label();
-            return self.button(x - p4, y, ic::STARTUP, if on == Some(false) { "Turn on" } else { "Turn off" }, "Enter", Act::StartTurn(None), on.is_some());
+            return self.button(x - p4, y, ic::STARTUP, if on == Some(false) { tr("Turn on") } else { tr("Turn off") }, "Enter", Act::StartTurn(None), on.is_some());
         }
         if self.page == Page::History { return self.draw_spans(x - p4, y); }
         if self.user().is_some() {
-            let x = self.button(x - p4, y, ic::LEAVE, "Sign out", "", Act::Leave(true), true);
-            return self.button(x - p4, y, ic::SCREEN, "Disconnect", "", Act::Leave(false), true);
+            let x = self.button(x - p4, y, ic::LEAVE, tr("Sign out"), "", Act::Leave(true), true);
+            return self.button(x - p4, y, ic::SCREEN, tr("Disconnect||a person's session"), "", Act::Leave(false), true);
         }
         if self.page == Page::Services {
             let up = self.svc().is_some_and(|s| s.running());
-            let x = self.button(x - p4, y, ic::RESTART, "Restart", "", Act::Serve(Do::Restart), self.can_serve(Do::Restart));
+            let x = self.button(x - p4, y, ic::RESTART, tr("Restart"), "", Act::Serve(Do::Restart), self.can_serve(Do::Restart));
             let what = if up { Do::Stop } else { Do::Start };
-            return self.button(x - p4, y, if up { ic::END } else { ic::PLAY }, if up { "Stop" } else { "Start" }, "", Act::Serve(what), self.can_serve(what));
+            return self.button(x - p4, y, if up { ic::END } else { ic::PLAY }, if up { tr("Stop||a service") } else { tr("Start||a service") }, "", Act::Serve(what), self.can_serve(what));
         }
-        let x = self.button(x - p4, y, if self.paused { ic::PLAY } else { ic::PAUSE }, if self.paused { "Resume" } else { "Pause" }, if r.w > p(700.0) { "Space" } else { "" }, Act::Pause, true);
+        let x = self.button(x - p4, y, if self.paused { ic::PLAY } else { ic::PAUSE }, if self.paused { tr("Resume") } else { tr("Pause") }, if r.w > p(700.0 * more) { "Space" } else { "" }, Act::Pause, true);
         let on = self.target().is_some();
-        let x = if self.inspects() { self.button(x - p4, y, ic::END, "End task", if r.w > p(700.0) { "Del" } else { "" }, Act::End, on) } else { x };
-        let room = r.w > p(840.0);
-        let x = self.button(x - p4, y, ic::SPIKE, if room { "Spikes" } else { "" }, "", Act::Spikes, true);
-        self.button(x - p4, y, ic::RUN, if room { "Run" } else { "" }, if room { "Alt+N" } else { "" }, Act::Run, true)
+        let x = if self.inspects() { self.button(x - p4, y, ic::END, tr("End task"), if r.w > p(700.0 * more) { "Del" } else { "" }, Act::End, on) } else { x };
+        let room = r.w > p(840.0 * more);
+        let x = self.button(x - p4, y, ic::SPIKE, if room { tr("Spikes") } else { "" }, "", Act::Spikes, true);
+        self.button(x - p4, y, ic::RUN, if room { tr("Run") } else { "" }, if room { "Alt+N" } else { "" }, Act::Run, true)
     }
 
     /// CPU, memory or GPU memory of the whole PC, as an amount or a percentage.
     fn total(&self, i: usize, exact: bool) -> String {
         let (s, g) = (&self.sys, self.gpu.as_ref().map(|g| g.memory).filter(|m| m.1 > 0));
         match i {
-            0 if exact => { let n = s.cpu * s.ncpu / 100.0; if s.ncpu < 100.0 { format!("{n:.1}/{}", s.ncpu) } else { format!("{n:.0}/{}", s.ncpu) } }
-            0 => format!("{:.0}%", s.cpu),
+            0 if exact => { let n = s.cpu * s.ncpu / 100.0; num(&if s.ncpu < 100.0 { format!("{n:.1}/{}", s.ncpu) } else { format!("{n:.0}/{}", s.ncpu) }) }
+            0 => percent(s.cpu as f64, 0),
             1 if exact => size(s.used),
-            1 => format!("{:.0}%", s.mem),
-            _ => g.map_or("–".into(), |m| if exact { size(m.0) } else { format!("{:.0}%", m.0 as f64 * 100.0 / m.1 as f64) }),
+            1 => percent(s.mem as f64, 0),
+            _ => g.map_or("–".into(), |m| if exact { size(m.0) } else { percent(m.0 as f64 * 100.0 / m.1 as f64, 0) }),
         }
     }
     fn draw_header(&mut self, r: R) {
@@ -1058,7 +1074,7 @@ impl App {
             Col::Mem => totals[1].clone(),
             Col::Io => rate(io),
             Col::Net | Col::Down | Col::Up => net.map_or("–".into(), |n| mbps(match c { Col::Down => n.0, Col::Up => n.1, _ => n.0 + n.1 })),
-            Col::Gpu => gpu.map_or("–".into(), |g| format!("{g:.0}%")),
+            Col::Gpu => gpu.map_or("–".into(), |g| percent(g as f64, 0)),
             Col::GpuMem => totals[2].clone(),
             _ => String::new(),
         });
@@ -1078,7 +1094,7 @@ impl App {
             y += h;
         }
         if lines.is_empty() && self.sys.samples > 0 {
-            let s = if self.page == Page::Users && !self.users.loaded { "Looking…".into() } else { format!("No process matches “{}”. Esc clears the filter.", self.filter) };
+            let s = if self.page == Page::Users && !self.users.loaded { tr("Looking…").into() } else { fill("No process matches “{filter}”. Esc clears the filter.", &[("filter", &self.filter)]) };
             self.draw_empty(v, s);
         }
         self.lines = lines;
@@ -1097,16 +1113,16 @@ impl App {
         let clipped = r.and(self.table);
         let hot = self.hit(clipped, Act::Group(g));
         let shut = self.shut.contains(&g) && self.filter.is_empty();
-        let name = match g { Group::App => "Apps", Group::Background => "Background", Group::Windows => "Windows" };
-        let tr = R::new(r.x + p16, r.y + self.cv.px(4.0), r.w - p16 * 2, r.h - self.cv.px(4.0));
-        let w = self.cv.text(F::Bold, tr, t.accent_ink, name) + tr.x + self.cv.px(8.0);
-        let w = w + self.cv.text(F::Body, R::new(w, tr.y, p16 * 4, tr.h), t.ink_muted, &n.to_string());
-        if hot || shut { self.cv.icon(if shut { ic::RIGHT } else { ic::DOWN }, w + self.cv.px(6.0), tr.y + (tr.h - p12) / 2, p12, t.ink_muted); }
+        let name = group_name(g);
+        let cell = R::new(r.x + p16, r.y + self.cv.px(4.0), r.w - p16 * 2, r.h - self.cv.px(4.0));
+        let w = self.cv.text(F::Bold, cell, t.accent_ink, name) + cell.x + self.cv.px(8.0);
+        let w = w + self.cv.text(F::Body, R::new(w, cell.y, p16 * 4, cell.h), t.ink_muted, &commas(n as u64));
+        if hot || shut { self.cv.icon(if shut { ic::RIGHT } else { ic::DOWN }, w + self.cv.px(6.0), cell.y + (cell.h - p12) / 2, p12, t.ink_muted); }
     }
     fn draw_rest(&mut self, r: R) {
         let (t, p16, p4) = (self.th(), self.cv.px(16.0), self.cv.px(4.0));
         let hot = self.hit(r.and(self.table), Act::Rest);
-        self.cv.text(F::Bold, R::new(r.x + p16, r.y + p4, r.w - p16 * 2, r.h - p4), if hot { t.ink } else { t.ink_muted }, "Everything else");
+        self.cv.text(F::Bold, R::new(r.x + p16, r.y + p4, r.w - p16 * 2, r.h - p4), if hot { t.ink } else { t.ink_muted }, tr("Everything else"));
     }
     /// The figures of a whole group, in the columns where adding up means something.
     fn draw_sums(&mut self, r: R, row: &Row, rest: bool) {
@@ -1176,7 +1192,8 @@ impl App {
     fn draw_tile(&mut self, icon: Option<Arc<Icon>>, title: &str, x: i32, y: i32, s: i32) {
         let t = self.th();
         if let Some(i) = icon { return self.cv.image(&i, x + (s - i.size) / 2, y + (s - i.size) / 2); }
-        let c = title.trim_start_matches("Service Host: ").chars().next().unwrap_or(' ').to_uppercase().to_string();
+        let host = fill("Service Host: {service}", &[("service", &"")]);
+        let c = title.trim_start_matches(&*host).chars().next().unwrap_or(' ').to_uppercase().to_string();
         let rad = self.rad(4.0);
         self.cv.boxed(R::new(x, y, s, s), rad, t.surface_raised, t.line);
         self.cv.text_c(F::Over, R::new(x, y, s, s), t.ink_muted, &c);
@@ -1199,28 +1216,28 @@ impl App {
         self.cv.fill(R::new(r.x, r.y, r.w, 1), t.line);
         // With its helper, if one is running.
         let mine = self.sys.procs.values().filter(|p| p.key.0 == self.me || p.ppid == self.me && p.exe.eq_ignore_ascii_case("saihai.exe")).fold(None, |a: Option<(f32, u64)>, p| { let a = a.unwrap_or_default(); Some((a.0 + p.cpu, a.1 + p.mem)) });
-        let own = mine.map_or(String::new(), |m| format!("Saihai itself: {}, {}", pct(m.0), size(m.1)));
-        let name = format!("Theme: {}", t.name);
+        let own = mine.map_or(String::new(), |m| fill("Saihai itself: {cpu}, {memory}", &[("cpu", &pct(m.0)), ("memory", &size(m.1))]));
+        let name = fill("Theme: {name}", &[("name", &t.name)]);
         let w = self.cv.width(F::Small, &name);
         let b = R::new(r.right() - w - p16 * 2, r.y + 1, w + p16 * 2, r.h - 1);
         let hot = self.hit(b, Act::Themes);
         if hot { self.cv.fill(b, t.surface_raised); }
         self.cv.text_c(F::Small, b, t.ink, &name);
-        let ow = self.cv.text_r(F::Small, R::new(b.x - self.cv.px(260.0), r.y, self.cv.px(252.0), r.h), t.ink_muted, &own);
+        let ow = self.cv.text_r(F::Small, R::new(b.x - self.cv.px(348.0), r.y, self.cv.px(340.0), r.h), t.ink_muted, &own);
         let l = R::new(p16, r.y, b.x - ow - p16 * 3, r.h);
         match &self.toast {
             Some((s, _)) => { let s = s.clone(); self.cv.text(F::Small, l, t.accent_ink, &s); }
             None => {
                 let threads: u32 = self.sys.procs.values().filter(|p| p.key.0 != 0).map(|p| p.threads).sum();
                 let n = self.sys.procs.len().saturating_sub(1);
-                let mut s = plural(n, "process", "processes");
-                if self.deep { s += &format!(", {}", plural(threads as usize, "thread", "threads")); }
+                let mut s = count("{n} processes", n, &[]);
+                if self.deep { s = words::list(&[s, count("{n} threads", threads as usize, &[])]); }
                 if self.page == Page::Services { s = self.services_line(); }
-                if self.page == Page::Users { s = format!("{}, {s}", self.users_line()); }
+                if self.page == Page::Users { s = words::list(&[self.users_line(), s]); }
                 if self.page == Page::History { s = self.history_line(); }
                 if self.page == Page::Links { s = self.links_line(); }
-                if self.page == Page::Startup && self.starts.blind() { s = "Impact is only shown to an administrator. Settings can restart Saihai as one.".into(); }
-                if self.paused { s += ". Paused: Space resumes."; }
+                if self.page == Page::Startup && self.starts.blind() { s = tr("Impact is only shown to an administrator. Settings can restart Saihai as one.").into(); }
+                if self.paused { s = fill("{all}. Paused: Space resumes.||all: what the line says otherwise, like 210 processes", &[("all", &s.trim_end_matches(['.', '。']))]); }
                 self.cv.text(F::Small, l, t.ink_muted, &s);
                 self.line = s;
             }
@@ -1259,16 +1276,19 @@ impl App {
         self.cv.dim(0, 140);
         let (p20, p8, lh, bh) = (self.cv.px(20.0), self.cv.px(8.0), self.cv.px(19.0), self.cv.px(32.0));
         let w = self.cv.px(420.0).min(f.w - p20 * 2);
-        let text = self.cv.wrap(F::Body, &body, w - p20 * 2, 8);
-        let h = p20 * 2 + self.cv.px(28.0) + lh * text.len() as i32 + p20 + bh;
+        let text = self.cv.wrap(F::Body, &body, w - p20 * 2, 14);
+        // A long name takes a second line rather than lose its end: it says what goes.
+        let (title, tl) = (self.cv.wrap(F::Title, &title, w - p20 * 2, 2), self.cv.px(24.0));
+        let more = tl * (title.len() as i32 - 1).max(0);
+        let h = p20 * 2 + self.cv.px(28.0) + more + lh * text.len() as i32 + p20 + bh;
         let b = R::new((f.w - w) / 2, (f.h - h) / 2, w, h);
         let (rad, small) = (self.rad(10.0), self.rad(6.0));
         self.hit(b, Act::Bar(DIALOG)); // a click inside the dialog does not close it
         self.cv.boxed(b, rad, t.surface, t.line_strong);
-        self.cv.text(F::Title, R::new(b.x + p20, b.y + p20, w - p20 * 2, self.cv.px(22.0)), t.ink, &title);
-        for (i, l) in text.iter().enumerate() { self.cv.text(F::Body, R::new(b.x + p20, b.y + p20 + self.cv.px(30.0) + i as i32 * lh, w - p20 * 2, lh), t.ink_muted, l); }
+        for (i, l) in title.iter().enumerate() { self.cv.text(F::Title, R::new(b.x + p20, b.y + p20 + i as i32 * tl, w - p20 * 2, self.cv.px(22.0)), t.ink, l); }
+        for (i, l) in text.iter().enumerate() { self.cv.text(F::Body, R::new(b.x + p20, b.y + p20 + self.cv.px(30.0) + more + i as i32 * lh, w - p20 * 2, lh), t.ink_muted, l); }
         let mut x = b.right() - p20;
-        for (a, s, fill, ink, on) in [if mild { (Act::Yes, verb, t.accent, t.on_accent, yes) } else { (Act::Yes, verb, t.danger_fill, t.on_danger, yes) }, (Act::No, "Cancel", t.surface_raised, t.ink, !yes)] {
+        for (a, s, fill, ink, on) in [if mild { (Act::Yes, verb, t.accent, t.on_accent, yes) } else { (Act::Yes, verb, t.danger_fill, t.on_danger, yes) }, (Act::No, tr("Cancel"), t.surface_raised, t.ink, !yes)] {
             let bw = self.cv.width(F::Bold, s) + p20 * 2;
             x -= bw;
             let r = R::new(x, b.bottom() - p20 - bh, bw, bh);
@@ -1287,19 +1307,20 @@ impl App {
     fn draw_hint(&mut self, r: R, what: &str, why: &str) {
         let t = self.th();
         let (p16, p20, p22) = (self.cv.px(16.0), self.cv.px(20.0), self.cv.px(22.0));
-        for (i, (f, c, s)) in [(F::Bold, t.ink, what), (F::Body, t.ink_muted, why)].into_iter().enumerate() {
-            self.cv.text_c(f, R::new(r.x + p16, r.y + r.h / 3 + i as i32 * p22, r.w - p16 * 2, p20), c, s);
+        let mut y = r.y + r.h / 3;
+        for (f, c, s) in [(F::Bold, t.ink, what), (F::Body, t.ink_muted, why)] {
+            for l in self.cv.wrap(f, s, r.w - p16 * 2, 4) { self.cv.text_c(f, R::new(r.x + p16, y, r.w - p16 * 2, p20), c, &l); y += p22; }
         }
-        self.side_items = vec![It::Say(None, format!("{what} {why}"))];
+        self.side_items = vec![It::Say(None, sentences(&[what, why]))];
     }
     fn say_signed(&self, s: Option<&Signed>) -> It {
         let t = self.th();
         match s {
-            None => It::Say(Some((ic::SHIELD_CHECK, t.ink_faint)), "Checking the signature…".into()),
-            Some(Signed::By(n)) => It::Say(Some((ic::SHIELD_CHECK, t.ok)), format!("Signed by {}.", n.trim_end_matches('.'))),
-            Some(Signed::Bad(n)) => It::Say(Some((ic::WARN, t.danger)), format!("Claims to be signed by {n}, but the signature does not check out.")),
-            Some(Signed::No) => It::Say(Some((ic::WARN, t.warn)), "Not signed, so nothing proves who made it.".into()),
-            Some(Signed::Unknown) => It::Say(Some((ic::SHIELD_CHECK, t.ink_faint)), "The signature could not be checked.".into()),
+            None => It::Say(Some((ic::SHIELD_CHECK, t.ink_faint)), tr("Checking the signature…").into()),
+            Some(Signed::By(n)) => It::Say(Some((ic::SHIELD_CHECK, t.ok)), fill("Signed by {name}.", &[("name", &n.trim_end_matches('.'))])),
+            Some(Signed::Bad(n)) => It::Say(Some((ic::WARN, t.danger)), fill("Claims to be signed by {name}, but the signature does not check out.", &[("name", n)])),
+            Some(Signed::No) => It::Say(Some((ic::WARN, t.warn)), tr("Not signed, so nothing proves who made it.").into()),
+            Some(Signed::Unknown) => It::Say(Some((ic::SHIELD_CHECK, t.ink_faint)), tr("The signature could not be checked.").into()),
         }
     }
     fn draw_inspector(&mut self, r: R) {
@@ -1309,7 +1330,7 @@ impl App {
         let (p16, p20) = (p(16.0), p(20.0));
         self.cv.fill(r, t.bg);
         self.cv.fill(R::new(r.x, r.y, 1, r.h), t.line);
-        let Some(k) = self.sel else { return self.draw_hint(r, "Pick a process on the left", "to see what it is, who made it and what it is using.") };
+        let Some(k) = self.sel else { return self.draw_hint(r, tr("Pick a process on the left"), tr("to see what it is, who made it and what it is using.||goes on from Pick a process on the left, or is a sentence of its own")) };
         let tile = p(32.0);
         let rad = self.rad(8.0);
         self.cv.boxed(R::new(r.x + p16, r.y + p(10.0), tile, tile), rad, t.surface_raised, t.line);
@@ -1318,15 +1339,15 @@ impl App {
         let x = r.x + p16 + tile + p(12.0);
         let (title, exe) = (self.title(k), self.sys.procs.get(&k).map_or(String::new(), |p| p.exe.clone()));
         self.cv.text(F::Title, R::new(x, r.y + p(6.0), r.right() - x - p16, p(22.0)), t.ink, &title);
-        self.cv.text(F::Small, R::new(x, r.y + p(28.0), r.right() - x - p16, p(18.0)), t.ink_muted, &format!("{exe} · PID {}", k.0));
+        self.cv.text(F::Small, R::new(x, r.y + p(28.0), r.right() - x - p16, p(18.0)), t.ink_muted, &fill("{exe} · PID {id}", &[("exe", &exe), ("id", &k.0)]));
         let (mut x, y, h) = (r.x + p16, r.y + p(60.0), p(34.0));
         // A narrow panel brings them closer together, then makes them smaller.
-        let (room, all) = (r.w - p16 * 2, TABS.iter().map(|t| self.cv.width(F::Bold, t.1)).sum::<i32>());
+        let (room, all) = (r.w - p16 * 2, TABS.iter().map(|t| self.cv.width(F::Bold, tr(t.1))).sum::<i32>());
         let (bold, body) = if all + p(10.0) * 4 > room { (F::Small, F::Small) } else { (F::Bold, F::Body) };
-        let all = if bold == F::Small { TABS.iter().map(|t| self.cv.width(F::Small, t.1)).sum::<i32>() } else { all };
+        let all = if bold == F::Small { TABS.iter().map(|t| self.cv.width(F::Small, tr(t.1))).sum::<i32>() } else { all };
         let gap = ((room - all) / 4).clamp(p(4.0), p20);
         for (tab, name) in TABS {
-            let on = self.tab == tab;
+            let (name, on) = (tr(name), self.tab == tab);
             let w = self.cv.width(if on { bold } else { body }, name);
             let hot = self.hit(R::new(x - (gap - 1) / 2, y, w + (gap - 1) / 2 * 2, h), Act::Tab(tab));
             self.cv.text(if on { bold } else { body }, R::new(x, y, w + 2, h), if on || hot { t.ink } else { t.ink_muted }, name);
@@ -1344,8 +1365,10 @@ impl App {
         let v = self.side;
         let k1 = self.cv.scale;
         let p = move |v: f32| (v * k1).round() as i32;
-        let (p8, p16, lh, kv) = (p(8.0), p(16.0), p(19.0), p(96.0));
+        let (p8, p16, lh) = (p(8.0), p(16.0), p(19.0));
         let (x, w) = (v.x + p16, v.w - p16 * 2);
+        // As wide as the longest name in it.
+        let kv = items.iter().filter_map(|i| match i { It::Kv(l, ..) => Some(self.cv.width(F::Body, l) + p(10.0)), _ => None }).max().unwrap_or(0).min(w * 45 / 100).max(p(96.0));
         let top = v.y - self.scroll[1].0 as i32;
         let mut y = top + p8;
         let old = self.cv.clip(v);
@@ -1361,7 +1384,7 @@ impl App {
                 It::Note(s) => { for l in self.cv.wrap(F::Body, s, w, 30) { self.cv.text(F::Body, R::new(x, y + p(4.0), w, lh), t.ink_muted, &l); y += lh; } y += p8; }
                 It::Figures => {
                     let Some(pr) = self.sys.procs.get(&k) else { continue };
-                    let f = [("CPU", if self.sys.samples < 2 { "–".into() } else { pct(pr.cpu) }), ("Memory", size(pr.mem)), ("Threads", commas(pr.threads as u64)), ("Handles", commas(pr.handles as u64))];
+                    let f = [(tr("CPU"), if self.sys.samples < 2 { "–".into() } else { pct(pr.cpu) }), (tr("Memory"), size(pr.mem)), (tr("Threads"), commas(pr.threads as u64)), (tr("Handles"), commas(pr.handles as u64))];
                     let mut fx = x;
                     for (i, (l, s)) in f.iter().enumerate() {
                         let fw = w * [22, 34, 20, 24][i] / 100;
@@ -1380,8 +1403,8 @@ impl App {
                     self.well(g, rad);
                     for i in 1..4 { self.cv.fill(R::new(g.x + 1, g.y + g.h * i / 4, g.w - 2, 1), t.graph_grid); }
                     self.cv.graph(g.inset(p(1.0).max(1)), &hist, 60, max, t.cpu, true, self.glow());
-                    self.cv.text(F::Small, R::new(g.x, g.bottom() + p(2.0), g.w, p(16.0)), t.ink_muted, "CPU, last minute");
-                    self.cv.text_r(F::Small, R::new(g.x, g.bottom() + p(2.0), g.w, p(16.0)), t.ink_muted, &format!("top of graph: {max:.0}%"));
+                    let tw = self.cv.text_r(F::Small, R::new(g.x, g.bottom() + p(2.0), g.w, p(16.0)), t.ink_muted, &fill("top of graph: {n}", &[("n", &percent(max as f64, 0))]));
+                    self.cv.text(F::Small, R::new(g.x, g.bottom() + p(2.0), g.w - tw - p8, p(16.0)), t.ink_muted, tr("CPU, last minute"));
                     y += p(96.0);
                 }
                 It::Bars(n, tone, from, sum) => y += self.draw_bars(x, y, w, n, *tone, from, sum),
@@ -1413,8 +1436,8 @@ impl App {
     fn items(&self, k: Key) -> Vec<It> {
         let t = self.th();
         let d = &self.det;
-        let wait = || vec![It::Note("Looking…".into())];
-        let denied = |what: &str| vec![It::Note(format!("Windows only shows the {what} of this process to an administrator."))];
+        let wait = || vec![It::Note(tr("Looking…").into())];
+        let denied = |what: &str| vec![It::Note(what.into())];
         if d.key != k { return wait(); }
         let mut v = vec![];
         match self.tab {
@@ -1422,35 +1445,39 @@ impl App {
                 let Some(pr) = self.sys.procs.get(&k) else { return v };
                 let when = ago((now() - k.1) / 10_000_000);
                 v.push(It::Say(None, match self.sys.parent(pr, &self.sys.by_pid()) {
-                    Some(q) => format!("Started {when} by {}.", self.sys.procs[&q].exe),
-                    None => format!("Started {when}. The program that started it has closed."),
+                    Some(q) => fill("Started {when} by {program}.", &[("when", &when), ("program", &self.sys.procs[&q].exe)]),
+                    None => fill("Started {when}. The program that started it has closed.", &[("when", &when)]),
                 }));
-                let Some(f) = &d.facts else { v.push(It::Note("Looking…".into())); v.push(It::Figures); v.push(It::Graph); return v };
-                let rights = match f.elevated { Some(true) => ", with administrator rights", Some(false) => ", without administrator rights", None => "" };
-                let who = if f.user.is_empty() { "Windows only says who runs it to an administrator.".into() } else if f.user.eq_ignore_ascii_case(&std::env::var("USERNAME").unwrap_or_default()) { format!("Runs as you{rights}.") } else { format!("Runs as {}{rights}.", f.user) };
-                v.push(It::Say(None, who));
+                let Some(f) = &d.facts else { v.push(It::Note(tr("Looking…").into())); v.push(It::Figures); v.push(It::Graph); return v };
+                let me = f.user.eq_ignore_ascii_case(&std::env::var("USERNAME").unwrap_or_default());
+                let who = match f.elevated {
+                    _ if f.user.is_empty() => key("Windows only says who runs it to an administrator."),
+                    Some(true) if me => key("Runs as you, with administrator rights."), Some(false) if me => key("Runs as you, without administrator rights."), None if me => key("Runs as you."),
+                    Some(true) => key("Runs as {user}, with administrator rights."), Some(false) => key("Runs as {user}, without administrator rights."), None => key("Runs as {user}."),
+                };
+                v.push(It::Say(None, fill(who, &[("user", &f.user)])));
                 v.push(self.say_signed(d.signed.as_ref()));
                 match pr.status {
-                    Status::Hung => v.push(It::Say(Some((ic::WARN, t.danger)), "Not responding: its window has stopped answering Windows.".into())),
-                    Status::Suspended => v.push(It::Say(None, "Suspended: Windows has paused it to save power.".into())),
+                    Status::Hung => v.push(It::Say(Some((ic::WARN, t.danger)), tr("Not responding: its window has stopped answering Windows.").into())),
+                    Status::Suspended => v.push(It::Say(None, tr("Suspended: Windows has paused it to save power.").into())),
                     Status::None => {}
                 }
-                if f.eco { v.push(It::Say(None, "In efficiency mode: it saves power and lets others go first.".into())); }
+                if f.eco { v.push(It::Say(None, tr("In efficiency mode: it saves power and lets others go first.").into())); }
                 v.push(It::Figures);
                 v.push(It::Graph);
                 if let Some(r) = self.row().filter(|r| r.kids > 0 && !r.open) {
-                    v.push(It::Note(format!("These figures are for this process alone. Its row in the list adds the {} inside it.", plural(r.kids, "process", "processes"))));
+                    v.push(It::Note(count("These figures are for this process alone. Its row in the list adds the {n} processes inside it.", r.kids, &[])));
                 }
                 let services = self.names.get(&k).map_or(&[][..], |n| &n.services);
-                if !services.is_empty() { v.push(It::Head("Services it runs".into())); v.extend(services.iter().map(|s| It::Say(None, s.clone()))); }
-                v.push(It::Head("File".into()));
+                if !services.is_empty() { v.push(It::Head(tr("Services it runs").into())); v.extend(services.iter().map(|s| It::Say(None, s.clone()))); }
+                v.push(It::Head(tr("File").into()));
                 let mut kv = |l, s: &str, code| if !s.is_empty() { v.push(It::Kv(l, s.to_string(), code)) };
-                kv("Made by", &f.file.company, false);
-                kv("Version", &f.file.version, false);
-                kv("Type", f.arch, false);
-                kv("Trust level", f.integrity, false);
-                kv("Location", &f.path, true);
-                kv("Started with", &f.cmd, true);
+                kv(tr("Made by"), &f.file.company, false);
+                kv(tr("Version"), &f.file.version, false);
+                kv(tr("Type"), tr(f.arch), false);
+                kv(tr("Trust level"), tr(f.integrity), false);
+                kv(tr("Location"), &f.path, true);
+                kv(tr("Started with||the command line"), &f.cmd, true);
             }
             Tab::Threads => {
                 let Some(names) = &d.threads else { return wait() };
@@ -1458,54 +1485,54 @@ impl App {
                 all.sort_by(|a, b| b.cpu.total_cmp(&a.cpu).then(a.tid.cmp(&b.tid)));
                 let busy = all.iter().filter(|t| t.cpu >= 0.005).count();
                 for (i, t) in all.iter().enumerate() {
-                    if i == 0 && busy > 0 { v.push(It::Head(format!("Busy ({busy})"))); }
-                    if i == busy { v.push(It::Head(format!("Idle ({})", all.len() - busy))); }
-                    let (name, start) = names.get(&t.tid).map_or(("", ""), |n| (&n.0, &n.1));
-                    let title = if !name.is_empty() { name.to_string() } else if !start.is_empty() { format!("Started in {start}") } else { "Thread".into() };
-                    let sub = format!("{}{} · ID {}", thread_state(t.state, t.wait), if name.is_empty() || start.is_empty() { String::new() } else { format!(" · {start}") }, t.tid);
-                    v.push(It::Two(title, sub, if t.cpu >= 0.005 { format!("{:.2}%", t.cpu) } else { String::new() }));
+                    if i == 0 && busy > 0 { v.push(It::Head(fill("Busy ({n})", &[("n", &commas(busy as u64))]))); }
+                    if i == busy { v.push(It::Head(fill("Idle ({n})", &[("n", &commas((all.len() - busy) as u64))]))); }
+                    let (name, start) = names.get(&t.tid).map_or(("", ""), |n| (n.0.as_str(), n.1.as_str()));
+                    let title = if !name.is_empty() { name.to_string() } else if !start.is_empty() { fill("Started in {module}", &[("module", &start)]) } else { tr("Thread").into() };
+                    let sub = format!("{}{} · {}", tr(thread_state(t.state, t.wait)), if name.is_empty() || start.is_empty() { String::new() } else { format!(" · {start}") }, fill("ID {id}||a thread's number", &[("id", &t.tid)]));
+                    v.push(It::Two(title, sub, if t.cpu >= 0.005 { percent(t.cpu as f64, 2) } else { String::new() }));
                 }
             }
             Tab::Modules => {
                 let Some(m) = &d.modules else { return wait() };
-                let Some(m) = m else { return denied("modules") };
-                for (win, name) in [(false, "From the app and others"), (true, "From Windows")] {
+                let Some(m) = m else { return denied(tr("Windows only shows the modules of this process to an administrator.")) };
+                for (win, name) in [(false, key("From the app and others ({n})")), (true, key("From Windows ({n})"))] {
                     let n = m.iter().filter(|m| m.windows == win).count();
                     if n == 0 { continue; }
-                    v.push(It::Head(format!("{name} ({n})")));
+                    v.push(It::Head(fill(name, &[("n", &commas(n as u64))])));
                     v.extend(m.iter().filter(|m| m.windows == win).map(|m| It::Two(m.name.clone(), m.dir.clone(), size(m.size as u64))));
                 }
             }
             Tab::Handles => {
                 let Some(h) = &d.handles else { return wait() };
-                let Some((h, unnamed)) = h else { return denied("handles") };
+                let Some((h, unnamed)) = h else { return denied(tr("Windows only shows the handles of this process to an administrator.")) };
                 for kind in KINDS {
                     let n = h.iter().filter(|o| o.kind == *kind).count();
                     if n == 0 { continue; }
-                    v.push(It::Head(format!("{kind} ({})", commas(n as u64))));
-                    v.extend(h.iter().filter(|o| o.kind == *kind).map(|o| It::Two(o.name.clone(), o.dir.clone(), String::new())));
+                    v.push(It::Head(fill("{kind} ({n})", &[("kind", &tr(kind)), ("n", &commas(n as u64))])));
+                    v.extend(h.iter().filter(|o| o.kind == *kind).map(|o| It::Two(o.name.clone(), if *kind == KINDS[3] { word(&o.dir).into() } else { o.dir.clone() }, String::new())));
                 }
-                if *unnamed > 0 { v.push(It::Note(format!("{} more have no name, so there is nothing to show for them.", commas(*unnamed as u64)))); }
+                if *unnamed > 0 { v.push(It::Note(count("{n} more have no name, so there is nothing to show for them.||handles", *unnamed, &[]))); }
             }
             Tab::Network => {
                 v.extend(self.net.says(k, &self.sys));
-                if let Some(r) = self.row().filter(|r| r.kids > 0 && !r.open && !v.is_empty()) { v.push(It::Note(format!("This is for this process alone. Its row in the list adds the {} inside it.", plural(r.kids, "process", "processes")))); }
+                if let Some(r) = self.row().filter(|r| r.kids > 0 && !r.open && !v.is_empty()) { v.push(It::Note(count("This is for this process alone. Its row in the list adds the {n} processes inside it.", r.kids, &[]))); }
                 let Some(c) = &d.network else { return wait() };
                 if c.is_empty() {
-                    let inside = self.row().filter(|r| r.kids > 0).map_or(String::new(), |r| format!(" The {} inside it may: open its row and pick one.", plural(r.kids, "process", "processes")));
-                    v.push(It::Note(format!("This process has no network connections.{inside}")));
+                    let inside = self.row().filter(|r| r.kids > 0).map_or(String::new(), |r| count("The {n} processes inside it may: open its row and pick one.||may have network connections", r.kids, &[]));
+                    v.push(It::Note(sentences(&[tr("This process has no network connections."), &inside])));
                     return v;
                 }
-                for (listen, name) in [(false, "Connections"), (true, "Waiting for connections")] {
+                for (listen, name) in [(false, key("Connections ({n})")), (true, key("Waiting for connections ({n})"))] {
                     let n = c.iter().filter(|c| (c.state == "Listening") == listen).count();
                     if n == 0 { continue; }
-                    v.push(It::Head(format!("{name} ({n})")));
+                    v.push(It::Head(fill(name, &[("n", &commas(n as u64))])));
                     for c in c.iter().filter(|c| (c.state == "Listening") == listen) {
                         let kind = if c.udp { "UDP" } else { "TCP" };
                         let (host, port) = c.local.rsplit_once(':').unwrap_or((&c.local, ""));
-                        v.push(if !listen { It::Two(c.remote.clone(), format!("{} · {kind} · from port {port}", c.state), String::new()) } else {
-                            let from = if host.starts_with("127.") || host == "[::1]" { "this PC only".into() } else if host == "0.0.0.0" || host == "[::]" { "any address".into() } else { format!("on {host}") };
-                            It::Two(format!("Port {port}"), format!("{kind} · {from}"), String::new())
+                        v.push(if !listen { It::Two(c.remote.clone(), format!("{} · {kind} · {}", tr(c.state), fill("from port {port}", &[("port", &port)])), String::new()) } else {
+                            let from = if host.starts_with("127.") || host == "[::1]" { tr("this PC only").into() } else if host == "0.0.0.0" || host == "[::]" { tr("any address").into() } else { fill("on {host}||an address", &[("host", &host)]) };
+                            It::Two(fill("Port {port}", &[("port", &port)]), format!("{kind} · {from}"), String::new())
                         });
                     }
                 }

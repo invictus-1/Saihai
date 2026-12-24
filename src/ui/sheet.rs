@@ -23,26 +23,26 @@ pub(super) enum Kind {
 enum Bit { Text, Tick(String, bool), Press(String, bool), Line(usize) }
 
 impl Sheet {
-    fn title(&self) -> String { match &self.kind { Kind::Run { .. } => "Run new task".into(), Kind::Cores { name, .. } => format!("Processors for {name}"), Kind::Spikes { .. } => "What just spiked".into(), Kind::Locks(l) => l.title(), Kind::End(e) => e.title() } }
+    fn title(&self) -> String { match &self.kind { Kind::Run { .. } => tr("Run new task").into(), Kind::Cores { name, .. } => fill("Processors for {name}", &[("name", name)]), Kind::Spikes { .. } => tr("What just spiked").into(), Kind::Locks(l) => l.title(), Kind::End(e) => e.title() } }
     fn body(&self) -> std::borrow::Cow<'static, str> {
         match &self.kind {
             Kind::End(e) => return e.body().into(),
             Kind::Locks(l) => l.body(),
-            Kind::Run { .. } => "The name of a program, folder, document or website.",
-            Kind::Cores { .. } => "Choose which processors it may run on. This lasts until it closes.",
-            Kind::Spikes { list, .. } if list.is_empty() => "Nothing in the last 10 minutes. Saihai notes programs that suddenly need a lot, while its window is open.",
-            Kind::Spikes { .. } => "Programs that suddenly needed a lot in the last 10 minutes, noted while Saihai's window was open.",
+            Kind::Run { .. } => tr("The name of a program, folder, document or website."),
+            Kind::Cores { .. } => tr("Choose which processors it may run on. This lasts until it closes."),
+            Kind::Spikes { list, .. } if list.is_empty() => tr("Nothing in the last 10 minutes. Saihai notes programs that suddenly need a lot, while its window is open."),
+            Kind::Spikes { .. } => tr("Programs that suddenly needed a lot in the last 10 minutes, noted while Saihai's window was open."),
         }.into()
     }
     /// Whether typing goes into its text.
     pub(super) fn writes(&self) -> bool { self.at == 0 && matches!(self.kind, Kind::Run { busy: false, .. }) }
     fn bits(&self) -> Vec<Bit> {
         match &self.kind {
-            Kind::Run { admin, busy, .. } => vec![Bit::Text, Bit::Tick("With administrator rights".into(), *admin), Bit::Press(if *busy { "Starting…" } else { "Run" }.into(), true), Bit::Press("Cancel".into(), false)],
-            Kind::Cores { all, on, .. } => cores(*all).map(|i| Bit::Tick(i.to_string(), on >> i & 1 == 1)).chain([Bit::Tick("All processors".into(), on == all), Bit::Press("Apply".into(), true), Bit::Press("Cancel".into(), false)]).collect(),
-            Kind::Spikes { list, .. } => (0..list.len()).map(Bit::Line).chain([Bit::Press("Close".into(), true)]).collect(),
+            Kind::Run { admin, busy, .. } => vec![Bit::Text, Bit::Tick(tr("With administrator rights").into(), *admin), Bit::Press(if *busy { tr("Starting…") } else { tr("Run") }.into(), true), Bit::Press(tr("Cancel").into(), false)],
+            Kind::Cores { all, on, .. } => cores(*all).map(|i| Bit::Tick(i.to_string(), on >> i & 1 == 1)).chain([Bit::Tick(tr("All processors").into(), on == all), Bit::Press(tr("Apply").into(), true), Bit::Press(tr("Cancel").into(), false)]).collect(),
+            Kind::Spikes { list, .. } => (0..list.len()).map(Bit::Line).chain([Bit::Press(tr("Close").into(), true)]).collect(),
             Kind::Locks(l) => (0..l.list.len()).map(Bit::Line).chain(l.presses().into_iter().map(|p| Bit::Press(p.1, p.0 == locks_sheet::Press::Close))).collect(),
-            Kind::End(e) => (0..e.list.len()).map(Bit::Line).chain([Bit::Press("End task".into(), true), Bit::Press("Cancel".into(), false)]).collect(),
+            Kind::End(e) => (0..e.list.len()).map(Bit::Line).chain([Bit::Press(tr("End task").into(), true), Bit::Press(tr("Cancel").into(), false)]).collect(),
         }
     }
     pub(super) fn wheel(&mut self, by: i32) { if let Some((n, top)) = self.kind.rows() { *top = (*top as i32 + by).clamp(0, n as i32) as usize; } }
@@ -61,8 +61,8 @@ impl App {
         let Some((k, _)) = self.sel.zip(self.workers.as_ref()) else { return };
         match affinity(k) {
             Some((on, all)) if on != 0 => { let name = self.called(k); self.open_sheet(Kind::Cores { key: k, name, all, on }); }
-            Some(_) => self.say("It runs on more than 64 processors, and Windows cannot limit that here.".into()),
-            None => self.say(format!("Its processors are not known. {DENIED}")),
+            Some(_) => self.say(tr("It runs on more than 64 processors, and Windows cannot limit that here.").into()),
+            None => self.say(sentences(&[tr("Its processors are not known."), tr(DENIED)])),
         }
     }
     /// For drawings and tests.
@@ -71,7 +71,7 @@ impl App {
     /// What came of Run new task.
     pub(super) fn ran(&mut self, what: String, r: Result<(), String>) {
         match (r, &mut self.sheet) {
-            (Ok(()), s) => { if s.as_ref().is_some_and(|s| matches!(s.kind, Kind::Run { busy: true, .. })) { *s = None; } self.say(format!("Started {}.", what.trim())); }
+            (Ok(()), s) => { if s.as_ref().is_some_and(|s| matches!(s.kind, Kind::Run { busy: true, .. })) { *s = None; } self.say(fill("Started {name}.||a program, just now", &[("name", &what.trim())])); }
             (Err(e), Some(Sheet { kind: Kind::Run { busy: b @ true, .. }, said, .. })) => { *b = false; *said = e; }
             (Err(e), _) => self.say(e),
         }
@@ -94,11 +94,11 @@ impl App {
             Kind::Cores { key, name, all, on } => match cores(*all).nth(i) {
                 Some(c) => *on ^= 1 << c,
                 None if i + 3 == n => *on = if on == all { 1 << cores(*all).next().unwrap_or(0) } else { *all },
-                None if *on == 0 => s.said = "It needs at least one.".into(),
+                None if *on == 0 => s.said = tr("It needs at least one.||processor").into(),
                 None => {
                     if self.workers.is_none() { return; }
-                    if !set_affinity(*key, *on) { s.said = format!("Nothing changed. {DENIED}"); return; }
-                    let say = format!("{name} now runs on {}.", plural(on.count_ones() as usize, "processor", "processors"));
+                    if !set_affinity(*key, *on) { s.said = sentences(&[tr("Nothing changed."), tr(DENIED)]); return; }
+                    let say = count("{name} now runs on {n} processors.", on.count_ones() as usize, &[("name", name)]);
                     self.sheet = None;
                     self.say(say);
                 }
@@ -114,7 +114,7 @@ impl App {
     /// Closes the dialog and goes to the process.
     pub(super) fn show_one(&mut self, k: Key, title: String) {
         self.sheet = None;
-        if !self.sys.procs.contains_key(&k) { return self.say(format!("{title} has ended.")); }
+        if !self.sys.procs.contains_key(&k) { return self.say(fill("{name} has ended.", &[("name", &title)])); }
         if !self.listing() { self.go_page(Page::Processes); }
         self.act(Act::Wipe);
         self.select(k);
@@ -188,10 +188,10 @@ impl App {
         let (p8, p12, p16, p20, lh, bh, line) = (p(8.0), p(12.0), p(16.0), p(20.0), p(19.0), p(32.0), p(30.0));
         let bits = s.bits();
         let ticks = bits.iter().filter(|b| matches!(b, Bit::Tick(..))).count();
-        let w = p(if matches!(s.kind, Kind::Run { .. }) { 420.0 } else if ticks > 33 || matches!(s.kind, Kind::Locks(_) | Kind::End(_)) { 640.0 } else { 480.0 }).min(f.w - p20 * 2);
+        let w = p(if matches!(s.kind, Kind::Run { .. }) { 420.0 } else if ticks > 33 || matches!(s.kind, Kind::Locks(_) | Kind::End(_)) || matches!(s.kind, Kind::Spikes { .. }) && words::lang() != words::Lang::En { 640.0 } else { 480.0 }).min(f.w - p20 * 2);
         let inner = w - p20 * 2;
-        let body = self.cv.wrap(F::Body, &s.body(), inner, 3);
-        let said = self.cv.wrap(F::Body, &s.said, inner, 3);
+        let body = self.cv.wrap(F::Body, &s.body(), inner, 5);
+        let said = self.cv.wrap(F::Body, &s.said, inner, 5);
         let chrome = p20 * 2 + p(30.0) + lh * (body.len() + said.len()) as i32 + p12 + p16 + bh;
         // As many lines as there is room for.
         let mut seen = 0..bits.len();
@@ -306,10 +306,10 @@ impl App {
             let key = id(("item", i));
             let r = self.place_of(Act::Item(i));
             v.push(match (b, &s.kind) {
-                (Bit::Text, Kind::Run { text, .. }) => Node { value: Some(text.iter().collect()), ..Node::new(key, Role::Edit, "Open", r) },
-                (Bit::Tick(name, on), k) => Node { on: Some(on), ..Node::new(key, Role::Switch, if i as i32 + 3 < n && matches!(k, Kind::Cores { .. }) { format!("Processor {name}") } else { name }, r) },
-                (Bit::Line(j), Kind::Spikes { list, now, .. }) => Node { place: (i as i32 + 1, n - 1, 0), ..Node::new(key, Role::Row, format!("{}, {}, {}", list[j].title, list[j].what(), list[j].when(*now)), r) },
-                (Bit::Line(j), Kind::Locks(l)) => Node { place: (i as i32 + 1, l.list.len() as i32, 0), ..Node::new(key, Role::Row, format!("{}, {}", self.lock_title(&l.list[j]), l.list[j].what()), r) },
+                (Bit::Text, Kind::Run { text, .. }) => Node { value: Some(text.iter().collect()), ..Node::new(key, Role::Edit, tr("Open"), r) },
+                (Bit::Tick(name, on), k) => Node { on: Some(on), ..Node::new(key, Role::Switch, if i as i32 + 3 < n && matches!(k, Kind::Cores { .. }) { fill("Processor {n}", &[("n", &name)]) } else { name }, r) },
+                (Bit::Line(j), Kind::Spikes { list, now, .. }) => Node { place: (i as i32 + 1, n - 1, 0), ..Node::new(key, Role::Row, words::list(&[list[j].title.clone(), list[j].what(), list[j].when(*now)]), r) },
+                (Bit::Line(j), Kind::Locks(l)) => Node { place: (i as i32 + 1, l.list.len() as i32, 0), ..Node::new(key, Role::Row, words::list(&[self.lock_title(&l.list[j]), l.list[j].what()]), r) },
                 (Bit::Line(j), Kind::End(e)) => Node { place: (i as i32 + 1, e.list.len() as i32, 0), ..Node::new(key, Role::Row, e.list[j].said(), r) },
                 (Bit::Press(name, _), _) => Node { dead: busy && i == 2, ..Node::new(key, Role::Button, name, r) },
                 _ => continue,

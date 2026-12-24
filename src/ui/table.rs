@@ -38,11 +38,11 @@ fn spec(t: Table) -> &'static [(Col, f32, When)] {
 }
 pub fn label(t: Table, c: Col) -> &'static str {
     match c {
-        Name => "Name", Pid => "PID", Status => "Status", Cpu => "CPU", Mem => "Memory", Io => "I/O", Exe => if t == Table::Services { "Service name" } else { "Program file" }, By => "Made by", Cmd => "Command line",
-        Gpu => "GPU", GpuMem => "GPU memory", Engine => "GPU engine", Threads => "Threads", Handles => "Handles", User => if t == Table::Services { "Runs as" } else { "User" }, Arch => "Type", About => "Description", Path => "Location", Admin => "Administrator",
-        Priority => "Priority", CpuTime => "CPU time", Started => "Started", Ws => "Working set", Peak => "Most memory", Commit => "Committed", Paged => "Paged pool", Nonpaged => "Fixed pool", Faults => "Page faults", Read => "Read", Written => "Written", Parent => "Parent PID", Session => "Session",
-        Remote => "Connected to", Local => "On this PC", Kind => "Protocol",
-        Now => "Running now", Impact => "Impact", On => "Starts", Starts => "Starts", Group => "Group", Front => "In front", Net => "Network", Down => if t == Table::History { "Received" } else { "Receiving" }, Up => if t == Table::History { "Sent" } else { "Sending" },
+        Name => key("Name"), Pid => key("PID"), Status => key("Status"), Cpu => key("CPU"), Mem => key("Memory"), Io => key("I/O"), Exe => if t == Table::Services { key("Service name") } else { key("Program file") }, By => key("Made by"), Cmd => key("Command line"),
+        Gpu => key("GPU"), GpuMem => key("GPU memory"), Engine => key("GPU engine"), Threads => key("Threads"), Handles => key("Handles"), User => if t == Table::Services { key("Runs as") } else { key("User") }, Arch => key("Type"), About => key("Description"), Path => key("Location"), Admin => key("Administrator"),
+        Priority => key("Priority"), CpuTime => key("CPU time"), Started => key("Started||when, a column"), Ws => key("Working set"), Peak => key("Most memory"), Commit => key("Committed"), Paged => key("Paged pool"), Nonpaged => key("Fixed pool"), Faults => key("Page faults"), Read => key("Read||amount read so far, a column"), Written => key("Written||amount written so far, a column"), Parent => key("Parent PID"), Session => key("Session"),
+        Remote => key("Connected to"), Local => key("On this PC"), Kind => key("Protocol"),
+        Now => key("Running now"), Impact => key("Impact"), On => key("Starts||with Windows or not, a column"), Starts => key("Starts||how a service starts, a column"), Group => key("Group"), Front => key("In front"), Net => key("Network"), Down => if t == Table::History { key("Received||amount, a column") } else { key("Receiving||network speed, a column") }, Up => if t == Table::History { key("Sent||amount, a column") } else { key("Sending||network speed, a column") },
     }
 }
 /// Figures stand to the right.
@@ -103,8 +103,11 @@ pub struct Pop { x: i32, y: i32, items: Vec<Item>, pub at: Option<usize>, column
 impl Pop { /** Label, key, whether it can be chosen, tick. */ pub(super) fn spoken(&self) -> Vec<(String, &'static str, bool, Option<bool>)> { self.items.iter().map(|i| (i.label.clone(), i.key, i.on, i.tick)).collect() } }
 struct Item { label: String, key: &'static str, act: Act, on: bool, /** Ticked or not, if it can be. */ tick: Option<bool>, /** A line above it. */ line: bool }
 fn item(label: impl Into<String>, key: &'static str, act: Act, on: bool) -> Item { Item { label: label.into(), key, act, on, tick: None, line: false } }
-pub const PRIORITIES: [(u32, &str); 5] = [(0x80, "High"), (0x8000, "Above normal"), (0x20, "Normal"), (0x4000, "Below normal"), (0x40, "Low")];
-fn priority(base: i32) -> &'static str { match base { ..=4 => "Low", 5 | 6 => "Below normal", 7 | 8 => "Normal", 9 | 10 => "Above normal", 11..=15 => "High", _ => "Realtime" } }
+/// Windows' number for it, its name in the menu, and its name in the column.
+const PRIORITIES: [(u32, &str, &str); 5] = [(0x80, key("High priority"), key("High||priority")), (0x8000, key("Above normal priority"), key("Above normal||priority")), (0x20, key("Normal priority"), key("Normal||priority")), (0x4000, key("Below normal priority"), key("Below normal||priority")), (0x40, key("Low priority"), key("Low||priority"))];
+fn priority(base: i32) -> &'static str { PRIORITIES[match base { ..=4 => 4, 5 | 6 => 3, 7 | 8 => 2, 9 | 10 => 1, 11..=15 => 0, _ => return key("Realtime||priority") }].2 }
+/// What is said once a process has this priority.
+pub(super) fn now_has(class: u32) -> &'static str { match class { 0x80 => key("{name} now has high priority."), 0x8000 => key("{name} now has above normal priority."), 0x4000 => key("{name} now has below normal priority."), 0x40 => key("{name} now has low priority."), _ => key("{name} now has normal priority.") } }
 
 pub(super) enum Rank { Num(f64), Text(String) }
 impl Rank {
@@ -118,7 +121,29 @@ impl App {
     /// Which graphics card a total is of, when there is more than one.
     pub(super) fn card(&self, c: Col) -> &str { self.gpu.as_ref().map_or("", |g| match c { Gpu => &g.cards[0], GpuMem => &g.cards[1], _ => "" }) }
     /// A column's width in points: at least what the card's name needs beside the total.
-    fn broad(&self, c: &(Col, f32, bool)) -> f32 { if self.gpu.as_ref().is_some_and(|g| !g.cards[1].is_empty()) { c.1.max(match c.0 { Gpu => 96.0, GpuMem => 124.0, _ => 0.0 }) } else { c.1 } }
+    fn broad(&self, t: Table, c: &(Col, f32, bool)) -> f32 {
+        let w = if self.gpu.as_ref().is_some_and(|g| !g.cards[1].is_empty()) { c.1.max(match c.0 { Gpu => 96.0, GpuMem => 124.0, _ => 0.0 }) } else { c.1 };
+        // Other languages have longer names for some, unless the person made the column narrower.
+        let first = spec(t).iter().find(|s| s.0 == c.0).map_or(0.0, |s| s.1);
+        if words::lang() == words::Lang::En || c.1 < first { return w; }
+        let at = (words::lang() as u8, t as u8, c.0 as u8, self.cv.scale.to_bits());
+        w.max(*self.broads.borrow_mut().entry(at).or_insert_with(|| self.needs(t, c.0).min(first * 1.8)))
+    }
+    /// What a column's name and the longest of what stands in it need, in points.
+    fn needs(&self, t: Table, c: Col) -> f32 {
+        let of = |f, words: &[&'static str]| words.iter().map(|s| self.cv.width(f, tr(s))).max().unwrap_or(0) as f32 / self.cv.scale;
+        let cell = match (t, c) {
+            (Table::Services, Status) => of(F::Body, &["Running", "Stopped", "Starting", "Stopping"]),
+            (_, Status) => of(F::Body, &["Not responding", "Suspended", "Running"]),
+            (_, Starts) => of(F::Body, &["Automatic", "Automatic, delayed", "When needed", "Manual", "With Windows", crate::services::DISABLED]),
+            (_, Impact) => of(F::Body, &["Not measured", "High||impact", "Medium||impact", "Low||impact"]) + 8.0,
+            // Beside its switch, or the count above it.
+            (_, On) => (of(F::Body, &["On", "Off"]) + 42.0).max(self.cv.width(F::NumBold, &fill("{n} on||how many startup apps are turned on", &[("n", &88)])) as f32 / self.cv.scale),
+            (Table::Procs | Table::Details | Table::Users, Net | Down | Up) => self.cv.width(F::NumBold, &fill("{n} Mbps", &[("n", &num("888.8"))])) as f32 / self.cv.scale,
+            _ => 0.0,
+        };
+        (self.cv.width(F::Small, tr(label(t, c))) as f32 / self.cv.scale + 32.0).max(cell + 18.0)
+    }
     fn seen(&self, t: Table) -> impl Iterator<Item = &(Col, f32, bool)> { self.grid(t).cols.iter().filter(move |c| (!c.2 || self.deep) && !self.unknown(t, c.0)) }
     /// Windows keeps these for a week only.
     pub(super) fn unknown(&self, t: Table, c: Col) -> bool { t == Table::History && self.past.span == Span::Month && matches!(c, CpuTime | Front) }
@@ -128,7 +153,7 @@ impl App {
     /// Name's width, and that of all the others together.
     fn widths(&self, t: Table, w: i32) -> (i32, i32) {
         let p = |v: f32| self.cv.px(v);
-        let rest = self.seen(t).map(|c| p(self.broad(c))).sum::<i32>() + p(10.0);
+        let rest = self.seen(t).map(|c| p(self.broad(t, c))).sum::<i32>() + p(10.0);
         // However wide Name is made, some of the rest stays in sight.
         let most = (w - rest).max(w - p(170.0)).max(p(80.0));
         ((w + p(self.grid(t).extra) - rest).clamp(p(140.0).min(most), most), rest)
@@ -137,7 +162,7 @@ impl App {
     pub(super) fn cols(&self, t: Table, r: R) -> Vec<(Col, R)> {
         let (name, rest) = self.widths(t, r.w);
         let mut x = r.x + name - self.grid(t).x.clamp(0, (name + rest - r.w).max(0));
-        let mut out: Vec<(Col, R)> = self.seen(t).map(|c| { let w = self.cv.px(self.broad(c)); x += w; (c.0, R::new(x - w, r.y, w, r.h)) }).collect();
+        let mut out: Vec<(Col, R)> = self.seen(t).map(|c| { let w = self.cv.px(self.broad(t, c)); x += w; (c.0, R::new(x - w, r.y, w, r.h)) }).collect();
         out.push((Name, R::new(r.x, r.y, name, r.h)));
         out
     }
@@ -160,7 +185,7 @@ impl App {
 
     pub(super) fn grab_edge(&mut self, t: Table, c: Col) {
         let (n, rest) = self.widths(t, self.wide);
-        let w = if c == Name { 0.0 } else { self.grid(t).cols.iter().find(|x| x.0 == c).map_or(0.0, |x| self.broad(x)) };
+        let w = if c == Name { 0.0 } else { self.grid(t).cols.iter().find(|x| x.0 == c).map_or(0.0, |x| self.broad(t, x)) };
         let extra = (n + rest - self.wide) as f32 / self.cv.scale;
         self.pull = Some(Pull::Edge(t, c, self.mouse.0, w, extra, extra.abs() < 1.0 && c != Name));
     }
@@ -213,7 +238,7 @@ impl App {
     pub(super) fn fit(&mut self, t: Table, c: Col) {
         self.pull = None;
         if c == Name { self.grids[t as usize].extra = 0.0; return; }
-        let mut w = self.cv.width(F::Small, label(t, c)) + self.cv.px(18.0);
+        let mut w = self.cv.width(F::Small, tr(label(t, c))) + self.cv.px(18.0);
         for s in self.texts(t, c) { w = w.max(self.cv.width(if figure(c) { F::Num } else { F::Body }, &s)); }
         let w = ((w + self.cv.px(18.0)) as f32 / self.cv.scale).clamp(LEAST, 600.0);
         if let Some(col) = self.grids[t as usize].cols.iter_mut().find(|x| x.0 == c) { col.1 = w; }
@@ -223,7 +248,7 @@ impl App {
             Table::History => self.past_texts(c),
             Table::Links => self.link_texts(c),
             Table::Services => self.svcs.all.iter().map(|s| self.svc_cell(s, c)).collect(),
-            Table::Startup => match c { By => self.starts.list.iter().map(|e| e.file.company.clone()).collect(), Impact => vec!["Not measured".into()], On => vec!["Off".into(), "........".into()], _ => vec!["88,888 MB".into()] },
+            Table::Startup => match c { By => self.starts.list.iter().map(|e| e.file.company.clone()).collect(), Impact => vec![tr("Not measured").into()], On => vec![tr("Off").into(), "........".into()], _ => vec![size(88_888 << 20)] },
             _ => self.lines.iter().filter_map(|l| match l { Line::Proc(r) => Some(self.cell(r, c)), _ => None }).collect(),
         }
     }
@@ -247,14 +272,14 @@ impl App {
         match c {
             Name => self.called(r.key),
             Pid => r.key.0.to_string(),
-            Status => match r.status { crate::sys::Status::Hung => "Not responding", crate::sys::Status::Suspended => "Suspended", crate::sys::Status::None if self.page == Page::Details => "Running", _ => "" }.into(),
+            Status => match r.status { crate::sys::Status::Hung => tr("Not responding"), crate::sys::Status::Suspended => tr("Suspended"), crate::sys::Status::None if self.page == Page::Details => tr("Running"), _ => "" }.into(),
             Cpu => if known { pct(r.cpu) } else { "–".into() },
             Mem => size(r.mem),
             Io => if known { rate(r.io) } else { "–".into() },
             Net | Down | Up => if self.net.knows(r, &self.sys) { mbps(match c { Down => r.down, Up => r.up, _ => r.down + r.up }) } else { "–".into() },
             Gpu => if self.gpu.is_some() { pct(r.gpu) } else { "–".into() },
-            GpuMem => if self.gpu.is_some() && r.gmem < 52428 { "0 MB".into() } else if self.gpu.is_some() { size(r.gmem) } else { "–".into() },
-            Engine => r.engine.clone(),
+            GpuMem => if self.gpu.is_some() && r.gmem < 52428 { fill("{n} MB", &[("n", &0)]) } else if self.gpu.is_some() { size(r.gmem) } else { "–".into() },
+            Engine => crate::gpu::engine_name(&r.engine),
             Threads => commas(r.threads as u64),
             Handles => commas(r.handles as u64),
             Exe => p.exe.clone(),
@@ -264,9 +289,9 @@ impl App {
             Cmd => own(|o| o.cmd.clone()),
             // Empty when only an administrator may know.
             User => own(|o| if o.user.is_empty() { "–".into() } else { o.user.clone() }),
-            Arch => own(|o| if o.arch.is_empty() { "–" } else { o.arch }.into()),
-            Admin => own(|o| match o.admin { Some(true) => "Yes", Some(false) => "No", None => "–" }.into()),
-            Priority => priority(x.priority).into(),
+            Arch => own(|o| if o.arch.is_empty() { "–" } else { tr(o.arch) }.into()),
+            Admin => own(|o| match o.admin { Some(true) => tr("Yes"), Some(false) => tr("No"), None => "–" }.into()),
+            Priority => tr(priority(x.priority)).into(),
             CpuTime => { let s = p.cpu_time / 10_000_000; format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) }
             Started => if r.key.1 > 0 { crate::sys::clock(r.key.1) } else { String::new() },
             Ws => size(x.ws), Peak => size(x.peak), Commit => size(x.commit), Paged => size(x.paged), Nonpaged => size(x.nonpaged), Read => size(x.read), Written => size(x.written),
@@ -322,7 +347,7 @@ impl App {
             let lo = R::new(cr.x + p8, cr.y + cr.h / 2, cr.w - p8 * 2, cr.h / 2 - p3);
             let ink = if sort == c { t.accent_ink } else { t.ink_muted };
             let arrow = if desc { ic::DOWN } else { ic::UP };
-            let name = label(tb, c);
+            let name = tr(label(tb, c));
             if figure(c) {
                 let w = self.cv.text_r(F::Small, lo, ink, name);
                 if sort == c { self.cv.icon(arrow, lo.right() - w - p12 - p4, lo.y + (lo.h - p12) / 2, p12, ink); }
@@ -367,15 +392,15 @@ impl App {
     // ---- menus ----
 
     fn column_items(&self, t: Table) -> Vec<Item> {
-        let mut v: Vec<Item> = spec(t).iter().filter(|s| !self.unknown(t, s.0)).map(|s| Item { tick: Some(self.seen(t).any(|c| c.0 == s.0)), ..item(label(t, s.0), "", Act::Toggle(t, s.0), true) }).collect();
+        let mut v: Vec<Item> = spec(t).iter().filter(|s| !self.unknown(t, s.0)).map(|s| Item { tick: Some(self.seen(t).any(|c| c.0 == s.0)), ..item(tr(label(t, s.0)), "", Act::Toggle(t, s.0), true) }).collect();
         let gb = spec(t).iter().any(|s| matches!(s.0, Mem | Now));
-        if gb { v.push(Item { line: true, tick: Some(in_gb()), ..item("Memory in GB", "", Act::Set(Set::Gb), true) }); }
+        if gb { v.push(Item { line: true, tick: Some(in_gb()), ..item(tr("Memory in GB"), "", Act::Set(Set::Gb), true) }); }
         let mut line = !gb;
-        if t == Table::Procs { v.push(Item { line: std::mem::take(&mut line), tick: Some(self.one), ..item("One list, no groups", "", Act::Set(Set::One), true) }); }
-        for (i, (c, name)) in [(Cpu, "Exact CPU total"), (Mem, "Exact memory total"), (GpuMem, "Exact GPU memory total")].into_iter().enumerate() {
+        if t == Table::Procs { v.push(Item { line: std::mem::take(&mut line), tick: Some(self.one), ..item(tr("One list, no groups"), "", Act::Set(Set::One), true) }); }
+        for (i, (c, name)) in [(Cpu, tr("Exact CPU total")), (Mem, tr("Exact memory total")), (GpuMem, tr("Exact GPU memory total"))].into_iter().enumerate() {
             if t != Table::Startup && self.seen(t).any(|x| x.0 == c) { v.push(Item { line: std::mem::take(&mut line), tick: Some(self.exact[i]), ..item(name, "", Act::Set(Set::Exact(i)), true) }); }
         }
-        v.push(Item { line, ..item("Reset columns", "", Act::Reset(t), true) });
+        v.push(Item { line, ..item(tr("Reset columns"), "", Act::Reset(t), true) });
         v
     }
     pub(super) fn toggle(&mut self, t: Table, c: Col) {
@@ -417,59 +442,59 @@ impl App {
             Table::Users if self.user().is_some() => {
                 let s = self.users.sel.unwrap_or(0);
                 let shut = self.users.shut.contains(&s);
-                v.push(item(if shut { "Expand" } else { "Collapse" }, if shut { "Right" } else { "Left" }, Act::UserTwist(s), true));
-                v.push(Item { line: true, ..item("Disconnect", "", Act::Leave(false), true) });
-                v.push(item("Sign out", "", Act::Leave(true), true));
+                v.push(item(if shut { tr("Expand") } else { tr("Collapse") }, if shut { "Right" } else { "Left" }, Act::UserTwist(s), true));
+                v.push(Item { line: true, ..item(tr("Disconnect||a person's session"), "", Act::Leave(false), true) });
+                v.push(item(tr("Sign out"), "", Act::Leave(true), true));
             }
             Table::Links => {
                 let Some(r) = self.target() else { return };
                 let file = self.file().is_some();
-                v.push(item(if self.is_explorer(r.key) { "Restart" } else { "End task" }, "Del", Act::End, true));
-                v.push(Item { line: true, ..item("Go to process", "", Act::Go(Page::Processes), true) });
-                v.push(item("Go to details", "", Act::Go(Page::Details), true));
-                v.push(item("Open file location", "", Act::Folder, file));
-                v.push(item("Properties", "", Act::Properties, file));
+                v.push(item(if self.is_explorer(r.key) { tr("Restart") } else { tr("End task") }, "Del", Act::End, true));
+                v.push(Item { line: true, ..item(tr("Go to process"), "", Act::Go(Page::Processes), true) });
+                v.push(item(tr("Go to details"), "", Act::Go(Page::Details), true));
+                v.push(item(tr("Open file location"), "", Act::Folder, file));
+                v.push(item(tr("Properties"), "", Act::Properties, file));
             }
             Table::History => {
                 if self.past_at().is_none() { return; }
                 let file = self.past_path().is_some();
-                v.push(item("Open file location", "", Act::Folder, file));
-                v.push(item("Properties", "", Act::Properties, file));
+                v.push(item(tr("Open file location"), "", Act::Folder, file));
+                v.push(item(tr("Properties"), "", Act::Properties, file));
             }
             Table::Procs | Table::Details | Table::Users => {
                 let Some(r) = self.row() else { return };
                 let (k, group, file) = (r.key, r.group, self.names.get(&r.key).is_some_and(|n| !n.file.is_empty()));
-                if r.kids > 0 { v.push(item(if r.open { "Collapse" } else { "Expand" }, if r.open { "Left" } else { "Right" }, Act::Twist(k), true)); }
-                v.push(item(if t != Table::Details && self.is_explorer(k) { "Restart" } else { "End task" }, "Del", Act::End, true));
-                v.push(item("End everything it started", "Shift+Del", Act::EndAll, self.tree.kids.contains_key(&k)));
+                if r.kids > 0 { v.push(item(if r.open { tr("Collapse") } else { tr("Expand") }, if r.open { "Left" } else { "Right" }, Act::Twist(k), true)); }
+                v.push(item(if t != Table::Details && self.is_explorer(k) { tr("Restart") } else { tr("End task") }, "Del", Act::End, true));
+                v.push(item(tr("End everything it started"), "Shift+Del", Act::EndAll, self.tree.kids.contains_key(&k)));
                 let slow = eco(k);
-                v.push(Item { tick: Some(slow == Some(true)), ..item("Efficiency mode", "Alt+V", Act::Eco(slow != Some(true)), group != crate::sys::Group::Windows) });
+                v.push(Item { tick: Some(slow == Some(true)), ..item(tr("Efficiency mode"), "Alt+V", Act::Eco(slow != Some(true)), group != crate::sys::Group::Windows) });
                 if t == Table::Details {
                     let now = self.sys.procs.get(&k).map_or("", |p| priority(p.more.priority));
-                    for (i, (class, name)) in PRIORITIES.into_iter().enumerate() { v.push(Item { line: i == 0, tick: Some(now == name), ..item(format!("{name} priority"), "", Act::Priority(class), true) }); }
-                    v.push(item("Processors…", "", Act::Cores, true));
+                    for (i, (class, name, short)) in PRIORITIES.into_iter().enumerate() { v.push(Item { line: i == 0, tick: Some(now == short), ..item(tr(name), "", Act::Priority(class), true) }); }
+                    v.push(item(tr("Processors…"), "", Act::Cores, true));
                 }
-                v.push(item("Make a dump file", "", Act::Dump, true));
-                v.push(Item { line: true, ..if t != Table::Details { item("Go to details", "", Act::Go(Page::Details), true) } else { item("Go to process", "", Act::Go(Page::Processes), true) } });
-                if self.svcs_of(k.0).is_some() { v.push(item("Go to service", "", Act::Go(Page::Services), true)); }
-                v.push(item("Open file location", "", Act::Folder, file));
-                v.push(item("Properties", "", Act::Properties, file));
+                v.push(item(tr("Make a dump file"), "", Act::Dump, true));
+                v.push(Item { line: true, ..if t != Table::Details { item(tr("Go to details"), "", Act::Go(Page::Details), true) } else { item(tr("Go to process"), "", Act::Go(Page::Processes), true) } });
+                if self.svcs_of(k.0).is_some() { v.push(item(tr("Go to service"), "", Act::Go(Page::Services), true)); }
+                v.push(item(tr("Open file location"), "", Act::Folder, file));
+                v.push(item(tr("Properties"), "", Act::Properties, file));
             }
             Table::Startup => {
                 let on = self.turn_label();
-                v.push(item(if on == Some(false) { "Turn on" } else { "Turn off" }, "Enter", Act::StartTurn(None), on.is_some()));
+                v.push(item(if on == Some(false) { tr("Turn on") } else { tr("Turn off") }, "Enter", Act::StartTurn(None), on.is_some()));
                 let file = self.start_path().is_some();
-                v.push(Item { line: true, ..item("Open file location", "", Act::Folder, file) });
-                v.push(item("Properties", "", Act::Properties, file));
+                v.push(Item { line: true, ..item(tr("Open file location"), "", Act::Folder, file) });
+                v.push(item(tr("Properties"), "", Act::Properties, file));
             }
             Table::Services => {
                 let Some(s) = self.svc() else { return };
                 let pid = s.pid;
-                for (what, name) in [(Do::Start, "Start"), (Do::Stop, "Stop"), (Do::Restart, "Restart")] { v.push(item(name, "", Act::Serve(what), self.can_serve(what))); }
-                v.push(Item { line: true, ..item("Go to details", "", Act::Go(Page::Details), pid != 0) });
+                for (what, name) in [(Do::Start, tr("Start||a service")), (Do::Stop, tr("Stop||a service")), (Do::Restart, tr("Restart"))] { v.push(item(name, "", Act::Serve(what), self.can_serve(what))); }
+                v.push(Item { line: true, ..item(tr("Go to details"), "", Act::Go(Page::Details), pid != 0) });
             }
         }
-        v.push(Item { line: true, ..item("Choose columns…", "", Act::Columns(t), true) });
+        v.push(Item { line: true, ..item(tr("Choose columns…"), "", Act::Columns(t), true) });
         self.pop = Some(Pop { x, y, items: v, at: None, columns: None });
     }
     /// From the keyboard: beside the chosen row.
@@ -477,6 +502,14 @@ impl App {
         let (x, y) = self.hits.iter().find(|h| match h.1 { Act::Row(k) => self.sel == Some(k), Act::Start(i) => self.start_at() == Some(i), Act::Svc(i) => self.svc_at() == Some(i), Act::Past(i) => self.past_at() == Some(i), Act::Link(l) => self.links.sel == Some(l), Act::User(s) => self.users.sel == Some(s), _ => false }).map_or((self.rail() + self.cv.px(40.0), self.cv.px(TITLE + BAR + HEAD)), |h| (h.0.x + self.cv.px(40.0), h.0.bottom()));
         self.row_menu(x, y);
         if let Some(p) = &mut self.pop { p.at = p.items.iter().position(|i| i.on); } else if let Some(t) = self.table_now() { self.mouse = (x, y); self.columns(t); }
+    }
+    /// The languages, below the setting.
+    pub(super) fn languages(&mut self) {
+        let r = self.place_of(Act::Set(Set::Lang));
+        let one = |l: Option<words::Lang>, name| Item { tick: Some(self.lang == l), ..item(name, "", Act::Lang(l), true) };
+        let items: Vec<Item> = [one(None, tr("Same as Windows"))].into_iter().chain(words::Lang::ALL.map(|l| Item { line: l == words::Lang::En, ..one(Some(l), l.name()) })).collect();
+        let at = items.iter().position(|i| i.tick == Some(true));
+        self.pop = Some(Pop { x: r.right(), y: r.y, items, at, columns: None });
     }
     pub(super) fn pick(&mut self, i: usize) {
         let Some(p) = &mut self.pop else { return };
@@ -511,7 +544,7 @@ impl App {
         self.hit(f, Act::Shade);
         let (p4, p6, p10, p16, h) = (self.cv.px(4.0), self.cv.px(6.0), self.cv.px(10.0), self.cv.px(16.0), self.cv.px(28.0));
         let ticks = if p.items.iter().any(|i| i.tick.is_some()) { p16 + p6 } else { 0 };
-        let w = p.items.iter().map(|i| self.cv.width(F::Body, &i.label) + if i.key.is_empty() { 0 } else { self.cv.width(F::Small, i.key) + p16 }).max().unwrap_or(0) + ticks + p10 * 2 + p4;
+        let w = p.items.iter().map(|i| self.cv.width(F::Body, &i.label) + if i.key.is_empty() { 0 } else { self.cv.width(F::Small, &words::keys(i.key)) + p16 }).max().unwrap_or(0) + ticks + p10 * 2 + p4;
         // Too long for the window: more columns of items, side by side.
         let room = ((f.h - p16 * 2 - p6 * 2) / h).max(4) as usize;
         let across = p.items.len().div_ceil(room);
@@ -532,7 +565,7 @@ impl App {
             if it.tick == Some(true) { self.cv.icon(ic::CHECK, r.x + p6, r.y + (h - p16) / 2, p16, t.accent_ink); }
             let ink = if it.on { t.ink } else { t.line_strong };
             self.cv.text(F::Body, R::new(r.x + p10 + ticks, r.y, r.w - p10 - ticks, h), ink, &it.label);
-            self.cv.text_r(F::Small, R::new(r.x, r.y, r.w - p10, h), if it.on { t.ink_muted } else { t.line_strong }, it.key);
+            self.cv.text_r(F::Small, R::new(r.x, r.y, r.w - p10, h), if it.on { t.ink_muted } else { t.line_strong }, &words::keys(it.key));
             y += h;
         }
         self.pop = Some(p);

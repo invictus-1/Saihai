@@ -23,6 +23,9 @@ mod startup;
 mod sys;
 mod ui;
 mod users;
+mod words;
+#[cfg(test)]
+mod words_list;
 include!(concat!(env!("OUT_DIR"), "/themes.rs"));
 
 use gfx::R;
@@ -177,6 +180,10 @@ const WIDTH: f32 = 900.0 + ui::RAIL;
 
 /// The theme alone, for setup, which keeps the rest of the file as it is.
 fn saved_theme() -> usize { settings_file().and_then(|p| kept(&p).ok()).and_then(|t| THEMES.iter().position(|th| t.lines().any(|l| l.strip_prefix("theme=") == Some(th.id)))).unwrap_or(0) }
+/// The language alone: it is needed before there is a window to load the rest into. None: the one of Windows.
+fn saved_lang() -> Option<words::Lang> { settings_file().and_then(|p| kept(&p).ok()).and_then(|t| lang_in(&t)) }
+/// Anything Saihai does not know, a damaged line for one, counts as not chosen.
+fn lang_in(text: &str) -> Option<words::Lang> { text.lines().find_map(|l| l.strip_prefix("lang=")).and_then(words::Lang::from_tag) }
 fn save_theme(id: &str) {
     let Some(f) = settings_file() else { return };
     theme_in(f, id);
@@ -234,6 +241,7 @@ fn load(a: &mut App) -> (Option<R>, bool) {
     let text = settings_file().map_or(Ok(String::new()), |p| kept(&p)).unwrap_or_else(|_| { UNREAD.store(true, Relaxed); String::new() });
     for (k, v) in text.lines().filter_map(|l| l.split_once('=')) {
         match k {
+            "lang" => a.lang = words::Lang::from_tag(v),
             "theme" => a.theme = THEMES.iter().position(|t| t.id == v).unwrap_or(0),
             "deep" => a.deep = v == "1",
             // These two are from before every table had its own.
@@ -268,7 +276,7 @@ unsafe fn save(h: HWND) {
     GetMonitorInfoW(MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST), &mut m);
     let (dx, dy) = (m.rcWork.left - m.rcMonitor.left, m.rcWork.top - m.rcMonitor.top);
     let max = (p.showCmd == SW_SHOWMAXIMIZED as u32 || p.flags & WPF_RESTORETOMAXIMIZED != 0) as u8;
-    let text = with(h, |a| format!("theme={}\ncols=2\ndeep={}\ntop={}\ntray={}\none={}\nzoom={}\ngb={}\nexact={}\nspan={}\nmax={max}\nrect={},{},{},{}\n{}", THEMES[a.theme].id, a.deep as u8, a.top as u8, a.tray as u8, a.one as u8, a.zoom, ui::in_gb() as u8, a.exact.map(|e| if e { '1' } else { '0' }).iter().collect::<String>(), a.past.span as u8, r.left + dx, r.top + dy, r.right - r.left, r.bottom - r.top, a.grids.iter().enumerate().map(|(i, g)| format!("table{i}={}\n", g.save())).collect::<String>()));
+    let text = with(h, |a| format!("theme={}\nlang={}\ncols=2\ndeep={}\ntop={}\ntray={}\none={}\nzoom={}\ngb={}\nexact={}\nspan={}\nmax={max}\nrect={},{},{},{}\n{}", THEMES[a.theme].id, a.lang.map_or("auto", |l| l.tag()), a.deep as u8, a.top as u8, a.tray as u8, a.one as u8, a.zoom, ui::in_gb() as u8, a.exact.map(|e| if e { '1' } else { '0' }).iter().collect::<String>(), a.past.span as u8, r.left + dx, r.top + dy, r.right - r.left, r.bottom - r.top, a.grids.iter().enumerate().map(|(i, g)| format!("table{i}={}\n", g.save())).collect::<String>()));
     if let (Some(f), Some(t), false) = (settings_file(), text, UNREAD.load(Relaxed)) {
         put(f, t);
     }
@@ -397,8 +405,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 NIN_SELECT | KEYSELECT => come(h),
                 WM_CONTEXTMENU => {
                     let menu = CreatePopupMenu();
-                    AppendMenuW(menu, MF_STRING, 1, w!("Open Saihai"));
-                    AppendMenuW(menu, MF_STRING, 2, w!("Exit"));
+                    AppendMenuW(menu, MF_STRING, 1, wide(words::tr("Open Saihai")).as_ptr());
+                    AppendMenuW(menu, MF_STRING, 2, wide(words::tr("Exit")).as_ptr());
                     SetForegroundWindow(h); // or a click elsewhere would not close the menu
                     let (x, y) = xy(wp as LPARAM);
                     let what = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, x, y, 0, h, null());
@@ -514,6 +522,8 @@ fn main() {
     let instead = replace::instead(&mut args);
     if !well_formed(&args[1..]) { std::process::exit(ERROR_INVALID_PARAMETER as i32); }
     replace::me(); // held from here on
+    // Setup speaks as Windows does. Pictures can be drawn in any language: `--lang de`.
+    words::speak(args.iter().position(|a| a == "--lang").and_then(|i| args.get(i + 1)).and_then(|t| words::Lang::from_tag(t)));
     if let Some(i) = args.iter().position(|a| a == "--shot") { return shots(PathBuf::from(args.get(i + 1).map_or("shots", |s| s)), args.iter().any(|a| a == "--demo")); }
     let has = |s: &str| args.iter().any(|a| a == s);
     if has(replace::PROVE) || has("--selftest") { std::process::exit(selftest(if has("--selftest") { 0 } else { replace::YES as i32 })); }
@@ -576,6 +586,7 @@ fn main() {
         }
         replace::use_rights();
         let begun = age();
+        if !bench { words::speak(saved_lang()); }
         let mut app = App::new(GetDpiForSystem() as f32 / 96.0);
         let (rect, max) = if bench { app.deep = args.iter().any(|a| a == "--deep"); (None, false) } else { load(&mut app) };
         let mut anim = 1;
@@ -899,6 +910,20 @@ fn shots(dir: PathBuf, fake: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// The language is kept, and anything Saihai does not know counts as none.
+    #[test]
+    fn the_language_is_kept() {
+        use words::Lang;
+        for l in Lang::ALL { assert_eq!(lang_in(&format!("theme=jin\nlang={}\ntray=1\n", l.tag())), Some(l)); }
+        for bad in ["", "theme=jin\n", "lang=auto\n", "lang=\n", "lang=\u{fffd}\u{fffd}\n", "lang=pt-BR\n", "language=de\n"] { assert_eq!(lang_in(bad), None, "{bad:?}"); }
+        assert_eq!(lang_in("lang=de-AT"), Some(Lang::De));
+        // Setup writes the theme and leaves the language alone.
+        let f = std::env::temp_dir().join(format!("saihai language {}", std::process::id())).join("settings.txt");
+        assert!(put(f.clone(), "theme=sumi\nlang=ko\ntray=1\n".into()));
+        theme_in(f.clone(), "jin");
+        assert_eq!(kept(&f).unwrap(), "theme=jin\nlang=ko\ntray=1\n");
+        std::fs::remove_dir_all(f.parent().unwrap()).unwrap();
+    }
     #[test]
     fn restore_ignores_broken_positions_and_always_shows_rescue() {
         for bad in ["1,2,a,3,4", "0,0,10", "0,0,0,9", "-1,3,4,-1", "2147483647,0,2,8", "0,1,2,2147483647"] {

@@ -3,7 +3,7 @@
 
 //! What starts when you sign in: the Run keys, the Startup folders and Store apps, as Task Manager lists them.
 //! Turning one off writes the same mark Task Manager writes. Nothing is ever deleted, so it can be turned on again.
-use crate::{gfx::Icon, info::*, sys::now, wide};
+use crate::{gfx::Icon, info::*, sys::now, wide, words::tr};
 use std::{ffi::c_void, path::Path, ptr::{null, null_mut}, sync::Arc};
 use windows_sys::Win32::{
     Foundation::*,
@@ -48,7 +48,7 @@ impl Entry {
             RunAll => format!("HKLM\\{RUN}"),
             Run32 => format!("HKLM\\{RUN32}"),
             Folder | FolderAll => folder(self.place).unwrap_or_default(),
-            Store => "The app itself, from the Microsoft Store or an app package".into(),
+            Store => tr("The app itself, from the Microsoft Store or an app package").into(),
         }
     }
 }

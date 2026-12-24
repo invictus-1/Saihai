@@ -8,6 +8,7 @@ use std::{
     ffi::c_void,
     ptr::null_mut,
 };
+use crate::words::{fill, key};
 use windows_sys::Win32::{Foundation::*, Graphics::Dwm::*, System::{SystemInformation::*, Threading::{GetActiveProcessorCount, ALL_PROCESSOR_GROUPS}, Time::*, WindowsProgramming::QueryUnbiasedInterruptTime}, UI::WindowsAndMessaging::*};
 
 #[link(name = "ntdll", kind = "raw-dylib")]
@@ -75,14 +76,21 @@ pub fn now() -> i64 {
         (f.dwHighDateTime as i64) << 32 | f.dwLowDateTime as i64
     }
 }
-/// A Windows time as local date and time.
+/// A Windows time as local date and time, as this language writes it.
 pub fn clock(t: i64) -> String {
+    let l = local(t);
+    let day = |key| fill(key, &[("year", &l.wYear), ("month", &format!("{:02}", l.wMonth)), ("day", &format!("{:02}", l.wDay)), ("time", &format!("{:02}:{:02}", l.wHour, l.wMinute))]);
+    day(key("{year}-{month}-{day} {time}"))
+}
+/// The same in every language, for the log.
+pub fn stamp(t: i64) -> String { let l = local(t); format!("{}-{:02}-{:02} {:02}:{:02}", l.wYear, l.wMonth, l.wDay, l.wHour, l.wMinute) }
+fn local(t: i64) -> SYSTEMTIME {
     unsafe {
         let f = FILETIME { dwLowDateTime: t as u32, dwHighDateTime: (t >> 32) as u32 };
         let (mut u, mut l): (SYSTEMTIME, SYSTEMTIME) = std::mem::zeroed();
         FileTimeToSystemTime(&f, &mut u);
         SystemTimeToTzSpecificLocalTime(std::ptr::null(), &u, &mut l);
-        format!("{}-{:02}-{:02} {:02}:{:02}", l.wYear, l.wMonth, l.wDay, l.wHour, l.wMinute)
+        l
     }
 }
 unsafe fn rd<T: Copy>(p: *const u8, o: usize) -> T { (p.add(o) as *const T).read_unaligned() }
@@ -246,15 +254,15 @@ impl Tree {
 /// What a thread is doing, in words.
 pub fn thread_state(state: u32, wait: u32) -> &'static str {
     match (state, wait) {
-        (2, _) => "Running",
-        (1 | 3 | 7, _) => "Ready to run",
-        (4, _) => "Ended",
-        (5, 5 | 12) => "Suspended",
-        (5, 4 | 11) => "Sleeping",
-        (5, 6 | 13) => "Waiting for an event",
-        (5, 15) => "Waiting for work",
-        (5, 16 | 17) => "Waiting for a reply",
-        _ => "Waiting",
+        (2, _) => key("Running"),
+        (1 | 3 | 7, _) => key("Ready to run"),
+        (4, _) => key("Ended"),
+        (5, 5 | 12) => key("Suspended"),
+        (5, 4 | 11) => key("Sleeping"),
+        (5, 6 | 13) => key("Waiting for an event"),
+        (5, 15) => key("Waiting for work"),
+        (5, 16 | 17) => key("Waiting for a reply"),
+        _ => key("Waiting"),
     }
 }
 

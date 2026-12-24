@@ -7,7 +7,7 @@
 mod scene;
 pub mod window;
 
-use crate::{replace::{self, State}, wide};
+use crate::{replace::{self, State}, wide, words::{key, tr}};
 use std::{ffi::c_void, path::{Path, PathBuf}, ptr::{null, null_mut}};
 use windows_sys::{
     core::GUID,
@@ -207,7 +207,7 @@ fn menu(root: HKEY, key: &str, exe: &Path) -> bool {
     let put = |key: &str, name: &str, s: &str| { let v = wide(s); unsafe { RegSetKeyValueW(root, wide(key).as_ptr(), wide(name).as_ptr(), REG_SZ, v.as_ptr() as *const _, v.len() as u32 * 2) == 0 } };
     let x = exe.to_string_lossy();
     // For one thing at a time: with several chosen, Windows would start Saihai for each.
-    put(key, "MUIVerb", "What's locking this?") && put(key, "Icon", &format!("\"{x}\"")) && put(key, "MultiSelectModel", "Single") && put(&format!("{key}\\command"), "", &format!("\"{x}\" {} \"%1\"", crate::locks::ASK))
+    put(key, "MUIVerb", tr("What's locking this?")) && put(key, "Icon", &format!("\"{x}\"")) && put(key, "MultiSelectModel", "Single") && put(&format!("{key}\\command"), "", &format!("\"{x}\" {} \"%1\"", crate::locks::ASK))
 }
 
 /// What Windows lists under Installed apps.
@@ -237,7 +237,7 @@ fn link(at: &Path, exe: &Path) -> bool {
         let (mut l, mut p, mut ok) = (null_mut(), null_mut(), false);
         if CoCreateInstance(&LINK, null_mut(), CLSCTX_INPROC_SERVER, &ISHELLLINK, &mut l) >= 0 {
             let set = |i, s: &str| std::mem::transmute::<*const c_void, Text>(f(l, i))(l, wide(s).as_ptr()) >= 0;
-            ok = set(20, &exe.to_string_lossy()) && set(7, "A fast, light task manager") && set(9, &exe.parent().map_or("".into(), |d| d.to_string_lossy()));
+            ok = set(20, &exe.to_string_lossy()) && set(7, tr("A fast, light task manager")) && set(9, &exe.parent().map_or("".into(), |d| d.to_string_lossy()));
             let query: unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> i32 = std::mem::transmute(f(l, 0));
             if ok && query(l, &IPERSISTFILE, &mut p) >= 0 {
                 let save: unsafe extern "system" fn(*mut c_void, *const u16, i32) -> i32 = std::mem::transmute(f(p, 6));
@@ -294,22 +294,22 @@ pub fn fine(c: u32) -> bool { c == 0 || (PLACE..PLACE + 20).contains(&c) }
 pub fn explain(code: Option<u32>, mode: Mode) -> &'static str {
     match (code, mode) {
         (Some(0), _) => "",
-        (None, _) => "Nothing changed: Windows did not get an administrator's OK.",
-        (Some(ENTRY_FAILED), _) => "Saihai was copied, but Windows did not add it to Installed apps. Try again.",
+        (None, _) => key("Nothing changed: Windows did not get an administrator's OK."),
+        (Some(ENTRY_FAILED), _) => key("Saihai was copied, but Windows did not add it to Installed apps. Try again."),
         (Some(c), Mode::Install) if fine(c) => match c - PLACE {
-            replace::TAKEN => "Another program already replaces Task Manager, so it still does.",
+            replace::TAKEN => key("Another program already replaces Task Manager, so it still does."),
             replace::STUCK => replace::explain(Some(replace::STUCK), false),
-            replace::DENIED => "Windows refused to let it replace Task Manager (access denied, error 5). Security software is the usual reason. Ctrl+Shift+Esc still opens Windows' Task Manager. Try again in Saihai's Settings after a restart.",
-            replace::DENIED_FREED => "Windows refused to let it keep Task Manager's place (access denied, error 5), so Windows' Task Manager has it back. Security software is the usual reason. Try again in Saihai's Settings after a restart.",
-            replace::HELD => "Windows refused to change Task Manager's place, so Saihai keeps it as before. Security software is the usual reason. You can try again in Saihai's Settings after a restart.",
-            replace::WRITE_FREED => "Windows refused to let it keep Task Manager's place, so Windows' Task Manager has it back. Security software is the usual reason. Try again in Saihai's Settings after a restart.",
-            _ => "Task Manager could not be replaced. An antivirus may have stopped it. You can try again in Saihai's Settings.",
+            replace::DENIED => key("Windows refused to let it replace Task Manager (access denied, error 5). Security software is the usual reason. Ctrl+Shift+Esc still opens Windows' Task Manager. Try again in Saihai's Settings after a restart."),
+            replace::DENIED_FREED => key("Windows refused to let it keep Task Manager's place (access denied, error 5), so Windows' Task Manager has it back. Security software is the usual reason. Try again in Saihai's Settings after a restart."),
+            replace::HELD => key("Windows refused to change Task Manager's place, so Saihai keeps it as before. Security software is the usual reason. You can try again in Saihai's Settings after a restart."),
+            replace::WRITE_FREED => key("Windows refused to let it keep Task Manager's place, so Windows' Task Manager has it back. Security software is the usual reason. Try again in Saihai's Settings after a restart."),
+            _ => key("Task Manager could not be replaced. An antivirus may have stopped it. You can try again in Saihai's Settings."),
         },
-        (Some(c), Mode::Install) => match c { replace::BLOCKED | replace::COPY | replace::LOST => replace::explain(code, true), _ => "Setup stopped before it was done. An antivirus may have ended it." },
-        (Some(FOLDER), Mode::Remove) => "Nothing was removed: one of Saihai's folders leads somewhere else or can't be read. Everything is as it was.",
-        (Some(replace::UNSURE), Mode::Remove) => "Nothing changed: Windows couldn't check who has Task Manager's place just now. Try again.",
-        (Some(replace::WRITE), Mode::Remove) => "Nothing changed: Windows or an antivirus kept Saihai in Task Manager's place.",
-        (Some(_), Mode::Remove) => "Some of Saihai could not be removed. Task Manager has its place back.",
+        (Some(c), Mode::Install) => match c { replace::BLOCKED | replace::COPY | replace::LOST => replace::explain(code, true), _ => key("Setup stopped before it was done. An antivirus may have ended it.") },
+        (Some(FOLDER), Mode::Remove) => key("Nothing was removed: one of Saihai's folders leads somewhere else or can't be read. Everything is as it was."),
+        (Some(replace::UNSURE), Mode::Remove) => key("Nothing changed: Windows couldn't check who has Task Manager's place just now. Try again."),
+        (Some(replace::WRITE), Mode::Remove) => key("Nothing changed: Windows or an antivirus kept Saihai in Task Manager's place."),
+        (Some(_), Mode::Remove) => key("Some of Saihai could not be removed. Task Manager has its place back."),
     }
 }
 

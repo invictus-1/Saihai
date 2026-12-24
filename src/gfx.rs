@@ -3,7 +3,7 @@
 
 //! Drawing without the GPU: a 32-bit bitmap in memory, GDI for text (which brings font fallback),
 //! and our own anti-aliased shapes. Starting a GPU device costs ~200 ms here; this costs almost nothing.
-use crate::{icons, wide};
+use crate::{icons, wide, words::Lang};
 use std::{collections::HashMap, ptr::null_mut};
 use windows_sys::Win32::{Foundation::*, Graphics::Gdi::*};
 
@@ -26,6 +26,8 @@ pub struct Icon { pub size: i32, pub px: Vec<u32> } // straight-alpha ARGB
 pub struct Canvas {
     pub w: i32, pub h: i32, pub dc: HDC, bmp: HBITMAP, bits: *mut u32,
     pub scale: f32, fonts: Vec<HFONT>, clip: R, pending: bool, masks: HashMap<(*const u8, i32), Vec<u8>>,
+    /// What did not fit and lost its end, for tests.
+    #[cfg(test)] pub cut: std::cell::RefCell<Vec<String>>,
 }
 
 fn cref(c: u32) -> COLORREF { (c >> 16 & 255) | (c & 0xff00) | (c & 255) << 16 }
@@ -35,11 +37,25 @@ pub fn blend(a: u32, b: u32, t: u32) -> u32 { // t 0..=255, share of a
     f(16) << 16 | f(8) << 8 | f(0)
 }
 
+/// Whether a line may end before `u[n]` although there is no space: Chinese and Japanese stand without them. A line
+/// never begins with a sign that closes something or belongs to what is before it, and never ends with one that opens.
+fn breaks(u: &[u16], n: usize) -> bool {
+    let wide = |c: u16| matches!(c, 0x2e80..=0x9fff | 0xf900..=0xfaff | 0xff00..=0xffef);
+    let is = |all: &str, c: u16| all.chars().any(|x| x as u32 == c as u32);
+    let (a, b) = (u[n - 1], u[n]);
+    (wide(a) || wide(b)) && !is("、。，．・：；？！）」』】〕》〉”’…ー々ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮ％,.:;?!)%", b) && !is("（「『【〔《〈“‘(", a)
+}
+
+/// The app keeps its one canvas as long as it runs. Tests make hundreds, and Windows gives a program 10,000 such things.
+#[cfg(test)]
+impl Drop for Canvas {
+    fn drop(&mut self) { unsafe { DeleteDC(self.dc); for f in self.fonts.drain(..) { DeleteObject(f); } if !self.bmp.is_null() { DeleteObject(self.bmp); } } }
+}
 impl Canvas {
     pub fn new(scale: f32) -> Canvas {
         let dc = unsafe { CreateCompatibleDC(null_mut()) };
         unsafe { SetBkMode(dc, TRANSPARENT as i32); }
-        let mut c = Canvas { w: 0, h: 0, dc, bmp: null_mut(), bits: null_mut(), scale, fonts: vec![], clip: R::default(), pending: false, masks: HashMap::new() };
+        let mut c = Canvas { w: 0, h: 0, dc, bmp: null_mut(), bits: null_mut(), scale, fonts: vec![], clip: R::default(), pending: false, masks: HashMap::new(), #[cfg(test)] cut: Default::default() };
         c.set_scale(scale);
         c
     }
@@ -48,8 +64,10 @@ impl Canvas {
             self.scale = scale; self.masks.clear();
             SelectObject(self.dc, GetStockObject(SYSTEM_FONT));
             for f in self.fonts.drain(..) { DeleteObject(f); }
-            let text = "Segoe UI Variable Text"; let mono = "Cascadia Mono";
-            for (face, px, weight) in [(text, 13.0, 400), (text, 13.0, 600), (text, 12.0, 400), (text, 11.0, 600), (mono, 12.0, 400), (mono, 12.0, 700), (mono, 12.0, 400), (mono, 20.0, 400), (text, 18.0, 600), ("Yu Gothic UI", 16.0, 700), ("Segoe UI Variable Display", 32.0, 700), ("Yu Gothic UI", 26.0, 700)] {
+            let mono = "Cascadia Mono";
+            // Chinese and Japanese share characters but not their shapes, so each has Windows' own face for it.
+            let (text, title) = match crate::words::lang() { Lang::Zh => ("Microsoft YaHei UI", "Microsoft YaHei UI"), Lang::Ja => ("Yu Gothic UI", "Yu Gothic UI"), Lang::Ko => ("Malgun Gothic", "Malgun Gothic"), _ => ("Segoe UI Variable Text", "Segoe UI Variable Display") };
+            for (face, px, weight) in [(text, 13.0, 400), (text, 13.0, 600), (text, 12.0, 400), (text, 11.0, 600), (mono, 12.0, 400), (mono, 12.0, 700), (mono, 12.0, 400), (mono, 20.0, 400), (text, 18.0, 600), ("Yu Gothic UI", 16.0, 700), (title, 32.0, 700), ("Yu Gothic UI", 26.0, 700)] {
                 self.fonts.push(CreateFontW(-(px * scale).round() as i32, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET as u32, 0, 0, 6 /* CLEARTYPE_NATURAL_QUALITY */, 0, wide(face).as_ptr()));
             }
         }
@@ -203,6 +221,7 @@ impl Canvas {
         let mut u: Vec<u16> = s.encode_utf16().take(2048).collect();
         let n = self.fit(&u, r.w);
         if n < u.len() {
+            #[cfg(test)] self.cut.borrow_mut().push(s.into());
             let dots = self.width(f, "…");
             let mut n = self.fit(&u, r.w - dots);
             if n > 0 && (0xD800..0xDC00).contains(&u[n - 1]) { n -= 1; }
@@ -239,10 +258,10 @@ impl Canvas {
         while i < u.len() && out.len() < max {
             let rest = &u[i..];
             let mut n = self.fit(rest, w).max(1);
-            if n < rest.len() { if let Some(k) = rest[..n].iter().rposition(|&c| c == 32 || c == 92) { if k > n / 3 { n = k + 1; } } }
+            if n < rest.len() { if let Some(k) = (1..=n).rev().find(|&k| matches!(rest[k - 1], 32 | 92) || breaks(rest, k)) { if k > n / 3 + 1 { n = k; } } }
             let mut l = String::from_utf16_lossy(&rest[..n]);
             i += n;
-            if out.len() + 1 == max && i < u.len() { l.push('…'); }
+            if out.len() + 1 == max && i < u.len() { l.push('…'); #[cfg(test)] self.cut.borrow_mut().push(s.into()); }
             out.push(l.trim().to_string());
         }
         out

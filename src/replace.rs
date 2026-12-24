@@ -3,7 +3,7 @@
 
 //! Standing in for Task Manager, and the ways back to it.
 //! Windows starts the program named in the registry value below whenever anything starts taskmgr.exe.
-use crate::{info::Handle, wide};
+use crate::{info::Handle, wide, words::key};
 use std::{
     path::{Path, PathBuf},
     ptr::{null, null_mut},
@@ -323,7 +323,7 @@ fn log(exe: &Path, s: &str) {
         let _ = std::fs::write(&f, old.lines().rev().take(100).collect::<Vec<_>>().into_iter().rev().map(|l| format!("{l}\r\n")).collect::<String>());
     }
     let t = crate::sys::now();
-    let _ = std::fs::OpenOptions::new().create(true).append(true).open(&f).and_then(|mut o| write!(o, "{} - {s}\r\n", crate::sys::clock(t)));
+    let _ = std::fs::OpenOptions::new().create(true).append(true).open(&f).and_then(|mut o| write!(o, "{} - {s}\r\n", crate::sys::stamp(t)));
 }
 /// When and why the safety check last gave Task Manager its place back, if that is the last thing that happened.
 pub fn given_back() -> Option<(String, String)> { given_back_in(&std::fs::read_to_string(installed()?.with_file_name(LOG)).ok()?) }
@@ -397,25 +397,25 @@ const ACCESS_DENIED: u32 = 5;
 /// What to tell the person, for each way `apply` can end.
 pub fn explain(code: Option<u32>, on: bool) -> &'static str {
     match code {
-        Some(DONE) if on => "Done. Ctrl+Shift+Esc now opens Saihai.",
-        Some(DONE) => "Done. Ctrl+Shift+Esc opens Windows' Task Manager again.",
-        None => "Nothing changed: Windows did not get an administrator's OK.",
-        Some(TAKEN) => "Nothing changed: another program already replaces Task Manager.",
-        Some(COPY) => "Nothing changed: Saihai could not be copied to Program Files.",
-        Some(BLOCKED) => "Nothing changed: the copy in Program Files did not run. An antivirus may have stopped it.",
-        Some(LOST) => "Saihai's copy in Program Files was lost. Windows' Task Manager gets its place back.",
-        Some(GUARD) => "Nothing changed: the safety check could not be set up.",
-        Some(WRITE) if !on => "Nothing changed, also not the safety check: Windows or an antivirus refused the change.",
-        Some(UNSURE) => "Nothing changed: Windows couldn't check just now. Try again.",
-        Some(STUCK) => "Saihai still has Task Manager's place: Windows or an antivirus refused to give it back.",
-        Some(WRITE) => "Nothing changed: Windows refused the change. Security software is the usual reason. Windows' Task Manager still opens with Ctrl+Shift+Esc. Try again after a restart.",
-        Some(DENIED) => "Nothing changed: Windows refused the change (access denied, error 5). Security software is the usual reason. Windows' Task Manager still opens with Ctrl+Shift+Esc. Try again after a restart.",
-        Some(WRITE_FREED) => "Undone: Windows refused the change, so Windows' Task Manager has its place back. Security software is the usual reason. Try again after a restart.",
-        Some(HELD) => "Nothing changed: Windows refused the change, so Saihai keeps Task Manager's place as before. Security software is the usual reason. Try again after a restart.",
-        Some(DENIED_FREED) => "Undone: Windows refused the change (access denied, error 5), so Windows' Task Manager has its place back. Security software is the usual reason. Try again after a restart.",
-        Some(REDIRECT) => "Undone: Windows did not open Saihai in Task Manager's place.",
-        Some(BACK) => "Undone: the way back to Windows' Task Manager did not work.",
-        Some(_) => "Something went wrong. Check the switch to see which task manager is in place.",
+        Some(DONE) if on => key("Done. Ctrl+Shift+Esc now opens Saihai."),
+        Some(DONE) => key("Done. Ctrl+Shift+Esc opens Windows' Task Manager again."),
+        None => key("Nothing changed: Windows did not get an administrator's OK."),
+        Some(TAKEN) => key("Nothing changed: another program already replaces Task Manager."),
+        Some(COPY) => key("Nothing changed: Saihai could not be copied to Program Files."),
+        Some(BLOCKED) => key("Nothing changed: the copy in Program Files did not run. An antivirus may have stopped it."),
+        Some(LOST) => key("Saihai's copy in Program Files was lost. Windows' Task Manager gets its place back."),
+        Some(GUARD) => key("Nothing changed: the safety check could not be set up."),
+        Some(WRITE) if !on => key("Nothing changed, also not the safety check: Windows or an antivirus refused the change."),
+        Some(UNSURE) => key("Nothing changed: Windows couldn't check just now. Try again."),
+        Some(STUCK) => key("Saihai still has Task Manager's place: Windows or an antivirus refused to give it back."),
+        Some(WRITE) => key("Nothing changed: Windows refused the change. Security software is the usual reason. Windows' Task Manager still opens with Ctrl+Shift+Esc. Try again after a restart."),
+        Some(DENIED) => key("Nothing changed: Windows refused the change (access denied, error 5). Security software is the usual reason. Windows' Task Manager still opens with Ctrl+Shift+Esc. Try again after a restart."),
+        Some(WRITE_FREED) => key("Undone: Windows refused the change, so Windows' Task Manager has its place back. Security software is the usual reason. Try again after a restart."),
+        Some(HELD) => key("Nothing changed: Windows refused the change, so Saihai keeps Task Manager's place as before. Security software is the usual reason. Try again after a restart."),
+        Some(DENIED_FREED) => key("Undone: Windows refused the change (access denied, error 5), so Windows' Task Manager has its place back. Security software is the usual reason. Try again after a restart."),
+        Some(REDIRECT) => key("Undone: Windows did not open Saihai in Task Manager's place."),
+        Some(BACK) => key("Undone: the way back to Windows' Task Manager did not work."),
+        Some(_) => key("Something went wrong. Check the switch to see which task manager is in place."),
     }
 }
 

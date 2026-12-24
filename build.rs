@@ -46,6 +46,22 @@ fn main() {
     }
     o.push_str("];\n");
     fs::write(Path::new(&env::var("OUT_DIR").unwrap()).join("themes.rs"), o).unwrap();
+    fs::write(Path::new(&env::var("OUT_DIR").unwrap()).join("words.rs"), words()).unwrap();
+}
+
+/// lang/*.json as tables in the order of their keys, so that nothing has to be read or sorted when Saihai starts.
+fn words() -> String {
+    let mut o = String::from("pub static ALL: [&[(&str, &[&str])]; 7] = [\n");
+    for l in ["en", "de", "es", "ru", "zh", "ja", "ko"] {
+        println!("cargo:rerun-if-changed=lang/{l}.json");
+        let all: serde_json::Value = serde_json::from_str(&fs::read_to_string(format!("lang/{l}.json")).unwrap()).unwrap_or_else(|e| panic!("lang/{l}.json: {e}"));
+        let mut all: Vec<(&String, Vec<&str>)> = all.as_object().unwrap().iter().map(|(k, v)| (k, match v { serde_json::Value::Array(a) => a.iter().map(|f| f.as_str().unwrap()).collect(), v => vec![v.as_str().unwrap()] })).collect();
+        all.sort();
+        o.push_str("  &[");
+        for (k, forms) in all { write!(o, "({k:?}, &{forms:?}), ").unwrap(); }
+        o.push_str("],\n");
+    }
+    o + "];\n"
 }
 
 fn pad(b: &mut Vec<u8>) { while b.len() % 4 != 0 { b.push(0); } }

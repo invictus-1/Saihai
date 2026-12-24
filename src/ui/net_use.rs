@@ -22,7 +22,7 @@ pub struct Net {
 }
 
 /// A megabit a second is 125,000 bytes.
-pub(super) fn mbps(b: f64) -> String { let m = b / 125_000.0; if m < 0.05 { "0 Mbps".into() } else if m < 99.95 { format!("{m:.1} Mbps") } else { format!("{} Mbps", commas(m.round() as u64)) } }
+pub(super) fn mbps(b: f64) -> String { let m = b / 125_000.0; fill("{n} Mbps", &[("n", &if m < 0.05 { "0".into() } else if m < 99.95 { num(&format!("{m:.1}")) } else { commas(m.round() as u64) })]) }
 
 impl Net {
     pub(super) fn start(&mut self, w: &Workers) {
@@ -63,11 +63,11 @@ impl Net {
     /// For the Network tab.
     pub(super) fn says(&self, k: Key, sys: &Sys) -> Vec<It> {
         let Some(p) = &self.procs else { return vec![] };
-        if !self.sees(k, sys) { return vec![It::Note("Windows only tells an administrator how much this process sends and receives.".into())]; }
+        if !self.sees(k, sys) { return vec![It::Note(tr("Windows only tells an administrator how much this process sends and receives.").into())]; }
         let (now, sum) = (p.get(&k.0).copied().unwrap_or_default(), self.sums.get(&k).copied().unwrap_or_default());
-        let part = |b: f64| if b < 52428.0 { format!("{:.0} KB", (b / 1024.0).ceil()) } else { size(b as u64) };
-        let mut v = vec![It::Say(None, format!("Receiving {} and sending {}.", mbps(now.0), mbps(now.1)))];
-        if sum.0 + sum.1 > 0.0 { v.push(It::Note(format!("{} received and {} sent since Saihai began counting.", part(sum.0), part(sum.1)))); }
+        let part = |b: f64| if b < 52428.0 { fill("{n} KB", &[("n", &(b / 1024.0).ceil())]) } else { size(b as u64) };
+        let mut v = vec![It::Say(None, fill("Receiving {down} and sending {up}.", &[("down", &mbps(now.0)), ("up", &mbps(now.1))]))];
+        if sum.0 + sum.1 > 0.0 { v.push(It::Note(fill("{down} received and {up} sent since Saihai began counting.", &[("down", &part(sum.0)), ("up", &part(sum.1))]))); }
         v
     }
 }

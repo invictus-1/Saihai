@@ -53,12 +53,12 @@ impl App {
         self.links.order = self.links.list().map(|l| l.id).collect();
     }
     fn owner(&self, l: &Link) -> Option<Key> { l.key.filter(|k| self.sys.procs.contains_key(k)) }
-    fn link_name(&self, l: &Link) -> String { self.owner(l).map_or(format!("Process {}", l.pid), |k| self.title(k)) }
+    fn link_name(&self, l: &Link) -> String { self.owner(l).map_or(fill("Process {id}", &[("id", &l.pid)]), |k| self.title(k)) }
     pub(super) fn link_cell(&self, l: &Link, c: Col) -> String {
         match c {
             Col::Name => self.link_name(l),
             Col::Pid => l.pid.to_string(),
-            Col::Status => l.conn.state.into(),
+            Col::Status => tr(l.conn.state).into(),
             Col::Remote => l.conn.remote.clone(),
             Col::Local => l.conn.local.clone(),
             Col::Kind => if l.conn.udp { "UDP" } else { "TCP" }.into(),
@@ -99,7 +99,7 @@ impl App {
     }
     pub(super) fn links_line(&self) -> String {
         let live = self.links.all.iter().filter(|l| l.conn.state != "Listening").count();
-        format!("{}, {}", plural(live, "connection", "connections"), plural(self.links.all.len() - live, "open port", "open ports"))
+        words::list(&[count("{n} connections", live, &[]), count("{n} open ports", self.links.all.len() - live, &[])])
     }
     pub(super) fn draw_links(&mut self, r: R) {
         let t = self.th();
@@ -132,7 +132,7 @@ impl App {
             if on { self.cv.fill(R::new(row.x, row.y, p3, row.h), t.accent); }
         }
         if shown.is_empty() {
-            let s = if !self.links.loaded { "Looking…".into() } else if self.filter.is_empty() { "No program has a connection.".into() } else { format!("No connection matches “{}”. Esc clears the filter.", self.filter) };
+            let s = if !self.links.loaded { tr("Looking…").into() } else if self.filter.is_empty() { tr("No program has a connection.").into() } else { fill("No connection matches “{filter}”. Esc clears the filter.", &[("filter", &self.filter)]) };
             self.draw_empty(v, s);
         }
         self.cv.unclip(old);

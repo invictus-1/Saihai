@@ -2,7 +2,7 @@
 // Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
 
 //! Windows' services: what there is, and starting, stopping and restarting one.
-use crate::wide;
+use crate::{wide, words::key};
 use std::{ptr::{null, null_mut}, time::{Duration, Instant}};
 use windows_sys::Win32::{Foundation::*, System::Services::*};
 
@@ -25,10 +25,10 @@ pub struct Svc {
     /// Whether the fields from `starts` on have been read.
     pub known: bool,
 }
-pub const DISABLED: &str = "Disabled";
+pub const DISABLED: &str = key("Disabled");
 impl Svc {
     pub fn running(&self) -> bool { self.state != SERVICE_STOPPED }
-    pub fn status(&self) -> &'static str { match self.state { SERVICE_STOPPED => "Stopped", SERVICE_START_PENDING | SERVICE_CONTINUE_PENDING => "Starting", SERVICE_STOP_PENDING => "Stopping", SERVICE_PAUSED | SERVICE_PAUSE_PENDING => "Paused", _ => "Running" } }
+    pub fn status(&self) -> &'static str { match self.state { SERVICE_STOPPED => key("Stopped"), SERVICE_START_PENDING | SERVICE_CONTINUE_PENDING => key("Starting"), SERVICE_STOP_PENDING => key("Stopping"), SERVICE_PAUSED | SERVICE_PAUSE_PENDING => key("Paused"), _ => key("Running") } }
 }
 
 struct Sc(SC_HANDLE);
@@ -84,7 +84,7 @@ fn describe(m: &Sc, s: &mut Svc, b: &mut [u64]) {
         if more(b, SERVICE_CONFIG_DESCRIPTION) { s.about = text((*(b.as_ptr() as *const SERVICE_DESCRIPTIONW)).lpDescription); }
         if QueryServiceConfigW(h.0, b.as_mut_ptr() as *mut _, 8192, &mut n) == 0 { return; }
         let c = &*(b.as_ptr() as *const QUERY_SERVICE_CONFIGW);
-        s.starts = match c.dwStartType { SERVICE_AUTO_START if late => "Automatic, delayed", SERVICE_AUTO_START => "Automatic", SERVICE_DEMAND_START if called => "When needed", SERVICE_DEMAND_START => "Manual", SERVICE_DISABLED => DISABLED, _ => "With Windows" };
+        s.starts = match c.dwStartType { SERVICE_AUTO_START if late => key("Automatic, delayed"), SERVICE_AUTO_START => key("Automatic"), SERVICE_DEMAND_START if called => key("When needed"), SERVICE_DEMAND_START => key("Manual"), SERVICE_DISABLED => DISABLED, _ => key("With Windows") };
         s.path = text(c.lpBinaryPathName);
         s.user = text(c.lpServiceStartName);
         // A name with a plus in front is a group of drivers.
@@ -133,12 +133,12 @@ const LEFT: u32 = 5;
 pub fn explain(code: Option<u32>) -> &'static str {
     match code {
         Some(0) => "",
-        None => "Nothing changed: Windows did not get an administrator's OK.",
-        Some(SLOW) => "The service is taking longer than 30 seconds. It may still get there.",
-        Some(NOT_STARTED) => "The service did not start.",
-        Some(HALF) => "The service restarted, but not every service that needs it did.",
-        Some(LEFT) => "The service did not stop within 30 seconds, so it was not started again. Start it once it has stopped.",
-        Some(_) => "Windows refused it.",
+        None => key("Nothing changed: Windows did not get an administrator's OK."),
+        Some(SLOW) => key("The service is taking longer than 30 seconds. It may still get there."),
+        Some(NOT_STARTED) => key("The service did not start."),
+        Some(HALF) => key("The service restarted, but not every service that needs it did."),
+        Some(LEFT) => key("The service did not stop within 30 seconds, so it was not started again. Start it once it has stopped."),
+        Some(_) => key("Windows refused it."),
     }
 }
 

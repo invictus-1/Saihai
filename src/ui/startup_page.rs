@@ -112,18 +112,18 @@ impl App {
         let Some(i) = self.start_at() else { return };
         if self.starts.busy { return; }
         let e = self.starts.list[i].clone();
-        if e.locked { return self.say("Your organisation decides this one.".into()); }
+        if e.locked { return self.say(tr("Your organisation decides this one.").into()); }
         let on = !e.on;
         let Some(w) = &self.workers else { self.starts.list[i].on = on; return };
         self.starts.busy = true;
         match startup::args(&e, on).filter(|_| !replace::elevated()) {
-            Some(a) => w.later(move || Msg::Turned(match replace::as_admin(&a, true) { Some(0) => "", None => "Nothing changed: Windows did not get an administrator's OK.", _ => "Nothing changed: Windows or an antivirus refused it." })),
-            None => w.later(move || Msg::Turned(if startup::set(e.place, &e.name, on) { "" } else { "Nothing changed: Windows or an antivirus refused it." })),
+            Some(a) => w.later(move || Msg::Turned(match replace::as_admin(&a, true) { Some(0) => "", None => key("Nothing changed: Windows did not get an administrator's OK."), _ => key("Nothing changed: Windows or an antivirus refused it.") })),
+            None => w.later(move || Msg::Turned(if startup::set(e.place, &e.name, on) { "" } else { key("Nothing changed: Windows or an antivirus refused it.") })),
         }
     }
-    pub(super) fn turned(&mut self, why: &str) {
+    pub(super) fn turned(&mut self, why: &'static str) {
         self.starts.busy = false;
-        if !why.is_empty() { self.say(why.into()); }
+        if !why.is_empty() { self.say(tr(why).into()); }
         self.load_startup();
     }
     /// The command bar's button: its label, or nothing when there is nothing to turn.
@@ -157,34 +157,34 @@ impl App {
             let side = self.beside(Table::Startup, row);
             for (c, cr) in self.cols(Table::Startup, row) {
                 let old = self.cv.clip(if c == Col::Name { row } else { side });
-                let tr = R::new(cr.x + p8, cr.y, cr.w - p8 * 2, cr.h);
+                let cell = R::new(cr.x + p8, cr.y, cr.w - p8 * 2, cr.h);
                 match c {
                     Col::Name => {
                         let (s, x) = (self.icon_px(), cr.x + p16);
                         self.draw_tile(e.icon.clone(), &e.title, x, cr.y + (cr.h - s) / 2, s);
                         let x = x + s + p(10.0);
                         let w = self.cv.text(F::Body, R::new(x, cr.y, cr.right() - x - p8, cr.h), if e.on { t.ink } else { t.ink_muted }, &e.title);
-                        if e.gone { self.cv.text(F::Small, R::new(x + w + p12, cr.y, (cr.right() - x - w - p12 - p8).max(0), cr.h), t.warn, "File is gone"); }
+                        if e.gone { self.cv.text(F::Small, R::new(x + w + p12, cr.y, (cr.right() - x - w - p12 - p8).max(0), cr.h), t.warn, tr("File is gone")); }
                     }
-                    Col::By => { self.cv.text(F::Body, tr, t.ink_muted, &e.file.company); }
+                    Col::By => { self.cv.text(F::Body, cell, t.ink_muted, &e.file.company); }
                     Col::Now => match now.get(i).copied().flatten() {
                         Some((n, m)) if n > 0 => {
                             let level = heat(m as f64 / 1048576.0, [100.0, 500.0, 2000.0, 8000.0]);
                             if level > 0 { self.cv.fill(cr, [t.heat_1, t.heat_2, t.heat_3, t.heat_4][level - 1]); }
-                            self.cv.text_r(F::Num, tr, if level == 4 { t.on_heat } else { t.ink }, &size(m));
+                            self.cv.text_r(F::Num, cell, if level == 4 { t.on_heat } else { t.ink }, &size(m));
                         }
-                        Some(_) => { self.cv.text_r(F::Body, tr, t.ink_muted, "No"); }
-                        None => { self.cv.text_r(F::Body, tr, t.ink_muted, "–"); }
+                        Some(_) => { self.cv.text_r(F::Body, cell, t.ink_muted, tr("No")); }
+                        None => { self.cv.text_r(F::Body, cell, t.ink_muted, "–"); }
                     },
                     Col::Impact => {
-                        let (s, ink) = match e.impact { Some(Impact::High) => ("High", t.danger), Some(Impact::Medium) => ("Medium", t.ink), Some(Impact::Low) => ("Low", t.ink_muted), None if self.starts.known => ("Not measured", t.ink_muted), None => ("–", t.ink_muted) };
-                        self.cv.text(F::Body, R::new(tr.x + p8, tr.y, tr.w, tr.h), ink, s);
+                        let (s, ink) = match e.impact { Some(Impact::High) => (tr("High||impact"), t.danger), Some(Impact::Medium) => (tr("Medium||impact"), t.ink), Some(Impact::Low) => (tr("Low||impact"), t.ink_muted), None if self.starts.known => (tr("Not measured"), t.ink_muted), None => ("–", t.ink_muted) };
+                        self.cv.text(F::Body, R::new(cell.x + p8, cell.y, cell.w, cell.h), ink, s);
                     }
                     Col::On => {
                         let (sw, sh) = (p(34.0), p(18.0));
                         let s = R::new(cr.right() - p8 - sw, cr.y + (cr.h - sh) / 2, sw, sh);
                         if !e.locked { self.hit(cr.and(v).and(side), Act::StartTurn(Some(i))); self.draw_switch(s, e.on); }
-                        self.cv.text_r(F::Body, R::new(cr.x, cr.y, if e.locked { cr.w - p8 } else { s.x - cr.x - p8 }, cr.h), if e.on { t.ink } else { t.ink_muted }, if e.on { "On" } else { "Off" });
+                        self.cv.text_r(F::Body, R::new(cr.x, cr.y, if e.locked { cr.w - p8 } else { s.x - cr.x - p8 }, cr.h), if e.on { t.ink } else { t.ink_muted }, if e.on { tr("On") } else { tr("Off") });
                     }
                     _ => {}
                 }
@@ -193,13 +193,13 @@ impl App {
             if on { self.cv.fill(R::new(row.x, row.y, p3, row.h), t.accent); }
         }
         if shown.is_empty() {
-            let s = if !self.starts.loaded { "Looking…".into() } else if list.is_empty() { "Nothing starts by itself when you sign in.".into() } else { format!("No startup app matches “{}”. Esc clears the filter.", self.filter) };
+            let s = if !self.starts.loaded { tr("Looking…").into() } else if list.is_empty() { tr("Nothing starts by itself when you sign in.").into() } else { fill("No startup app matches “{filter}”. Esc clears the filter.", &[("filter", &self.filter)]) };
             self.draw_empty(v, s);
         }
         self.cv.unclip(old);
         // The header, with what everything together costs now.
         let on = shown.iter().filter(|i| list[**i].on).count();
-        self.draw_head(Table::Startup, R::new(r.x, r.y, r.w, head), |c| match c { Col::Now => size(total), Col::On => format!("{on} on"), _ => String::new() });
+        self.draw_head(Table::Startup, R::new(r.x, r.y, r.w, head), |c| match c { Col::Now => size(total), Col::On => fill("{n} on||how many startup apps are turned on", &[("n", &on)]), _ => String::new() });
         self.starts.list = list;
         self.draw_scroll(4);
         self.draw_slide(Table::Startup, v);
@@ -213,7 +213,7 @@ impl App {
         let p16 = p(16.0);
         self.cv.fill(r, t.bg);
         self.cv.fill(R::new(r.x, r.y, 1, r.h), t.line);
-        let Some(i) = self.start_at() else { return self.draw_hint(r, "Pick an app on the left", "to see what it starts, who made it and where it is set.") };
+        let Some(i) = self.start_at() else { return self.draw_hint(r, tr("Pick an app on the left"), tr("to see what it starts, who made it and where it is set.||goes on from Pick an app on the left, or is a sentence of its own")) };
         let e = self.starts.list[i].clone();
         let now = self.running()[i];
         let tile = p(32.0);
@@ -226,35 +226,35 @@ impl App {
         self.cv.text(F::Small, R::new(x, r.y + p(28.0), r.right() - x - p16, p(18.0)), t.ink_muted, &split(&e.path).1);
         self.cv.fill(R::new(r.x, self.side.y - 1, r.w, 1), t.line);
         let mut v = vec![It::Say(None, match (e.on, e.since) {
-            (true, _) if e.shared() => "Starts when anyone signs in to this PC.".into(),
-            (true, _) => "Starts when you sign in.".into(),
-            (_, s) if s > 0 => format!("Turned off {}, so it does not start.", ago((crate::sys::now() - s) / 10_000_000)),
-            _ => "Turned off, so it does not start.".into(),
+            (true, _) if e.shared() => tr("Starts when anyone signs in to this PC.").into(),
+            (true, _) => tr("Starts when you sign in.").into(),
+            (_, s) if s > 0 => fill("Turned off {when}, so it does not start.", &[("when", &ago((crate::sys::now() - s) / 10_000_000))]),
+            _ => tr("Turned off, so it does not start.").into(),
         })];
-        if e.locked { v.push(It::Say(None, "Your organisation decides this, so it cannot be changed here.".into())); }
-        if e.gone { v.push(It::Say(Some((ic::WARN, t.warn)), "Its file was not found, so there is nothing to start.".into())); } else if !e.path.is_empty() {
+        if e.locked { v.push(It::Say(None, tr("Your organisation decides this, so it cannot be changed here.").into())); }
+        if e.gone { v.push(It::Say(Some((ic::WARN, t.warn)), tr("Its file was not found, so there is nothing to start.").into())); } else if !e.path.is_empty() {
             v.push(self.say_signed(self.starts.signed.as_ref().filter(|s| s.0 == id(&e)).map(|s| &s.1)));
         }
         v.push(It::Say(None, match now {
-            Some((0, _)) => "Not running now.".into(),
-            Some((n, m)) => format!("Running now: {}, using {} of memory.", plural(n, "process", "processes"), size(m)),
-            None if e.path.is_empty() => "Its program is not known.".into(),
-            None => format!("{} runs many things, so what this entry uses cannot be told apart.", split(&e.path).1),
+            Some((0, _)) => tr("Not running now.").into(),
+            Some((n, m)) => count("Running now: {n} processes, using {memory} of memory.", n, &[("memory", &size(m))]),
+            None if e.path.is_empty() => tr("Its program is not known.").into(),
+            None => fill("{program} runs many things, so what this entry uses cannot be told apart.", &[("program", &split(&e.path).1)]),
         }));
-        v.push(It::Head("At the last sign-in".into()));
-        v.push(It::Say(None, match e.impact {
-            Some(Impact::High) => "High impact: it used more than a second of processor time, or more than 3 MB of the disk.",
-            Some(Impact::Medium) => "Medium impact: it used some processor time or disk.",
-            Some(Impact::Low) => "Low impact: it used hardly any processor time or disk.",
-            None if self.starts.known => "Windows did not measure it.",
-            None => "Windows only shows an administrator how much it slowed things down.",
-        }.into()));
-        v.push(It::Head("File".into()));
-        for (l, s, code) in [("Made by", &e.file.company, false), ("Version", &e.file.version, false), ("Location", &e.path, true), ("Started with", &e.cmd, true)] { if !s.is_empty() { v.push(It::Kv(l, s.clone(), code)); } }
-        v.push(It::Head("Where it is set".into()));
-        v.push(It::Kv("Place", e.source(), e.place != Place::Store));
-        if e.place != Place::Store { v.push(It::Kv("Called", e.name.clone(), true)); }
-        if e.shared() && self.workers.is_some() && !replace::elevated() { v.push(It::Note("Everyone on this PC shares it, so Windows asks for an administrator when you change it.".into())); }
+        v.push(It::Head(tr("At the last sign-in").into()));
+        v.push(It::Say(None, tr(match e.impact {
+            Some(Impact::High) => key("High impact: it used more than a second of processor time, or more than 3 MB of the disk."),
+            Some(Impact::Medium) => key("Medium impact: it used some processor time or disk."),
+            Some(Impact::Low) => key("Low impact: it used hardly any processor time or disk."),
+            None if self.starts.known => key("Windows did not measure it."),
+            None => key("Windows only shows an administrator how much it slowed things down."),
+        }).into()));
+        v.push(It::Head(tr("File").into()));
+        for (l, s, code) in [(tr("Made by"), &e.file.company, false), (tr("Version"), &e.file.version, false), (tr("Location"), &e.path, true), (tr("Started with||the command line"), &e.cmd, true)] { if !s.is_empty() { v.push(It::Kv(l, s.clone(), code)); } }
+        v.push(It::Head(tr("Where it is set").into()));
+        v.push(It::Kv(tr("Place||where a startup app is set"), e.source(), e.place != Place::Store));
+        if e.place != Place::Store { v.push(It::Kv(tr("Called||its name there"), e.name.clone(), true)); }
+        if e.shared() && self.workers.is_some() && !replace::elevated() { v.push(It::Note(tr("Everyone on this PC shares it, so Windows asks for an administrator when you change it.").into())); }
         self.draw_items(v, None);
         self.draw_scroll(1);
     }

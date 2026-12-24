@@ -4,6 +4,7 @@
 //! GPU use of each process, from Windows' own counters. They cover every user's processes without administrator
 //! rights, and one reading takes about a millisecond. Only read while a GPU column is showing.
 use std::{collections::{HashMap, HashSet}, ptr::null, sync::mpsc, time::Instant};
+use crate::words::tr;
 use windows_sys::{core::GUID, Win32::{Foundation::{ERROR_NOT_ENOUGH_MEMORY, HANDLE}, System::Performance::*}};
 
 #[derive(Clone, Default, Debug)]
@@ -103,6 +104,10 @@ fn news(seen: impl Iterator<Item = (u32, u32)>, known: &[(u32, u32)], others: &m
 }
 /// The Performance page counts them the same way.
 fn named(card: Option<usize>, all: usize) -> String { card.filter(|_| all > 1).map_or(String::new(), |i| format!("GPU {i}")) }
+/// A part of the card as it is shown. Windows' own names for the rest stay as they are.
+pub fn engine_name(k: &str) -> String {
+    match k { "Video decode" => tr("Video decode"), "Video encode" => tr("Video encode"), "Video processing" => tr("Video processing"), "Copy" => tr("Copy||a part of a graphics card"), "Optical flow" => tr("Optical flow"), "Other" => tr("Other||a part of a graphics card"), k => k }.into()
+}
 fn kind_name(k: &str) -> String {
     match k.trim_end_matches(|c: char| c.is_ascii_digit() || c == '_' || c == ' ') {
         _ if k == "3D" => "3D".into(),

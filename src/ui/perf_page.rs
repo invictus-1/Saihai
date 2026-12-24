@@ -8,7 +8,7 @@ use crate::perf::{Dev, Kind, More, Plot, SLOTS};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page { Processes, Performance, History, Startup, Users, Details, Services, Links, Settings }
-pub(super) const PAGES: [(Page, &str, &str); 9] = [(Page::Processes, "Processes", ic::PROCESSES), (Page::Performance, "Performance", ic::PERFORMANCE), (Page::History, "App history", ic::HISTORY), (Page::Startup, "Startup apps", ic::STARTUP), (Page::Users, "Users", ic::USERS), (Page::Details, "Details", ic::DETAILS), (Page::Services, "Services", ic::SERVICES), (Page::Links, "Connections", ic::LINKS), (Page::Settings, "Settings", ic::SETTINGS)];
+pub(super) const PAGES: [(Page, &str, &str); 9] = [(Page::Processes, key("Processes"), ic::PROCESSES), (Page::Performance, key("Performance"), ic::PERFORMANCE), (Page::History, key("App history"), ic::HISTORY), (Page::Startup, key("Startup apps"), ic::STARTUP), (Page::Users, key("Users"), ic::USERS), (Page::Details, key("Details"), ic::DETAILS), (Page::Services, key("Services"), ic::SERVICES), (Page::Links, key("Connections"), ic::LINKS), (Page::Settings, key("Settings"), ic::SETTINGS)];
 
 const CARD: f32 = 56.0;
 
@@ -81,7 +81,7 @@ impl App {
     }
     /// The name of the page under the pointer, drawn over whatever is beside the rail.
     pub(super) fn draw_rail_label(&mut self, r: R) {
-        let Some((i, name)) = PAGES.iter().enumerate().find(|(_, p)| self.hot == Some(Act::Page(p.0))).map(|(i, p)| (i, p.1)) else { return };
+        let Some((i, name)) = PAGES.iter().enumerate().find(|(_, p)| self.hot == Some(Act::Page(p.0))).map(|(i, p)| (i, tr(p.1))) else { return };
         let t = self.th();
         let (p4, p10, b) = (self.cv.px(4.0), self.cv.px(10.0), self.rail_item(r, i));
         let w = self.cv.width(F::Body, name) + p10 * 2;
@@ -93,7 +93,7 @@ impl App {
 
     pub(super) fn draw_perf(&mut self, r: R) {
         let t = self.th();
-        if self.devs.is_empty() { return self.draw_empty(r, "Reading the hardware…".into()); }
+        if self.devs.is_empty() { return self.draw_empty(r, tr("Reading the hardware…").into()); }
         // On a very narrow page the cards are graphs only.
         let cw = self.cv.px(if r.w >= self.cv.px(640.0) { 236.0 } else if r.w >= self.cv.px(420.0) { 196.0 } else { 68.0 });
         self.cards = R::new(r.x, r.y, cw, r.h);
@@ -141,11 +141,13 @@ impl App {
         let (v, p8, p16) = (self.body, p(8.0), p(16.0));
         let (x, w) = (v.x + p16, v.w - p16 * 2);
         // Wide figures get wide columns, so nothing shifts as the numbers change.
-        let cell = p(if matches!(d.kind, Kind::Mem | Kind::Gpu) { 190.0 } else { 140.0 });
+        let widest = d.figures.iter().map(|f| self.cv.width(F::Big, &f.1)).max().unwrap_or(0) + p8;
+        let cell = p(if matches!(d.kind, Kind::Mem | Kind::Gpu) { 190.0 } else { 140.0 }).max((widest + p(19.0)) / p(20.0) * p(20.0));
         let n = d.figures.len() as i32;
         let cols = match (w / cell).clamp(1, if n <= 4 { n.max(1) } else { 3 }) { 3 if n == 4 => 2, c => c };
-        let (fh, lh, lw) = (p(50.0), p(22.0), p(122.0));
-        let half = w >= p(500.0);
+        let (fh, lh) = (p(50.0), p(22.0));
+        let lw = d.facts.iter().map(|f| self.cv.width(F::Body, tr(f.0)) + p(12.0)).max().unwrap_or(0).max(p(122.0)).min(w * 45 / 100);
+        let half = w >= p(500.0).max(lw * 2 + p(200.0));
         let fw = if half { w / 2 } else { w };
         // Facts sit two to a row; a long one gets a row to itself.
         let mut cells = vec![];
@@ -172,8 +174,8 @@ impl App {
         self.cv.text(F::Small, R::new(x, y + p(29.0), w - bw, p(18.0)), t.ink_muted, &d.model);
         y += head;
         for plot in &d.plots { self.draw_plot(R::new(x, y, w, each), plot, d.kind); y += each; }
-        self.cv.text(F::Small, R::new(x, y - p(4.0), w, p(16.0)), t.ink_muted, "60 seconds ago");
-        self.cv.text_r(F::Small, R::new(x, y - p(4.0), w, p(16.0)), t.ink_muted, "Now");
+        self.cv.text(F::Small, R::new(x, y - p(4.0), w, p(16.0)), t.ink_muted, tr("60 seconds ago"));
+        self.cv.text_r(F::Small, R::new(x, y - p(4.0), w, p(16.0)), t.ink_muted, tr("Now||the end of a graph"));
         y += p(18.0);
         if let Some((used, cached)) = d.bar {
             let b = R::new(x, y + p8, w, p(12.0));
@@ -182,7 +184,7 @@ impl App {
             self.cv.fill(R::new(b.x, b.y, u, b.h), t.mem);
             self.cv.fill(R::new(b.x + u + p(1.0), b.y, (c - p(1.0)).max(0), b.h), blend(t.mem, t.graph_bg, 100));
             let (mut kx, s) = (x, p(8.0));
-            for (name, c) in [("In use", t.mem), ("Cached, given back when needed", blend(t.mem, t.graph_bg, 100)), ("Free", t.graph_bg)] {
+            for (name, c) in [(tr("In use"), t.mem), (tr("Cached, given back when needed"), blend(t.mem, t.graph_bg, 100)), (tr("Free||memory"), t.graph_bg)] {
                 self.cv.boxed(R::new(kx, y + p(28.0), s, s), 0, c, t.line_strong);
                 kx += s + p(6.0);
                 kx += self.cv.text(F::Small, R::new(kx, y + p(23.0), x + w - kx, p(18.0)), t.ink_muted, name) + p16;
@@ -192,12 +194,12 @@ impl App {
         y += p8;
         for (i, (l, s)) in d.figures.iter().enumerate() {
             let (cx, cy) = (x + i as i32 % cols * (w / cols), y + i as i32 / cols * fh);
-            self.cv.text(F::Small, R::new(cx, cy, w / cols - p8, p(16.0)), t.ink_muted, l);
+            self.cv.text(F::Small, R::new(cx, cy, w / cols - p8, p(16.0)), t.ink_muted, tr(l));
             self.cv.text(F::Big, R::new(cx, cy + p(16.0), w / cols - p8, p(26.0)), t.ink, s);
         }
         y += figures + p8;
         for ((l, s), (fx, row, fw)) in d.facts.iter().zip(cells) {
-            self.cv.text(F::Body, R::new(fx, y + row * lh, lw, lh), t.ink_muted, l);
+            self.cv.text(F::Body, R::new(fx, y + row * lh, lw, lh), t.ink_muted, tr(l));
             self.cv.text(F::Body, R::new(fx + lw, y + row * lh, fw - lw - p8, lh), t.ink, s);
         }
         self.cv.unclip(old);
@@ -214,14 +216,14 @@ impl App {
         // Windows' own share of the CPU is a Deep detail.
         let lines = &d.lines[..if kind == Kind::Cpu && !self.deep { 1 } else { d.lines.len() }];
         let cap = p(18.0);
-        let mut x = r.x + self.cv.text(F::Small, R::new(r.x, r.y, r.w, cap), t.ink, d.label) + p(14.0);
+        let mut x = r.x + self.cv.text(F::Small, R::new(r.x, r.y, r.w, cap), t.ink, tr(d.label)) + p(14.0);
         if lines.len() > 1 {
             for (i, (name, _)) in lines.iter().enumerate() {
                 let k = R::new(x, r.y + (cap - p(10.0)) / 2, p(16.0), p(10.0));
                 self.cv.boxed(k, 0, t.graph_bg, t.line);
                 self.cv.fill(R::new(k.x + p(2.0), k.y + p(4.0), k.w - p(4.0), p(2.0)), if i == 0 { tone } else { t.graph_ink });
                 x += p(21.0);
-                x += self.cv.text(F::Small, R::new(x, r.y, (r.right() - x).max(0), cap), t.ink_muted, name) + p(12.0);
+                x += self.cv.text(F::Small, R::new(x, r.y, (r.right() - x).max(0), cap), t.ink_muted, tr(name)) + p(12.0);
             }
         }
         self.cv.text_r(F::Small, R::new(x, r.y, (r.right() - x).max(0), cap), t.ink_muted, &d.top_text);
@@ -242,8 +244,8 @@ impl App {
         let Some(d) = self.devs.get(at) else { return };
         let (name, model) = (d.name.clone(), d.model.clone());
         let items = d.more.iter().map(|m| match m {
-            More::Head(s) => It::Head(s.to_string()),
-            More::Kv(l, s) => It::Kv(l, s.clone(), false),
+            More::Head(s) => It::Head(tr(s).to_string()),
+            More::Kv(l, s) => It::Kv(tr(l), s.clone(), false),
             More::Two(a, b, c) => It::Two(a.clone(), b.clone(), c.clone()),
             More::Cores(v, slow) => It::Cores(v.clone(), slow.clone()),
         }).collect();
@@ -272,7 +274,7 @@ impl App {
         let down = (v.len() as i32 + cols - 1) / cols * (h + cap + gap);
         if !slow.contains(&true) { return down; }
         let (mut x, d) = (x, self.cv.px(10.0));
-        for (c, s) in [(t.cpu, "Fast"), (t.gpu, "Efficient")] {
+        for (c, s) in [(t.cpu, tr("Fast||processor cores")), (t.gpu, tr("Efficient||processor cores"))] {
             self.cv.fill(R::new(x, y + down + (cap - d) / 2, d, d), c);
             x += d + gap;
             x += self.cv.text(F::Small, R::new(x, y + down, w / 2, cap), t.ink_muted, s) + cap;

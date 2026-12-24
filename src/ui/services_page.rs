@@ -90,18 +90,19 @@ impl App {
         let Some(s) = self.svc().cloned() else { return };
         if what == Do::Start { return self.served(s.name, what); }
         let also: Vec<&str> = services::needing(&self.svcs.all, &s.name).iter().map(|s| s.title.as_str()).collect();
-        let (verb, then) = if what == Do::Stop { ("Stop", "Whatever relies on it stops working until it is started again.") } else { ("Restart", "Whatever relies on it is interrupted for a moment.") };
-        let body = if also.is_empty() { then.to_string() } else { format!("{then} Also {}, because they need it: {}.", if what == Do::Stop { "stopped" } else { "restarted" }, also.join(", ")) };
-        self.confirm = Some(Confirm { title: format!("{verb} {}?", s.title), body, yes: false, verb, what: What::Serve(s.name, what) });
+        let stop = what == Do::Stop;
+        let (verb, title, then, more) = if stop { (tr("Stop||a service"), key("Stop {name}?||a service"), tr("Whatever relies on it stops working until it is started again."), key("Also stopped, because they need it: {services}.")) } else { (tr("Restart"), key("Restart {name}?||a service"), tr("Whatever relies on it is interrupted for a moment."), key("Also restarted, because they need it: {services}.")) };
+        let body = if also.is_empty() { then.to_string() } else { sentences(&[then, &fill(more, &[("services", &also.join(tr(", ||between things in a list")))])]) };
+        self.confirm = Some(Confirm { title: fill(title, &[("name", &s.title)]), body, yes: false, verb, what: What::Serve(s.name, what) });
     }
     pub(super) fn served(&mut self, name: String, what: Do) {
         let Some(w) = &self.workers else { return };
-        self.svcs.busy = Some((name.clone(), match what { Do::Start => "Starting", Do::Stop => "Stopping", Do::Restart => "Restarting" }));
+        self.svcs.busy = Some((name.clone(), match what { Do::Start => key("Starting"), Do::Stop => key("Stopping"), Do::Restart => key("Restarting") }));
         if replace::elevated() { w.later(move || Msg::Served(services::explain(Some(services::run(&name, what))))); } else { w.later(move || Msg::Served(services::explain(replace::as_admin(&services::args(&name, what), true)))); }
     }
-    pub(super) fn done_serving(&mut self, why: &str) {
+    pub(super) fn done_serving(&mut self, why: &'static str) {
         self.svcs.busy = None;
-        if !why.is_empty() { self.say(why.into()); }
+        if !why.is_empty() { self.say(tr(why).into()); }
         self.load_services();
     }
 
@@ -112,15 +113,15 @@ impl App {
             Col::Name => s.title.clone(),
             Col::Exe => s.name.clone(),
             Col::Pid => if s.pid == 0 { String::new() } else { s.pid.to_string() },
-            Col::Status => match &self.svcs.busy { Some((n, doing)) if *n == s.name => doing, _ => s.status() }.into(),
-            Col::Starts => s.starts.into(),
+            Col::Status => tr(match &self.svcs.busy { Some((n, doing)) if *n == s.name => doing, _ => s.status() }).into(),
+            Col::Starts => tr(s.starts).into(),
             Col::Group => s.group.clone(),
             Col::User => s.user.clone(),
             Col::About => s.about.clone(),
             _ => String::new(),
         }
     }
-    pub(super) fn services_line(&self) -> String { format!("{}, {} running", plural(self.svcs.all.len(), "service", "services"), self.svcs.all.iter().filter(|s| s.running()).count()) }
+    pub(super) fn services_line(&self) -> String { words::list(&[count("{n} services", self.svcs.all.len(), &[]), count("{n} running||services", self.svcs.all.iter().filter(|s| s.running()).count(), &[])]) }
     pub(super) fn draw_services(&mut self, r: R) {
         let t = self.th();
         let (p3, p8, p16, head, line) = (self.cv.px(3.0), self.cv.px(8.0), self.cv.px(16.0), self.cv.px(HEAD), self.cv.px(ROW));
@@ -149,7 +150,7 @@ impl App {
             if on { self.cv.fill(R::new(row.x, row.y, p3, row.h), t.accent); }
         }
         if shown.is_empty() {
-            let s = if !self.svcs.loaded { "Looking…".into() } else { format!("No service matches “{}”. Esc clears the filter.", self.filter) };
+            let s = if !self.svcs.loaded { tr("Looking…").into() } else { fill("No service matches “{filter}”. Esc clears the filter.", &[("filter", &self.filter)]) };
             self.draw_empty(v, s);
         }
         self.cv.unclip(old);
@@ -164,27 +165,27 @@ impl App {
         let p16 = self.cv.px(16.0);
         self.cv.fill(r, t.bg);
         self.cv.fill(R::new(r.x, r.y, 1, r.h), t.line);
-        let Some(s) = self.svc().cloned() else { return self.draw_hint(r, "Pick a service on the left", "to see what it does, what it needs and what needs it.") };
+        let Some(s) = self.svc().cloned() else { return self.draw_hint(r, tr("Pick a service on the left"), tr("to see what it does, what it needs and what needs it.||goes on from Pick a service on the left, or is a sentence of its own")) };
         self.cv.text(F::Title, R::new(r.x + p16, r.y + self.cv.px(6.0), r.w - p16 * 2, self.cv.px(22.0)), t.ink, &s.title);
         self.cv.text(F::Small, R::new(r.x + p16, r.y + self.cv.px(28.0), r.w - p16 * 2, self.cv.px(18.0)), t.ink_muted, &s.name);
         self.cv.fill(R::new(r.x, self.side.y - 1, r.w, 1), t.line);
         let mut v = vec![It::Say(None, match (s.running(), s.pid) {
-            (true, 0) => format!("{}.", s.status()),
-            (true, pid) => match self.svcs.all.iter().filter(|o| o.pid == pid).count() - 1 { 0 => format!("{} in process {pid}, on its own.", s.status()), n => format!("{} in process {pid}, together with {}.", s.status(), plural(n, "other service", "other services")) },
-            _ => "Not running.".into(),
+            (true, 0) => fill("{status}.||of a service", &[("status", &tr(s.status()))]),
+            (true, pid) => match self.svcs.all.iter().filter(|o| o.pid == pid).count() - 1 { 0 => fill("{status} in process {pid}, on its own.||status: like Running", &[("status", &tr(s.status())), ("pid", &pid)]), n => count("{status} in process {pid}, together with {n} other services.||status: like Running", n, &[("status", &tr(s.status())), ("pid", &pid)]) },
+            _ => tr("Not running.").into(),
         })];
-        v.push(It::Say(None, match s.starts {
-            "Automatic" => "Starts with Windows.", "Automatic, delayed" => "Starts a little after Windows, to keep out of the way.", "When needed" => "Windows starts it when something calls for it.", "Manual" => "Starts when a program or person starts it.",
-            services::DISABLED => "Disabled, so nothing can start it.", "With Windows" => "Windows starts it before anything else.", _ => "Windows does not say when it starts.",
-        }.into()));
-        if s.running() && !s.stoppable { v.push(It::Say(None, "Windows does not let anyone stop it.".into())); }
-        if !s.about.is_empty() { v.push(It::Head("What it does".into())); v.push(It::Note(s.about.clone())); }
+        v.push(It::Say(None, tr(match s.starts {
+            "Automatic" => key("Starts with Windows."), "Automatic, delayed" => key("Starts a little after Windows, to keep out of the way."), "When needed" => key("Windows starts it when something calls for it."), "Manual" => key("Starts when a program or person starts it."),
+            services::DISABLED => key("Disabled, so nothing can start it."), "With Windows" => key("Windows starts it before anything else."), _ => key("Windows does not say when it starts."),
+        }).into()));
+        if s.running() && !s.stoppable { v.push(It::Say(None, tr("Windows does not let anyone stop it.").into())); }
+        if !s.about.is_empty() { v.push(It::Head(tr("What it does").into())); v.push(It::Note(s.about.clone())); }
         let title = |n: &String| self.svcs.all.iter().find(|s| s.name.eq_ignore_ascii_case(n)).map_or(n.clone(), |s| s.title.clone());
-        if !s.needs.is_empty() { v.push(It::Head("It needs".into())); v.extend(s.needs.iter().map(|n| It::Say(None, title(n)))); }
+        if !s.needs.is_empty() { v.push(It::Head(tr("It needs||other services").into())); v.extend(s.needs.iter().map(|n| It::Say(None, title(n)))); }
         let above = services::needing(&self.svcs.all, &s.name);
-        if !above.is_empty() { v.push(It::Head(format!("Running and needing it ({})", above.len()))); v.extend(above.iter().map(|s| It::Say(None, s.title.clone()))); }
-        v.push(It::Head("Program".into()));
-        for (l, s, code) in [("Location", &s.path, true), ("Runs as", &s.user, false), ("Group", &s.group, false)] { if !s.is_empty() { v.push(It::Kv(l, s.clone(), code)); } }
+        if !above.is_empty() { v.push(It::Head(fill("Running and needing it ({n})", &[("n", &above.len())]))); v.extend(above.iter().map(|s| It::Say(None, s.title.clone()))); }
+        v.push(It::Head(tr("Program").into()));
+        for (l, s, code) in [(tr("Location"), &s.path, true), (tr("Runs as"), &s.user, false), (tr("Group"), &s.group, false)] { if !s.is_empty() { v.push(It::Kv(l, s.clone(), code)); } }
         self.draw_items(v, None);
         self.draw_scroll(1);
     }

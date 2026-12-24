@@ -62,6 +62,10 @@ features = ["Win32_System_Com", "Win32_System_Ole", "Win32_System_Variant", "Win
 [build-dependencies]
 serde_json = "1"
 
+# The tests hold the translations against the texts in the code.
+[dev-dependencies]
+serde_json = "1"
+
 [profile.release]
 opt-level = 3
 lto = true

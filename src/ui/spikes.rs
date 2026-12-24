@@ -10,12 +10,12 @@ pub enum Sort { Cpu, Mem, Io }
 pub struct Spike { pub key: Key, exe: String, pub title: String, pub sort: Sort, /** Percent, bytes grown, or bytes a second. */ pub most: f64, /** What memory grew from. */ base: f64, from: Instant, to: Instant }
 impl Spike {
     pub fn what(&self) -> String {
-        match self.sort { Sort::Cpu => format!("{:.0}% CPU", self.most), Sort::Mem => format!("{} more memory", size(self.most as u64)), Sort::Io => format!("{} read and written", rate(self.most)) }
+        match self.sort { Sort::Cpu => fill("{percent} CPU||how much a program used", &[("percent", &percent(self.most, 0))]), Sort::Mem => fill("{size} more memory", &[("size", &size(self.most as u64))]), Sort::Io => fill("{rate} read and written", &[("rate", &rate(self.most))]) }
     }
     pub fn when(&self, now: Instant) -> String {
         let (long, past) = ((self.to - self.from).as_secs() + 1, now.saturating_duration_since(self.to).as_secs());
-        let long = if long < 60 { plural(long as usize, "second", "seconds") } else { plural(long as usize / 60, "minute", "minutes") };
-        if past < MERGE { format!("now, for {long}") } else { format!("{}, for {long}", ago(past as i64)) }
+        let long = if long < 60 { count("{n} seconds||for how long", long as usize, &[]) } else { count("{n} minutes||for how long", long as usize / 60, &[]) };
+        if past < MERGE { fill("now, for {time}", &[("time", &long)]) } else { fill("{when}, for {time}||when: like 3 minutes ago", &[("when", &ago(past as i64)), ("time", &long)]) }
     }
 }
 /// Spikes of one program this many seconds apart are one.

@@ -7,7 +7,7 @@ use crate::history::{self, hour, Past, Use};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Span { Day, #[default] Week, Month }
-pub(super) const SPANS: [(Span, &str, &str); 3] = [(Span::Day, "Day", "last 24 hours"), (Span::Week, "Week", "last 7 days"), (Span::Month, "Month", "last 30 days")];
+pub(super) const SPANS: [Span; 3] = [Span::Day, Span::Week, Span::Month];
 
 #[derive(Default)]
 pub struct History {
@@ -31,9 +31,10 @@ pub(super) fn time(s: f64) -> String { let s = s as u64; format!("{}:{:02}:{:02}
 /// For sentences.
 fn long(s: f64) -> String {
     let m = (s / 60.0).round() as usize;
-    match m { 0 => "less than a minute".into(), 1..=59 => plural(m, "minute", "minutes"), _ if m % 60 == 0 || m >= 600 => plural((m + 30) / 60, "hour", "hours"), _ => format!("{} and {}", plural(m / 60, "hour", "hours"), plural(m % 60, "minute", "minutes")) }
+    let (hours, minutes) = (|n| count("{n} hours||for how long", n, &[]), |n| count("{n} minutes||for how long", n, &[]));
+    match m { 0 => tr("less than a minute||for how long").into(), 1..=59 => minutes(m), _ if m % 60 == 0 || m >= 600 => hours((m + 30) / 60), _ => fill("{hours} and {minutes}", &[("hours", &hours(m / 60)), ("minutes", &minutes(m % 60))]) }
 }
-pub(super) fn bytes(b: f64) -> String { if b >= 10_000.0 * 1048576.0 { crate::perf::gb(b as u64) } else if b < 52428.0 { "0 MB".into() } else { size(b as u64) } }
+pub(super) fn bytes(b: f64) -> String { if b >= 10_000.0 * 1048576.0 { crate::perf::gb(b as u64) } else if b < 52428.0 { fill("{n} MB", &[("n", &0)]) } else { size(b as u64) } }
 impl Span {
     /// Which bar an hour belongs to, counted back from now; nothing when it is too long ago.
     fn slot(self, h: i32, now: i32) -> Option<usize> {
@@ -41,7 +42,8 @@ impl Span {
         (back < n).then_some(back.max(0) as usize)
     }
     fn slots(self) -> usize { match self { Span::Day => 24, Span::Week => 7, Span::Month => 30 } }
-    fn words(self) -> &'static str { SPANS[self as usize].2 }
+    pub(super) fn name(self) -> &'static str { match self { Span::Day => tr("Day"), Span::Week => tr("Week"), Span::Month => tr("Month") } }
+    fn of(self, texts: [&'static str; 3]) -> &'static str { texts[self as usize] }
 }
 
 impl App {
@@ -103,7 +105,7 @@ impl App {
     }
     pub(super) fn history_key(&mut self, vk: u32, ctrl: bool) {
         let (n, page) = (self.past.shown.len() as i32, (self.past.view.h / self.cv.px(ROW).max(1) - 1).max(1));
-        let by = match vk { 0x31..=0x33 if ctrl => return self.set_span(SPANS[vk as usize - 0x31].0), 0x26 => -1, 0x28 => 1, 0x21 => -page, 0x22 => page, 0x24 => -n, 0x23 => n, 0x1B => return self.act(Act::Wipe), _ => return };
+        let by = match vk { 0x31..=0x33 if ctrl => return self.set_span(SPANS[vk as usize - 0x31]), 0x26 => -1, 0x28 => 1, 0x21 => -page, 0x22 => page, 0x24 => -n, 0x23 => n, 0x1B => return self.act(Act::Wipe), _ => return };
         if n == 0 { return; }
         let to = match self.past_at() { Some(i) => (i as i32 + by).clamp(0, n - 1), None if vk == 0x23 => n - 1, None => 0 };
         self.pick_past(to as usize);
@@ -124,19 +126,25 @@ impl App {
     }
     pub(super) fn past_texts(&self, c: Col) -> Vec<String> { self.past.shown.iter().map(|s| self.past_cell(s.0, &s.1, c)).collect() }
     /// Name, id and cells of every row, for screen readers.
-    pub(super) fn past_rows(&self, c: &[Col]) -> Vec<(String, String, Vec<String>)> { self.past.shown.iter().map(|s| { let p = &self.past.all[s.0]; (if p.gone { format!("{}, no longer here", p.title) } else { p.title.clone() }, p.id.clone(), c.iter().map(|c| self.past_cell(s.0, &s.1, *c)).collect()) }).collect() }
+    pub(super) fn past_rows(&self, c: &[Col]) -> Vec<(String, String, Vec<String>)> { self.past.shown.iter().map(|s| { let p = &self.past.all[s.0]; (if p.gone { fill("{name}, no longer here", &[("name", &p.title)]) } else { p.title.clone() }, p.id.clone(), c.iter().map(|c| self.past_cell(s.0, &s.1, *c)).collect()) }).collect() }
     #[cfg(test)]
     pub(super) fn past_total(&self) -> f64 { self.past.total.down }
     pub(super) fn history_line(&self) -> String {
-        let s = format!("{} in the {}, from Windows' own record of your account{}", plural(self.past.shown.len(), "app", "apps"), self.past.span.words(), if self.past.span == Span::Month { ". It keeps CPU time and time in front for a week only" } else { "" });
-        if self.past.reading { format!("{s}. Reading…") } else { s }
+        let n = self.past.shown.len();
+        let s = match self.past.span {
+            Span::Day => count("{n} apps in the last 24 hours, from Windows' own record of your account.", n, &[]),
+            Span::Week => count("{n} apps in the last 7 days, from Windows' own record of your account.", n, &[]),
+            Span::Month => count("{n} apps in the last 30 days, from Windows' own record of your account. It keeps CPU time and time in front for a week only.", n, &[]),
+        };
+        if self.past.reading { sentences(&[&s, tr("Reading…")]) } else { s }
     }
     /// Day, Week and Month, ending at `right`.
     pub(super) fn draw_spans(&mut self, right: i32, y: i32) -> i32 {
         let t = self.th();
         let (p10, h, rad) = (self.cv.px(if self.wide < self.cv.px(450.0) { 5.0 } else { 10.0 }), self.cv.px(30.0), self.rad(6.0));
         let mut x = right;
-        for (s, name, _) in SPANS.into_iter().rev() {
+        for s in SPANS.into_iter().rev() {
+            let name = s.name();
             let on = self.past.span == s;
             let w = self.cv.width(F::Bold, name) + p10 * 2;
             x -= w;
@@ -175,13 +183,13 @@ impl App {
             self.cv.fill(row, if on { t.accent_soft } else if hot { t.surface_raised } else { t.surface });
             let side = self.beside(Table::History, row);
             for (c, cr, text) in cells {
-                let tr = R::new(cr.x + p8, cr.y, cr.w - p8 * 2, cr.h);
+                let cell = R::new(cr.x + p8, cr.y, cr.w - p8 * 2, cr.h);
                 if c == Col::Name {
                     let (s, x) = (self.icon_px(), cr.x + p16);
                     self.draw_tile(icon.clone(), &title, x, cr.y + (cr.h - s) / 2, s);
                     let x = x + s + p8;
                     let w = self.cv.text(F::Body, R::new(x, cr.y, cr.right() - x - p8, cr.h), if gone { t.ink_muted } else { t.ink }, &title);
-                    let note = if gone { "No longer here" } else if service { "Service" } else if self.deep || names[&title] > 1 { &exe } else { "" };
+                    let note = if gone { tr("No longer here") } else if service { tr("Service") } else if self.deep || names[&title] > 1 { &exe } else { "" };
                     let rest = cr.right() - x - w - p12 - p8;
                     if rest >= self.cv.width(F::Small, note) { self.cv.text(F::Small, R::new(x + w + p12, cr.y, rest, cr.h), t.ink_muted, note); }
                     continue;
@@ -193,16 +201,16 @@ impl App {
                         let all = figure(c, &total).unwrap_or(0.0);
                         let level = if all > 0.0 { heat(n * 100.0 / all, [1.0, 5.0, 15.0, 40.0]) } else { 0 };
                         if level > 0 { self.cv.fill(cr, [t.heat_1, t.heat_2, t.heat_3, t.heat_4][level - 1]); }
-                        self.cv.text_r(F::Num, tr, if level == 4 { t.on_heat } else if text.starts_with("0 ") || text == "0:00:00" { t.ink_faint } else { t.ink }, &text);
+                        self.cv.text_r(F::Num, cell, if level == 4 { t.on_heat } else if text.starts_with("0 ") || text == "0:00:00" { t.ink_faint } else { t.ink }, &text);
                     }
-                    None => { self.cv.text(F::Body, tr, t.ink_muted, &text); }
+                    None => { self.cv.text(F::Body, cell, t.ink_muted, &text); }
                 }
                 self.cv.unclip(old);
             }
             if on { self.cv.fill(R::new(row.x, row.y, p3, row.h), t.accent); }
         }
         if shown.is_empty() {
-            let s = if self.past.reading || self.past.at.is_none() && self.workers.is_some() { "Reading Windows' record…".into() } else if self.past.failed { "Windows did not share its record of app use.".into() } else if !self.filter.is_empty() { format!("No app matches “{}”. Esc clears the filter.", self.filter) } else { format!("Windows has nothing on record for the {}.", self.past.span.words()) };
+            let s = if self.past.reading || self.past.at.is_none() && self.workers.is_some() { tr("Reading Windows' record…").into() } else if self.past.failed { tr("Windows did not share its record of app use.").into() } else if !self.filter.is_empty() { fill("No app matches “{filter}”. Esc clears the filter.", &[("filter", &self.filter)]) } else { tr(self.past.span.of([key("Windows has nothing on record for the last 24 hours."), key("Windows has nothing on record for the last 7 days."), key("Windows has nothing on record for the last 30 days.")])).into() };
             self.draw_empty(v, s);
         }
         self.cv.unclip(old);
@@ -224,38 +232,38 @@ impl App {
         let p16 = p(16.0);
         self.cv.fill(r, t.bg);
         self.cv.fill(R::new(r.x, r.y, 1, r.h), t.line);
-        let Some((a, u)) = self.past_at().map(|i| self.past.shown[i]).map(|s| (self.past.all[s.0].clone(), s.1)) else { return self.draw_hint(r, "Pick an app on the left", "to see when it was used, and how much.") };
+        let Some((a, u)) = self.past_at().map(|i| self.past.shown[i]).map(|s| (self.past.all[s.0].clone(), s.1)) else { return self.draw_hint(r, tr("Pick an app on the left"), tr("to see when it was used, and how much.||goes on from Pick an app on the left, or is a sentence of its own")) };
         let (tile, rad, s) = (p(32.0), self.rad(8.0), self.icon_px());
         self.cv.boxed(R::new(r.x + p16, r.y + p(10.0), tile, tile), rad, t.surface_raised, t.line);
         self.draw_tile(a.icon.clone(), &a.title, r.x + p16 + (tile - s) / 2, r.y + p(10.0) + (tile - s) / 2, s);
         let x = r.x + p16 + tile + p(12.0);
         self.cv.text(F::Title, R::new(x, r.y + p(6.0), r.right() - x - p16, p(22.0)), t.ink, &a.title);
-        self.cv.text(F::Small, R::new(x, r.y + p(28.0), r.right() - x - p16, p(18.0)), t.ink_muted, if a.service { "Windows service" } else { &a.exe });
+        self.cv.text(F::Small, R::new(x, r.y + p(28.0), r.right() - x - p16, p(18.0)), t.ink_muted, if a.service { tr("Windows service") } else { &a.exe });
         self.cv.fill(R::new(r.x, self.side.y - 1, r.w, 1), t.line);
         let (span, now) = (self.past.span, hour(now()));
         let mut bars = vec![Use::default(); span.slots()];
         for (h, x) in &a.uses { if let Some(i) = span.slot(*h, now) { let n = bars.len(); bars[n - 1 - i].add(x); } }
         let mut v = vec![];
-        if a.gone { v.push(It::Say(None, "It is no longer on this PC, or has moved.".into())); }
-        if !a.service && span != Span::Month { v.push(It::Say(None, if u.front >= 1.0 { format!("In front of you for {} in the {}.", long(u.front), span.words()) } else { format!("Not in front of you in the {}.", span.words()) })); }
-        let unit = if span == Span::Day { "hour" } else { "day" };
-        for (name, c, tone) in [("In front", Col::Front, t.accent), ("CPU time", Col::CpuTime, t.cpu), ("Network", Col::Down, t.net)] {
+        if a.gone { v.push(It::Say(None, tr("It is no longer on this PC, or has moved.").into())); }
+        if !a.service && span != Span::Month { v.push(It::Say(None, if u.front >= 1.0 { fill(if span == Span::Day { key("In front of you for {time} in the last 24 hours.") } else { key("In front of you for {time} in the last 7 days.") }, &[("time", &long(u.front))]) } else if span == Span::Day { tr("Not in front of you in the last 24 hours.").into() } else { tr("Not in front of you in the last 7 days.").into() })); }
+        let most = if span == Span::Day { key("{total} in all, at most {most} in one hour") } else { key("{total} in all, at most {most} in one day") };
+        for (name, c, tone) in [(tr("In front"), Col::Front, t.accent), (tr("CPU time"), Col::CpuTime, t.cpu), (tr("Network"), Col::Down, t.net)] {
             let n: Vec<f32> = bars.iter().map(|b| match c { Col::Down => b.down + b.up, _ => figure(c, b).unwrap_or(0.0) } as f32).collect();
             if self.unknown(Table::History, c) { continue; }
             let (sum, top) = (n.iter().sum::<f32>() as f64, n.iter().copied().fold(0.0, f32::max) as f64);
             let say = |n: f64| if matches!(c, Col::Front | Col::CpuTime) { time(n) } else { bytes(n) };
             if sum < if matches!(c, Col::Front | Col::CpuTime) { 1.0 } else { 52428.0 } { continue; }
             v.push(It::Head(name.into()));
-            v.push(It::Bars(n, tone, match span { Span::Day => "24 hours ago", Span::Week => "6 days ago", Span::Month => "29 days ago" }, format!("{} in all, at most {} in one {unit}", say(sum), say(top))));
+            v.push(It::Bars(n, tone, match span { Span::Day => key("24 hours ago"), Span::Week => key("6 days ago"), Span::Month => key("29 days ago") }, fill(most, &[("total", &say(sum)), ("most", &say(top))])));
         }
-        let file = [("Made by", &a.company, false), ("Location", &a.path, true)];
-        if file.iter().any(|f| !f.1.is_empty()) { v.push(It::Head("File".into())); }
+        let file = [(tr("Made by"), &a.company, false), (tr("Location"), &a.path, true)];
+        if file.iter().any(|f| !f.1.is_empty()) { v.push(It::Head(tr("File").into())); }
         for (l, s, code) in file { if !s.is_empty() { v.push(It::Kv(l, s.clone(), code)); } }
         self.draw_items(v, None);
         self.draw_scroll(1);
     }
     /// One bar for each hour or day, the newest at the right. Returns the height it took.
-    pub(super) fn draw_bars(&mut self, x: i32, y: i32, w: i32, n: &[f32], tone: u32, from: &str, sum: &str) -> i32 {
+    pub(super) fn draw_bars(&mut self, x: i32, y: i32, w: i32, n: &[f32], tone: u32, from: &'static str, sum: &str) -> i32 {
         let t = self.th();
         let k1 = self.cv.scale;
         let p = move |v: f32| (v * k1).round() as i32;
@@ -268,8 +276,8 @@ impl App {
             let h = if *b > 0.0 { ((b / top * i.h as f32) as i32).max(p(2.0)) } else { 0 };
             self.cv.fill(R::new(a + gap / 2, i.bottom() - h, (z - a - gap).max(1), h), tone);
         }
-        self.cv.text(F::Small, R::new(x, g.bottom() + p(2.0), w, p(16.0)), t.ink_muted, from);
-        self.cv.text_r(F::Small, R::new(x, g.bottom() + p(2.0), w, p(16.0)), t.ink_muted, if from == "24 hours ago" { "now" } else { "today" });
+        self.cv.text(F::Small, R::new(x, g.bottom() + p(2.0), w, p(16.0)), t.ink_muted, tr(from));
+        self.cv.text_r(F::Small, R::new(x, g.bottom() + p(2.0), w, p(16.0)), t.ink_muted, if from == "24 hours ago" { tr("now||the end of a graph") } else { tr("today||the end of a graph") });
         g.bottom() + p(22.0) - y
     }
 }

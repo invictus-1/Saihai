@@ -13,8 +13,8 @@ fn it(s: &It) -> (Role, String) {
         It::Head(s) => (Role::Heading, s.clone()),
         It::Say(_, s) | It::Note(s) => (Role::Text, s.clone()),
         It::Kv(l, s, _) => (Role::Text, format!("{l}: {s}")),
-        It::Two(a, b, c) => (Role::Text, [a, b, c].into_iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join(", ")),
-        It::Cores(v, slow) => (Role::Text, v.iter().enumerate().map(|(i, c)| format!("{} {i}: {c:.0}%", if slow.get(i) == Some(&true) { "Efficient processor" } else { "Processor" })).collect::<Vec<_>>().join(", ")),
+        It::Two(a, b, c) => (Role::Text, [a, b, c].into_iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join(tr(", ||between things in a list"))),
+        It::Cores(v, slow) => (Role::Text, v.iter().enumerate().map(|(i, c)| fill(if slow.get(i) == Some(&true) { key("Efficient processor {i}: {percent}") } else { key("Processor {i}: {percent}") }, &[("i", &i), ("percent", &percent(*c as f64, 0))])).collect::<Vec<_>>().join(tr(", ||between things in a list"))),
         It::Bars(.., s) => (Role::Text, s.clone()),
         It::Figures | It::Graph => (Role::Text, String::new()),
     }
@@ -25,30 +25,30 @@ impl App {
     pub(super) fn name_of(&self, a: Act) -> Option<(Role, String, &'static str)> {
         let b = |s: &str, key| Some((Role::Button, s.to_string(), key));
         match a {
-            Act::Min => b("Minimize", ""),
-            Act::Max => b(if self.maximized { "Restore" } else { "Maximize" }, ""),
-            Act::Close => b("Close", "Alt+F4"),
-            Act::Deep => Some((Role::Switch, "Deep".into(), "Ctrl+D")),
-            Act::Pause => b(if self.paused { "Resume" } else { "Pause" }, "Space"),
-            Act::End => b("End task", "Delete"),
-            Act::Themes => b(&format!("Theme: {}", self.th().name), "Ctrl+T"),
-            Act::Filter => Some((Role::Edit, "Filter".into(), "")),
-            Act::Wipe => b("Clear the filter", "Esc"),
-            Act::Serve(d) => b(match d { Do::Start => "Start", Do::Stop => "Stop", Do::Restart => "Restart" }, ""),
-            Act::Leave(out) => b(if out { "Sign out" } else { "Disconnect" }, ""),
-            Act::StartTurn(None) => b(if self.turn_label() == Some(false) { "Turn on" } else { "Turn off" }, "Enter"),
-            Act::Span(s) => Some((Role::Tab, format!("{s:?}"), match s { Span::Day => "Ctrl+1", Span::Week => "Ctrl+2", Span::Month => "Ctrl+3" })),
-            Act::Page(p) => Some((Role::Tab, perf_page::PAGES.iter().find(|x| x.0 == p)?.1.into(), if p == Page::Settings { "Ctrl+Comma" } else { "" })),
-            Act::Tab(t) => Some((Role::Tab, TABS.iter().find(|x| x.0 == t)?.1.into(), "")),
-            Act::Sort(t, c) => Some((Role::Column, table::label(t, c).into(), "")),
+            Act::Min => b(tr("Minimize"), ""),
+            Act::Max => b(if self.maximized { tr("Restore||the window") } else { tr("Maximize") }, ""),
+            Act::Close => b(tr("Close"), "Alt+F4"),
+            Act::Deep => Some((Role::Switch, tr("Deep").into(), "Ctrl+D")),
+            Act::Pause => b(if self.paused { tr("Resume") } else { tr("Pause") }, "Space"),
+            Act::End => b(tr("End task"), "Del"),
+            Act::Themes => b(&fill("Theme: {name}", &[("name", &self.th().name)]), "Ctrl+T"),
+            Act::Filter => Some((Role::Edit, tr("Filter||the field that filters the list").into(), "")),
+            Act::Wipe => b(tr("Clear the filter"), "Esc"),
+            Act::Serve(d) => b(match d { Do::Start => tr("Start||a service"), Do::Stop => tr("Stop||a service"), Do::Restart => tr("Restart") }, ""),
+            Act::Leave(out) => b(if out { tr("Sign out") } else { tr("Disconnect||a person's session") }, ""),
+            Act::StartTurn(None) => b(if self.turn_label() == Some(false) { tr("Turn on") } else { tr("Turn off") }, "Enter"),
+            Act::Span(s) => Some((Role::Tab, s.name().into(), match s { Span::Day => "Ctrl+1", Span::Week => "Ctrl+2", Span::Month => "Ctrl+3" })),
+            Act::Page(p) => Some((Role::Tab, tr(perf_page::PAGES.iter().find(|x| x.0 == p)?.1).into(), if p == Page::Settings { "Ctrl+Comma" } else { "" })),
+            Act::Tab(t) => Some((Role::Tab, tr(TABS.iter().find(|x| x.0 == t)?.1).into(), "")),
+            Act::Sort(t, c) => Some((Role::Column, tr(table::label(t, c)).into(), "")),
             Act::Yes => b(self.confirm.as_ref()?.verb, ""),
-            Act::No => b("Cancel", "Esc"),
-            Act::Run => b("Run new task", "Alt+N"),
-            Act::Spikes => b("What just spiked", "Ctrl+H"),
+            Act::No => b(tr("Cancel"), "Esc"),
+            Act::Run => b(tr("Run new task"), "Alt+N"),
+            Act::Spikes => b(tr("What just spiked"), "Ctrl+H"),
             Act::Theme(_) | Act::Pick(_) | Act::Row(_) | Act::User(_) | Act::Group(_) | Act::Start(_) | Act::Svc(_) | Act::Past(_) | Act::Dev(_) | Act::Set(_) | Act::Link(_) | Act::Item(_) | Act::Rest => None,
             Act::Twist(_) | Act::UserTwist(_) | Act::StartTurn(Some(_)) => None, // the other half of a row
             Act::Edge(..) | Act::Slide(_) | Act::Bar(_) | Act::Shade => None,
-            Act::Columns(_) | Act::Toggle(..) | Act::Reset(_) | Act::EndAll | Act::Priority(_) | Act::Go(_) | Act::Folder | Act::Properties | Act::Eco(_) | Act::Cores | Act::Dump => None, // only in menus
+            Act::Columns(_) | Act::Toggle(..) | Act::Reset(_) | Act::EndAll | Act::Priority(_) | Act::Go(_) | Act::Folder | Act::Properties | Act::Eco(_) | Act::Cores | Act::Dump | Act::Lang(_) => None, // only in menus
         }
     }
     pub(super) fn place_of(&self, a: Act) -> R { self.hits.iter().find(|h| h.1 == a).map_or(R::default(), |h| h.0) }
@@ -151,18 +151,18 @@ impl App {
         for (r, a) in &self.hits { if r.w > 0 && want(*a) && !v.iter().any(|x| x.1 == *a) { v.push((*r, *a)); } }
         if !matches!(v.first(), Some((_, Act::Page(_)))) { v.sort_by_key(|x| x.0.x); }
         for (r, a) in v {
-            let Some((role, name, key)) = self.name_of(a) else { continue };
-            let mut n = Node { key, ..Node::new(id(format!("{a:?}")), role, name, r) };
+            let Some((role, name, shortcut)) = self.name_of(a) else { continue };
+            let mut n = Node { key: shortcut, ..Node::new(id(format!("{a:?}")), role, name, r) };
             match a {
                 Act::Deep => n.on = Some(self.deep),
                 Act::Page(p) => n.chosen = Some(self.page == p),
                 Act::Tab(p) => n.chosen = Some(self.tab == p),
                 Act::Span(p) => n.chosen = Some(self.past.span == p),
-                Act::Filter => { n.value = Some(self.filter.clone()); n.help = "Typing anywhere fills it. Escape clears it.".into(); }
+                Act::Filter => { n.value = Some(self.filter.clone()); n.help = tr("Typing anywhere fills it. Escape clears it.").into(); }
                 Act::Sort(tb, c) => {
                     let (sort, desc) = self.order(tb);
-                    if let Some(s) = self.totals.iter().find(|x| x.0 == c).map(|x| &x.1).filter(|s| !s.is_empty()) { n.name += &format!(", {s} in all"); if !self.card(c).is_empty() { n.name += &format!(" on {}", self.card(c)); } }
-                    if sort == c { n.name += if desc { ", sorted downwards" } else { ", sorted upwards" }; }
+                    if let Some(s) = self.totals.iter().find(|x| x.0 == c).map(|x| &x.1).filter(|s| !s.is_empty()) { n.name = if self.card(c).is_empty() { fill("{column}, {total} in all", &[("column", &n.name), ("total", s)]) } else { fill("{column}, {total} in all on {card}", &[("column", &n.name), ("total", s), ("card", &self.card(c))]) }; }
+                    if sort == c { n.name = fill(if desc { key("{column}, sorted downwards") } else { key("{column}, sorted upwards") }, &[("column", &n.name)]); }
                 }
                 _ => {}
             }
@@ -172,7 +172,7 @@ impl App {
     }
     fn rows(&mut self, t: &mut Tree, list: usize) {
         type One = (Node, Act, Option<Act>, Option<(usize, i32, i32)>);
-        fn spell(v: Vec<(&str, String)>) -> String { v.into_iter().filter(|x| !x.1.is_empty() && x.1 != "–").map(|(l, s)| format!(", {l} {s}")).collect() }
+        fn spell(v: Vec<(&str, String)>) -> String { v.into_iter().filter(|x| !x.1.is_empty() && x.1 != "–").map(|(l, s)| format!("{}{l} {s}", tr(", ||between things in a list"))).collect() }
         let Some(tb) = self.table_now() else { return };
         let cols: Vec<Col> = self.cols(tb, R::new(0, 0, self.wide, 1)).into_iter().map(|c| c.0).filter(|c| *c != Col::Name).collect();
         let mut v: Vec<One> = vec![];
@@ -183,20 +183,20 @@ impl App {
                     let h = self.line_h(l);
                     let at = Some((0, y, h));
                     y += h;
-                    let cells = |r: &Row, only: bool| spell(cols.iter().filter(|c| !only || matches!(c, Col::Cpu | Col::Mem | Col::Io | Col::Net | Col::Gpu | Col::GpuMem)).map(|c| (table::label(tb, *c), self.cell(r, *c))).collect());
-                    let sums = |r: &Row, rest: bool| spell(cols.iter().map(|c| (table::label(tb, *c), self.sum_of(r, *c, rest))).filter(|c| !c.1.is_empty()).collect());
+                    let cells = |r: &Row, only: bool| spell(cols.iter().filter(|c| !only || matches!(c, Col::Cpu | Col::Mem | Col::Io | Col::Net | Col::Gpu | Col::GpuMem)).map(|c| (tr(table::label(tb, *c)), self.cell(r, *c))).collect());
+                    let sums = |r: &Row, rest: bool| spell(cols.iter().map(|c| (tr(table::label(tb, *c)), self.sum_of(r, *c, rest))).filter(|c| !c.1.is_empty()).collect());
                     match l {
-                        Line::Rest(r) => v.push((Node::new(id("rest"), Role::Row, format!("Everything else{}", sums(r, true)), R::default()), Act::Rest, None, at)),
+                        Line::Rest(r) => v.push((Node::new(id("rest"), Role::Row, format!("{}{}", tr("Everything else"), sums(r, true)), R::default()), Act::Rest, None, at)),
                         Line::Head(g, n, r) => {
-                            let name = match g { Group::App => "Apps", Group::Background => "Background", Group::Windows => "Windows" };
-                            v.push((Node { open: Some(!self.shut.contains(g) || !self.filter.is_empty()), ..Node::new(id(("group", name)), Role::Row, format!("{name}, group of {n}{}", sums(r, false)), R::default()) }, Act::Group(*g), None, at));
+                            let name = group_name(*g);
+                            v.push((Node { open: Some(!self.shut.contains(g) || !self.filter.is_empty()), ..Node::new(id(("group", format!("{g:?}"))), Role::Row, format!("{}{}", fill("{name}, group of {n}", &[("name", &name), ("n", &commas(*n as u64))]), sums(r, false)), R::default()) }, Act::Group(*g), None, at));
                         }
                         Line::User(i, r) => if let Some(u) = self.users.all.get(*i) {
-                            let name = format!("{}, {}, {}{}", u.called(), u.status(), plural(r.kids, "process", "processes"), cells(r, true));
+                            let name = words::list(&[u.called().into(), tr(u.status()).into(), count("{n} processes", r.kids, &[])]) + &cells(r, true);
                             v.push((Node { open: Some(r.open), chosen: Some(self.users.sel == Some(u.session)), place: (0, 0, 1), ..Node::new(id(("user", u.session)), Role::Row, name, R::default()) }, Act::User(u.session), Some(Act::UserTwist(u.session)), at));
                         },
                         Line::Proc(r) => {
-                            let many = if r.kids > 0 && !r.open { format!(", {} processes", r.kids + 1) } else { String::new() };
+                            let many = if r.kids > 0 && !r.open { format!("{}{}", tr(", ||between things in a list"), count("{n} processes", r.kids + 1, &[])) } else { String::new() };
                             let kids = r.kids > 0;
                             v.push((Node { open: kids.then_some(r.open), chosen: Some(self.sel == Some(r.key)), place: (0, 0, r.depth + 1), ..Node::new(id(("process", r.key)), Role::Row, format!("{}{many}{}", self.called(r.key), cells(r, false)), R::default()) }, Act::Row(r.key), kids.then_some(Act::Twist(r.key)), at));
                         }
@@ -207,30 +207,30 @@ impl App {
                 let (now, sel, h) = (self.running(), self.start_at(), self.cv.px(startup_page::LINE));
                 for (at, i) in self.starts_shown().into_iter().enumerate() {
                     let e = &self.starts.list[i];
-                    let uses = now.get(i).copied().flatten().map_or(String::new(), |n| if n.0 == 0 { "not running now".into() } else { format!("using {} now", size(n.1)) });
-                    let more = [e.file.company.clone(), uses, e.impact.map_or(String::new(), |i| format!("{i:?} impact")), if e.gone { "its file is gone".into() } else { String::new() }, if e.locked { "your organisation decides this".into() } else { String::new() }];
-                    let s = more.into_iter().filter(|s| !s.is_empty()).map(|s| format!(", {s}")).collect::<String>();
+                    let uses = now.get(i).copied().flatten().map_or(String::new(), |n| if n.0 == 0 { tr("not running now").into() } else { fill("using {memory} now", &[("memory", &size(n.1))]) });
+                    let more = [e.file.company.clone(), uses, e.impact.map_or(String::new(), |i| tr(match i { crate::startup::Impact::High => key("High impact"), crate::startup::Impact::Medium => key("Medium impact"), crate::startup::Impact::Low => key("Low impact") }).into()), if e.gone { tr("its file is gone").into() } else { String::new() }, if e.locked { tr("your organisation decides this").into() } else { String::new() }];
+                    let s = more.into_iter().filter(|s| !s.is_empty()).map(|s| format!("{}{s}", tr(", ||between things in a list"))).collect::<String>();
                     v.push((Node { on: Some(e.on), chosen: Some(sel == Some(i)), ..Node::new(id(("startup", format!("{:?}", e.place), &e.name)), Role::Row, format!("{}{s}", e.title), R::default()) }, Act::Start(i), Some(Act::StartTurn(Some(i))), Some((4, at as i32 * h, h))));
                 }
             }
             Table::Services => {
                 let (sel, h) = (self.svc_at(), self.cv.px(ROW));
                 for (i, s) in self.svcs.list().enumerate() {
-                    let cells = spell(cols.iter().map(|c| (table::label(tb, *c), self.svc_cell(s, *c))).collect());
+                    let cells = spell(cols.iter().map(|c| (tr(table::label(tb, *c)), self.svc_cell(s, *c))).collect());
                     v.push((Node { chosen: Some(sel == Some(i)), ..Node::new(id(("service", &s.name)), Role::Row, format!("{}{cells}", s.title), R::default()) }, Act::Svc(i), None, Some((5, i as i32 * h, h))));
                 }
             }
             Table::Links => {
                 let h = self.cv.px(ROW);
                 for (i, (one, name, cells)) in self.link_rows(&cols).into_iter().enumerate() {
-                    let cells = spell(cols.iter().map(|c| table::label(tb, *c)).zip(cells).collect());
+                    let cells = spell(cols.iter().map(|c| tr(table::label(tb, *c))).zip(cells).collect());
                     v.push((Node { chosen: Some(self.links.sel == Some(one)), ..Node::new(id(("link", one)), Role::Row, format!("{name}{cells}"), R::default()) }, Act::Link(one), None, Some((8, i as i32 * h, h))));
                 }
             }
             Table::History => {
                 let (sel, h) = (self.past_at(), self.cv.px(ROW));
                 for (i, (name, key, cells)) in self.past_rows(&cols).into_iter().enumerate() {
-                    let cells = spell(cols.iter().map(|c| table::label(tb, *c)).zip(cells).collect());
+                    let cells = spell(cols.iter().map(|c| tr(table::label(tb, *c))).zip(cells).collect());
                     v.push((Node { chosen: Some(sel == Some(i)), ..Node::new(id(("past", key)), Role::Row, format!("{name}{cells}"), R::default()) }, Act::Past(i), None, Some((6, i as i32 * h, h))));
                 }
             }
@@ -256,8 +256,8 @@ impl App {
             let d = t.add(0, Node::new(id(&title), Role::Dialog, title, self.place_of(Act::Bar(DIALOG))));
             t.text(d, Role::Text, body.clone(), R::default());
             for a in [Act::Yes, Act::No] {
-                let Some((role, name, key)) = self.name_of(a) else { continue };
-                let n = Node { key, ..Node::new(id(format!("{a:?}")), role, name, self.place_of(a)) };
+                let Some((role, name, shortcut)) = self.name_of(a) else { continue };
+                let n = Node { key: shortcut, ..Node::new(id(format!("{a:?}")), role, name, self.place_of(a)) };
                 let i = self.put(&mut t, d, n, a, None, None);
                 if yes == (a == Act::Yes) { t.focus = i; }
             }
@@ -266,7 +266,7 @@ impl App {
         }
         if self.sheet.is_some() { self.say_sheet(&mut t); return t; }
         if let Some((items, at)) = self.pop.as_ref().map(|p| (p.spoken(), p.at)) {
-            let m = t.add(0, Node::new(id("menu"), Role::Menu, "Menu", R::default()));
+            let m = t.add(0, Node::new(id("menu"), Role::Menu, tr("Menu"), R::default()));
             t.focus = m;
             let n = items.len() as i32;
             for (i, (name, key, on, tick)) in items.into_iter().enumerate() {
@@ -278,7 +278,7 @@ impl App {
             return t;
         }
         if self.menu {
-            let m = t.add(0, Node::new(id("themes"), Role::List, "Themes", R::default()));
+            let m = t.add(0, Node::new(id("themes"), Role::List, tr("Themes"), R::default()));
             for (i, th) in THEMES.iter().enumerate() {
                 let a = Act::Theme(i);
                 let one = Node { chosen: Some(i == self.theme), place: (i as i32 + 1, THEMES.len() as i32, 0), ..Node::new(id(("theme", i)), Role::Row, th.name, self.place_of(a)) };
@@ -287,15 +287,15 @@ impl App {
             }
             return t;
         }
-        let rail = t.add(0, Node::new(id("pages"), Role::Tabs, "Pages", R::default()));
+        let rail = t.add(0, Node::new(id("pages"), Role::Tabs, tr("Pages"), R::default()));
         self.put_all(&mut t, rail, |a| matches!(a, Act::Page(_)));
         self.put_all(&mut t, 0, |a| matches!(a, Act::Filter | Act::Wipe));
         if self.page != Page::Settings {
-            let bar = t.add(0, Node::new(id("commands"), Role::Bar, "Commands", R::default()));
+            let bar = t.add(0, Node::new(id("commands"), Role::Bar, tr("Commands"), R::default()));
             self.put_all(&mut t, bar, |a| matches!(a, Act::Deep | Act::Pause | Act::End | Act::Run | Act::Spikes | Act::StartTurn(None) | Act::Serve(_) | Act::Leave(_) | Act::Span(_)));
         }
-        let name = perf_page::PAGES.iter().find(|p| p.0 == self.page).map_or("", |p| p.1);
-        let key = id(("page", name));
+        let name = perf_page::PAGES.iter().find(|p| p.0 == self.page).map_or("", |p| tr(p.1));
+        let key = id(("page", format!("{:?}", self.page)));
         match self.page {
             Page::Settings => {
                 let g = t.add(0, Node::new(key, Role::Panel, name, self.set.view));
@@ -313,18 +313,18 @@ impl App {
                 let n = v.len() as i32;
                 for (i, (dev, name, value)) in v.into_iter().enumerate() {
                     let a = Act::Dev(i);
-                    let one = Node { chosen: Some(i == at), place: (i as i32 + 1, n, 0), ..Node::new(id(("device", dev)), Role::Row, format!("{name}, {value}"), self.place_of(a)) };
+                    let one = Node { chosen: Some(i == at), place: (i as i32 + 1, n, 0), ..Node::new(id(("device", dev)), Role::Row, words::list(&[name, value]), self.place_of(a)) };
                     let k = self.put(&mut t, g, one, a, None, None);
                     if i == at && self.ring.is_none() { t.focus = k; }
                 }
                 if let Some(d) = self.devs.get(at) {
-                    let g = t.add(0, Node::new(id("device"), Role::Panel, format!("{}, {}", d.name, d.model), self.body));
-                    for f in &d.figures { t.text(g, Role::Text, format!("{}: {}", f.0, f.1), self.body); }
-                    for f in &d.facts { t.text(g, Role::Text, format!("{}: {}", f.0, f.1), self.body); }
+                    let g = t.add(0, Node::new(id("device"), Role::Panel, words::list(&[d.name.clone(), d.model.clone()]), self.body));
+                    for f in &d.figures { t.text(g, Role::Text, format!("{}: {}", tr(f.0), f.1), self.body); }
+                    for f in &d.facts { t.text(g, Role::Text, format!("{}: {}", tr(f.0), f.1), self.body); }
                 }
             }
             _ => {
-                let head = t.add(0, Node::new(id("columns"), Role::Head, "Columns", R::default()));
+                let head = t.add(0, Node::new(id("columns"), Role::Head, tr("Columns"), R::default()));
                 self.put_all(&mut t, head, |a| matches!(a, Act::Sort(..)));
                 let g = t.add(0, Node::new(key, Role::List, name, self.view(match self.page { Page::Startup => 4, Page::Services => 5, Page::History => 6, Page::Links => 8, _ => 0 })));
                 if self.ring.is_none() { t.focus = g; }
@@ -340,14 +340,14 @@ impl App {
                 Page::History => self.past_at().map(|i| self.past_rows(&[]).swap_remove(i).0),
                 _ => self.user().map(|u| u.called().to_string()).or(self.sel.map(|k| self.title(k))),
             };
-            let g = t.add(0, Node::new(id("deep"), Role::Panel, title.map_or("More".into(), |s| format!("More about {s}")), self.side));
+            let g = t.add(0, Node::new(id("deep"), Role::Panel, title.map_or(tr("More").into(), |s| fill("More about {name}", &[("name", &s)])), self.side));
             if self.hits.iter().any(|h| matches!(h.1, Act::Tab(_))) {
-                let tabs = t.add(g, Node::new(id("tabs"), Role::Tabs, "Details", R::default()));
+                let tabs = t.add(g, Node::new(id("tabs"), Role::Tabs, tr("Details"), R::default()));
                 self.put_all(&mut t, tabs, |a| matches!(a, Act::Tab(_)));
             }
             for x in &self.side_items {
                 if let (It::Figures, Some(p)) = (x, self.sel.and_then(|k| self.sys.procs.get(&k))) {
-                    t.text(g, Role::Text, format!("CPU {}, memory {}, {}, {}", pct(p.cpu), size(p.mem), plural(p.threads as usize, "thread", "threads"), plural(p.handles as usize, "handle", "handles")), self.side);
+                    t.text(g, Role::Text, words::list(&[fill("CPU {cpu}, memory {memory}", &[("cpu", &pct(p.cpu)), ("memory", &size(p.mem))]), count("{n} threads", p.threads as usize, &[]), count("{n} handles", p.handles as usize, &[])]), self.side);
                     continue;
                 }
                 let (role, s) = it(x);
@@ -363,12 +363,12 @@ impl App {
     /// What to say aloud, if it is not what was last said.
     fn news(&self) -> String {
         if let Some(s) = &self.toast { return s.0.clone(); }
-        if self.page == Page::Settings { return if self.set.waiting { "Waiting for Windows to ask you.".into() } else { self.set.said.into() }; }
+        if self.page == Page::Settings { return if self.set.waiting { tr("Waiting for Windows to ask you.").into() } else { tr(self.set.said).into() }; }
         if !self.empty.is_empty() { return self.empty.clone(); }
         if !self.filter.is_empty() && self.finds() {
             let n = match self.page { Page::Startup => self.starts_shown().len(), Page::Services => self.svcs.list().count(), Page::History => self.past_rows(&[]).len(), Page::Links => self.links.list().count(), _ => self.lines.iter().filter(|l| matches!(l, Line::Proc(_))).count() };
-            return format!("{}: {}", self.filter, plural(n, "match", "matches"));
+            return count("{filter}: {n} matches", n, &[("filter", &self.filter)]);
         }
-        if self.paused { "Paused".into() } else { String::new() }
+        if self.paused { tr("Paused").into() } else { String::new() }
     }
 }

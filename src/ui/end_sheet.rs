@@ -11,19 +11,19 @@ pub(super) struct Ends { pub keys: Vec<Key>, name: String, windows: bool, pub li
 
 impl Line {
     pub fn many(&self) -> String { if self.n > 1 { format!("×{}", self.n) } else { String::new() } }
-    pub fn said(&self) -> String { format!("{}, {}{}", self.title, if self.n > 1 { format!("{}, ", plural(self.n, "process", "processes")) } else { String::new() }, self.place) }
+    pub fn said(&self) -> String { words::list(&if self.n > 1 { vec![self.title.clone(), count("{n} processes", self.n, &[]), self.place.clone()] } else { vec![self.title.clone(), self.place.clone()] }) }
 }
 impl Ends {
-    pub fn title(&self) -> String { format!("End {}?", self.name) }
-    pub fn body(&self) -> String { format!("This ends {} processes. {}", self.keys.len(), if self.windows { "Windows uses this. Ending it can make the PC unstable or sign you out." } else { "Unsaved work in them is lost." }) }
+    pub fn title(&self) -> String { fill("End {name}?||a program or process, as in End task", &[("name", &self.name)]) }
+    pub fn body(&self) -> String { sentences(&[&count("This ends {n} processes.", self.keys.len(), &[]), if self.windows { tr("Windows uses this. Ending it can make the PC unstable or sign you out.") } else { tr("Unsaved work in them is lost.") }]) }
 }
 
 impl App {
     pub(super) fn ask_end(&mut self, keys: Vec<Key>, name: String, windows: bool, path: Option<String>) {
         let mut list: Vec<Line> = vec![];
         for k in &keys {
-            let title = match self.title(*k) { t if t.is_empty() => format!("Process {}", k.0), t => t };
-            let place = self.names.get(k).map(|n| n.file.clone()).filter(|f| !f.is_empty()).unwrap_or_else(|| "Windows doesn't say where".into());
+            let title = match self.title(*k) { t if t.is_empty() => fill("Process {id}", &[("id", &k.0)]), t => t };
+            let place = self.names.get(k).map(|n| n.file.clone()).filter(|f| !f.is_empty()).unwrap_or_else(|| tr("Windows doesn't say where").into());
             match list.iter_mut().find(|l| l.title == title && l.place.eq_ignore_ascii_case(&place)) { Some(l) => l.n += 1, None => list.push(Line { key: *k, title, place, n: 1 }) }
         }
         self.open_sheet(Kind::End(Ends { keys, name, windows, list, top: 0, path }));

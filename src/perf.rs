@@ -4,7 +4,7 @@
 //! What the Performance page shows: CPU, memory, disks, network and GPUs.
 //! It runs on its own thread, because any driver may take its time to answer.
 #![allow(non_upper_case_globals)] // Windows' own constant names
-use crate::{info::Handle, sys::NtQuerySystemInformationEx, wide};
+use crate::{gpu::engine_name, info::Handle, sys::NtQuerySystemInformationEx, ui::commas, wide, words::{count, fill, key, num, percent, tr}};
 use std::{
     collections::{HashMap, VecDeque},
     ffi::c_void,
@@ -29,6 +29,7 @@ pub const SLOTS: usize = 60;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind { Cpu, Mem, Disk, Net, Gpu }
 /// One graph: what it shows, the value at its top, and one or two lines of history.
+/// Labels here are keys, shown with `tr`; everything that is a `String` is as it is shown.
 pub struct Plot { pub label: &'static str, pub top: f32, pub top_text: String, pub lines: Vec<(&'static str, Vec<f32>)> }
 /// What Deep mode adds.
 pub enum More { Head(&'static str), Kv(&'static str, String), Two(String, String, String), /** How busy each is, and which are efficient ones, if not all are the same. */ Cores(Vec<f32>, Vec<bool>) }
@@ -48,18 +49,24 @@ pub struct Dev {
 /// `full` while the page is showing; `compressed` comes from the process list.
 pub struct Ask { pub full: bool, pub compressed: u64 }
 
-pub fn gb(b: u64) -> String { let g = b as f64 / (1u64 << 30) as f64; if g >= 1000.0 { format!("{:.1} TB", g / 1024.0) } else if g >= 99.95 { format!("{g:.0} GB") } else { format!("{g:.1} GB") } }
-pub fn bits(b: f64) -> String { if b >= 1e9 { format!("{:.1} Gbps", b / 1e9) } else if b >= 1e6 { format!("{:.1} Mbps", b / 1e6) } else { format!("{:.0} Kbps", b / 1e3) } }
+/// A size's number, and the text it goes into.
+fn gb_parts(b: u64) -> (String, &'static str) { let g = b as f64 / (1u64 << 30) as f64; if g >= 1000.0 { (format!("{:.1}", g / 1024.0), key("{n} TB")) } else { (if g >= 99.95 { format!("{g:.0}") } else { format!("{g:.1}") }, key("{n} GB")) } }
+pub fn gb(b: u64) -> String { let (n, unit) = gb_parts(b); fill(unit, &[("n", &num(&n))]) }
+/// "12.3 of 32.0 GB": the unit once, if both have the same.
+pub fn gb_of(a: u64, b: u64) -> String { let (n, unit) = gb_parts(a); fill("{used} of {total}", &[("used", &if unit == gb_parts(b).1 { num(&n) } else { gb(a) }), ("total", &gb(b))]) }
+pub fn bits(b: f64) -> String { bits_to(b, 1) }
+fn bits_to(b: f64, digits: usize) -> String { let (n, unit) = if b >= 1e9 { (format!("{:.digits$}", b / 1e9), key("{n} Gbps")) } else if b >= 1e6 { (format!("{:.digits$}", b / 1e6), key("{n} Mbps")) } else { (format!("{:.0}", b / 1e3), key("{n} Kbps")) }; fill(unit, &[("n", &num(&n))]) }
 /// The same for a card, where room is short.
-fn brief(b: f32) -> String { if b >= 1e7 && b < 1e9 { format!("{:.0} Mbps", b / 1e6) } else { bits(b as f64) } }
-fn mbs(b: f64) -> String { format!("{:.1} MB/s", b / 1048576.0) }
+fn brief(b: f32) -> String { bits_to(b as f64, if (1e7..1e9).contains(&b) { 0 } else { 1 }) }
+fn mbs(b: f64) -> String { fill("{n} MB/s", &[("n", &num(&format!("{:.1}", b / 1048576.0)))]) }
+fn mb(n: u64) -> String { fill("{n} MB", &[("n", &commas(n))]) }
+fn per_second(n: f64) -> String { fill("{n} a second", &[("n", &commas(n as u64))]) }
 /// The next 1, 2 or 5 step above `v`, so a graph's scale is a round number that rarely jumps.
 fn nice(v: f64, least: f64) -> f64 {
     let mut s = least;
     loop { for m in [1.0, 2.0, 5.0] { if s * m >= v { return s * m; } } s *= 10.0; }
 }
 fn text(u: &[u16]) -> String { String::from_utf16_lossy(&u[..u.iter().position(|c| *c == 0).unwrap_or(u.len())]).trim().to_string() }
-fn percent(v: f32) -> String { format!("{v:.0}%") }
 
 /// Remembers counters between samples, and a minute of history for each line.
 #[derive(Default)]
@@ -167,7 +174,7 @@ fn query<const N: usize>(class: i32) -> Vec<[u64; N]> {
         b
     }).collect()
 }
-fn kb(b: u64) -> String { if b % (1 << 20) == 0 { format!("{} MB", b >> 20) } else { format!("{} KB", crate::ui::commas(b >> 10)) } }
+fn kb(b: u64) -> String { if b % (1 << 20) == 0 { mb(b >> 20) } else { fill("{n} KB", &[("n", &commas(b >> 10))]) } }
 
 impl Perf {
     /// How fast the CPU ran since the last call, as a share of its base speed. Asks the counter directly:
@@ -215,26 +222,25 @@ impl Perf {
         }
         let mut h = self.past.push("cpu", &v[..2], !cores.is_empty());
         let f = &self.cpu;
-        let ghz = |m: f64| format!("{:.2} GHz", m / 1000.0);
+        let ghz = |m: f64| fill("{n} GHz", &[("n", &num(&format!("{:.2}", m / 1000.0)))]);
         let speed = boost.map(|b| ghz(f.mhz as f64 * b));
         let up = unsafe { GetTickCount64() } / 1000;
         let top = f.cores.iter().max().copied().unwrap_or(0);
         let fast = f.cores.iter().filter(|c| **c == top).count();
         let kernel = h.pop().unwrap_or_default();
         let slow = if fast < f.cores.len() { (0..cores.len()).map(|i| f.each.iter().any(|e| e.0 == i && e.1 < top)).collect() } else { vec![] };
-        let mut facts = vec![("Base speed", ghz(f.mhz as f64)), ("Sockets", f.sockets.to_string()), ("Cores", if fast < f.cores.len() { format!("{} ({fast} fast, {} efficient)", f.cores.len(), f.cores.len() - fast) } else { f.cores.len().to_string() }), ("Logical processors", t.len().to_string()), ("Virtualization", if f.virt { "Enabled" } else { "Disabled" }.into())];
-        for (i, n) in ["", "L1 cache", "L2 cache", "L3 cache"].into_iter().enumerate() { if f.cache[i] > 0 { facts.push((n, kb(f.cache[i]))); } }
-        let commas = crate::ui::commas;
+        let mut facts = vec![(key("Base speed"), ghz(f.mhz as f64)), (key("Sockets"), f.sockets.to_string()), (key("Cores"), if fast < f.cores.len() { fill("{n} ({fast} fast, {efficient} efficient)||processor cores", &[("n", &f.cores.len()), ("fast", &fast), ("efficient", &(f.cores.len() - fast))]) } else { f.cores.len().to_string() }), (key("Logical processors"), t.len().to_string()), (key("Virtualization"), if f.virt { tr("Enabled||virtualization") } else { tr("Disabled||virtualization") }.into())];
+        for (i, n) in ["", key("L1 cache"), key("L2 cache"), key("L3 cache")].into_iter().enumerate() { if f.cache[i] > 0 { facts.push((n, kb(f.cache[i]))); } }
         Dev {
             id: "cpu".into(), kind: Kind::Cpu, name: "CPU".into(), model: f.name.clone(), bar: None,
-            value: match &speed { Some(s) => format!("{}  {s}", percent(v[0])), None => percent(v[0]) },
-            plots: vec![Plot { label: "Use", top: 100.0, top_text: "100%".into(), lines: vec![("All work", h.pop().unwrap_or_default()), ("Windows itself (kernel)", kernel)] }],
-            figures: vec![("Use", percent(v[0])), ("Speed", speed.unwrap_or("–".into())), ("Processes", commas(info.ProcessCount as u64)), ("Threads", commas(info.ThreadCount as u64)), ("Handles", commas(info.HandleCount as u64)), ("Up time", format!("{}:{:02}:{:02}:{:02}", up / 86400, up / 3600 % 24, up / 60 % 60, up % 60))],
+            value: match &speed { Some(s) => format!("{}  {s}", percent(v[0] as f64, 0)), None => percent(v[0] as f64, 0) },
+            plots: vec![Plot { label: key("Use||how busy a part is"), top: 100.0, top_text: percent(100.0, 0), lines: vec![(key("All work"), h.pop().unwrap_or_default()), (key("Windows itself (kernel)"), kernel)] }],
+            figures: vec![(key("Use||how busy a part is"), percent(v[0] as f64, 0)), (key("Speed"), speed.unwrap_or("–".into())), (key("Processes"), commas(info.ProcessCount as u64)), (key("Threads"), commas(info.ThreadCount as u64)), (key("Handles"), commas(info.HandleCount as u64)), (key("Up time"), format!("{}:{:02}:{:02}:{:02}", up / 86400, up / 3600 % 24, up / 60 % 60, up % 60))],
             facts,
             more: vec![
-                More::Head("Each processor"), More::Cores(cores, slow), More::Head("Where the time goes"),
-                More::Kv("Programs", format!("{:.1}%", (v[0] - v[1]).max(0.0))), More::Kv("Windows", format!("{:.1}%", (v[1] - v[2] - v[3]).max(0.0))), More::Kv("Drivers", format!("{:.1}% (interrupts and DPCs)", v[2] + v[3])),
-                More::Head("Every second"), More::Kv("Switches", format!("{} between threads", commas(ctx as u64))), More::Kv("Interrupts", format!("{} from hardware", commas(irq as u64))),
+                More::Head(key("Each processor")), More::Cores(cores, slow), More::Head(key("Where the time goes")),
+                More::Kv(key("Programs"), percent((v[0] - v[1]).max(0.0) as f64, 1)), More::Kv(key("Windows"), percent((v[1] - v[2] - v[3]).max(0.0) as f64, 1)), More::Kv(key("Drivers"), fill("{percent} (interrupts and DPCs)", &[("percent", &percent((v[2] + v[3]) as f64, 1))])),
+                More::Head(key("Every second")), More::Kv(key("Switches"), fill("{n} between threads", &[("n", &commas(ctx as u64))])), More::Kv(key("Interrupts"), fill("{n} from hardware", &[("n", &commas(irq as u64))])),
             ],
         }
     }
@@ -270,7 +276,7 @@ fn parse_dimms(b: &[u8]) -> Vec<Dimm> {
         if s[0] == 17 && len >= 0x15 {
             let size = match word(0x0c) { 0 | 0xffff => 0, 0x7fff => ((word(0x1c) as u64) | (word(0x1e) as u64 & 0x7fff) << 16) << 20, n if n & 0x8000 != 0 => (n as u64 & 0x7fff) << 10, n => (n as u64) << 20 };
             let kind = match at(0x12) { 0x18 => "DDR3", 0x1a => "DDR4", 0x1e => "LPDDR4", 0x22 => "DDR5", 0x23 => "LPDDR5", _ => "" };
-            let form = match at(0x0e) { 9 => "DIMM", 0x0b => "Soldered", 0x0d => "SODIMM", _ => "" };
+            let form = match at(0x0e) { 9 => "DIMM", 0x0b => key("Soldered"), 0x0d => "SODIMM", _ => "" };
             out.push(Dimm { slot: name(0x10), bank: name(0x11), maker: name(0x17), part: name(0x1a), size, mts: if word(0x20) > 0 { word(0x20) } else { word(0x15) }, kind, form });
         }
         if s[0] == 127 { break; }
@@ -296,25 +302,25 @@ impl Perf {
         let filled: Vec<&Dimm> = self.dimms.iter().filter(|d| d.size > 0).collect();
         let mut facts = vec![];
         if let Some(d) = filled.first() {
-            if d.mts > 0 { facts.push(("Speed", format!("{} MT/s", d.mts))); }
-            facts.push(("Slots used", format!("{} of {}", filled.len(), self.dimms.len())));
-            if !d.form.is_empty() { facts.push(("Form factor", d.form.to_string())); }
+            if d.mts > 0 { facts.push((key("Speed"), fill("{n} MT/s", &[("n", &d.mts)]))); }
+            facts.push((key("Slots used"), fill("{used} of {total}", &[("used", &filled.len()), ("total", &self.dimms.len())])));
+            if !d.form.is_empty() { facts.push((key("Form factor"), tr(d.form).to_string())); }
         }
-        if installed > total { facts.push(("Kept by hardware", format!("{:.0} MB", (installed - total) as f64 / 1048576.0))); }
+        if installed > total { facts.push((key("Kept by hardware"), mb(((installed - total) as f64 / 1048576.0).round() as u64))); }
         let kind = filled.first().map_or("", |d| d.kind);
         let mut more = vec![
-            More::Head("Promised to programs"), More::Kv("Committed", gb(i.CommitTotal as u64 * pg)), More::Kv("Limit", format!("{} with the page file", gb(i.CommitLimit as u64 * pg))), More::Kv("Highest", format!("{} since Windows started", gb(i.CommitPeak as u64 * pg))),
-            More::Head("Used by Windows"), More::Kv("Compressed", format!("{} held in less space", gb(compressed))), More::Kv("Paged pool", gb(i.KernelPaged as u64 * pg)), More::Kv("Fixed pool", format!("{} that must stay in memory", gb(i.KernelNonpaged as u64 * pg))),
+            More::Head(key("Promised to programs")), More::Kv(key("Committed"), gb(i.CommitTotal as u64 * pg)), More::Kv(key("Limit"), fill("{size} with the page file", &[("size", &gb(i.CommitLimit as u64 * pg))])), More::Kv(key("Highest"), fill("{size} since Windows started", &[("size", &gb(i.CommitPeak as u64 * pg))])),
+            More::Head(key("Used by Windows")), More::Kv(key("Compressed"), fill("{size} held in less space", &[("size", &gb(compressed))])), More::Kv(key("Paged pool"), gb(i.KernelPaged as u64 * pg)), More::Kv(key("Fixed pool"), fill("{size} that must stay in memory", &[("size", &gb(i.KernelNonpaged as u64 * pg))])),
         ];
         if !filled.is_empty() {
-            more.push(More::Head("Modules"));
-            more.extend(self.dimms.iter().map(|d| if d.size == 0 { More::Two(d.slot.clone(), "Empty".into(), String::new()) } else { More::Two(d.slot.clone(), [&d.maker, &d.part].into_iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join(" · "), format!("{} GB", d.size >> 30)) }));
+            more.push(More::Head(key("Modules")));
+            more.extend(self.dimms.iter().map(|d| if d.size == 0 { More::Two(d.slot.clone(), tr("Empty||a memory slot").into(), String::new()) } else { More::Two(d.slot.clone(), [&d.maker, &d.part].into_iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join(" · "), fill("{n} GB", &[("n", &(d.size >> 30))])) }));
         }
         Dev {
-            id: "mem".into(), kind: Kind::Mem, name: "Memory".into(), model: format!("{} {kind}", gb(installed.max(total)).replace(".0", "")).trim().to_string(), value: format!("{} of {}", gb(used), gb(total)),
-            plots: vec![Plot { label: "In use", top: 100.0, top_text: gb(total), lines: vec![("", hist)] }],
+            id: "mem".into(), kind: Kind::Mem, name: tr("Memory").into(), model: { let (n, unit) = gb_parts(installed.max(total)); format!("{} {kind}", fill(unit, &[("n", &num(n.trim_end_matches(".0")))])).trim().to_string() }, value: fill("{used} of {total}", &[("used", &gb(used)), ("total", &gb(total))]),
+            plots: vec![Plot { label: key("In use"), top: 100.0, top_text: gb(total), lines: vec![("", hist)] }],
             bar: Some((share / 100.0, cached as f32 / total.max(1) as f32)),
-            figures: vec![("In use", gb(used)), ("Available", gb(avail)), ("Cached", gb(cached)), ("Committed", format!("{} of {}", gb(i.CommitTotal as u64 * pg).replace(" GB", ""), gb(i.CommitLimit as u64 * pg))), ("Paged pool", gb(i.KernelPaged as u64 * pg)), ("Non-paged pool", gb(i.KernelNonpaged as u64 * pg))],
+            figures: vec![(key("In use"), gb(used)), (key("Available||memory"), gb(avail)), (key("Cached||memory"), gb(cached)), (key("Committed"), gb_of(i.CommitTotal as u64 * pg, i.CommitLimit as u64 * pg)), (key("Paged pool"), gb(i.KernelPaged as u64 * pg)), (key("Non-paged pool"), gb(i.KernelNonpaged as u64 * pg))],
             facts, more,
         }
     }
@@ -322,7 +328,7 @@ impl Perf {
 
 // ---- disks ----
 
-struct Disk { n: u32, model: String, kind: String, size: u64, volumes: Vec<(String, u64, u64)>, system: bool }
+struct Disk { n: u32, model: String, bus: &'static str, spin: Option<bool>, size: u64, volumes: Vec<(String, u64, u64)>, system: bool }
 
 /// Opened without read or write access, which needs no administrator rights and does not wake a sleeping disk.
 fn device(path: &str) -> Option<Handle> {
@@ -353,17 +359,31 @@ fn disks() -> Vec<Disk> {
         let b = unsafe { std::slice::from_raw_parts(d.as_ptr() as *const u8, 2048) };
         let word = |o: usize| u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
         let name = |o: usize| { let s = word(o) as usize; if s == 0 || s >= 2047 { String::new() } else { String::from_utf8_lossy(b[s..].split(|c| *c == 0).next().unwrap_or(&[])).trim().to_string() } };
-        let bus = match word(28) as i32 { BusTypeNvme => "NVMe ", BusTypeSata | BusTypeAta => "SATA ", BusTypeUsb => "USB ", BusTypeVirtual | BusTypeFileBackedVirtual => "Virtual ", _ => "" };
+        let bus = match word(28) as i32 { BusTypeNvme => "NVMe", BusTypeSata | BusTypeAta => "SATA", BusTypeUsb => "USB", BusTypeVirtual | BusTypeFileBackedVirtual => VIRTUAL, _ => "" };
         // An answer of "no seek penalty" means there is nothing spinning.
         let spin = ioctl(&h, IOCTL_STORAGE_QUERY_PROPERTY, &[StorageDeviceSeekPenaltyProperty as u32, 0, 0]).map(|p| p[1] & 0xff != 0);
         let size = ioctl(&h, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, &[]).map_or(0, |g| g[3]);
         if size == 0 { return None; } // an empty card reader
         let volumes = volumes.remove(&n).unwrap_or_default();
-        if bus == "Virtual " && volumes.is_empty() { return None; } // a file Windows has mounted for itself
-        Some(Disk { n, model: format!("{} {}", name(12), name(16)).trim().to_string(), kind: format!("{bus}{}", match spin { _ if bus == "Virtual " => "disk", Some(true) => "hard disk", Some(false) => "SSD", None => "disk" }), size, system: volumes.iter().any(|v| v.0 == home), volumes })
+        if bus == VIRTUAL && volumes.is_empty() { return None; } // a file Windows has mounted for itself
+        Some(Disk { n, model: format!("{} {}", name(12), name(16)).trim().to_string(), bus, spin, size, system: volumes.iter().any(|v| v.0 == home), volumes })
     }).collect()
 }
+const VIRTUAL: &str = "Virtual";
 impl Disk {
+    /// "NVMe SSD", "USB disk".
+    fn kind(&self) -> String {
+        let bus: &[(&str, &dyn std::fmt::Display)] = &[("bus", &self.bus)];
+        match (self.bus, self.spin) {
+            (VIRTUAL, _) => tr("Virtual disk").into(),
+            ("", Some(true)) => tr("hard disk").into(),
+            ("", Some(false)) => tr("SSD").into(),
+            ("", None) => tr("disk").into(),
+            (_, Some(true)) => fill("{bus} hard disk||bus: SATA or USB", bus),
+            (_, Some(false)) => fill("{bus} SSD||bus: NVMe, SATA or USB", bus),
+            (_, None) => fill("{bus} disk||bus: NVMe, SATA or USB", bus),
+        }
+    }
     fn sample(&self, past: &mut Past) -> Option<Dev> {
         let b = ioctl(&device(&format!("\\\\.\\PhysicalDrive{}", self.n))?, IOCTL_DISK_PERFORMANCE, &[])?;
         // Read, written, read time, write time, idle time, then read and write counts, queue, splits, and the clock.
@@ -381,15 +401,15 @@ impl Disk {
         let (write, read) = (h.pop()?, h.pop()?);
         let top = nice(write.iter().chain(&read).copied().fold(0.0, f32::max) as f64 / 1048576.0, 1.0);
         let letters: Vec<&str> = self.volumes.iter().map(|v| v.0.as_str()).collect();
-        let mut more = vec![More::Head("Requests"), More::Kv("Reads", format!("{} a second", crate::ui::commas(ops[0] as u64))), More::Kv("Writes", format!("{} a second", crate::ui::commas(ops[1] as u64))), More::Kv("Waiting", format!("{} right now", b[6] & 0xffff_ffff))];
-        if !self.volumes.is_empty() { more.push(More::Head("Drives on it")); }
-        more.extend(self.volumes.iter().map(|(l, free, all)| if *all == 0 { More::Two(l.clone(), "Locked or not readable".into(), String::new()) } else { More::Two(l.clone(), format!("{} free of {}", gb(*free), gb(*all)), format!("{:.0}% full", 100.0 - *free as f64 * 100.0 / *all as f64)) }));
+        let mut more = vec![More::Head(key("Requests")), More::Kv(key("Reads"), per_second(ops[0])), More::Kv(key("Writes"), per_second(ops[1])), More::Kv(key("Waiting"), fill("{n} right now", &[("n", &(b[6] & 0xffff_ffff))]))];
+        if !self.volumes.is_empty() { more.push(More::Head(key("Drives on it"))); }
+        more.extend(self.volumes.iter().map(|(l, free, all)| if *all == 0 { More::Two(l.clone(), tr("Locked or not readable").into(), String::new()) } else { More::Two(l.clone(), fill("{free} free of {total}", &[("free", &gb(*free)), ("total", &gb(*all))]), fill("{percent} full", &[("percent", &percent(100.0 - *free as f64 * 100.0 / *all as f64, 0))])) }));
         Some(Dev {
-            id, kind: Kind::Disk, name: if letters.is_empty() { format!("Disk {}", self.n) } else { format!("Disk {} ({})", self.n, letters.join(" ")) }, model: self.model.clone(), bar: None,
-            value: format!("{}  {}", percent(v[0]), self.kind),
-            plots: vec![Plot { label: "Active time", top: 100.0, top_text: "100%".into(), lines: vec![("", h.pop()?)] }, Plot { label: "Transfer", top: (top * 1048576.0) as f32, top_text: format!("{top:.0} MB/s"), lines: vec![("Read", read), ("Write", write)] }],
-            figures: vec![("Active time", percent(v[0])), ("Response time", format!("{wait:.1} ms")), ("Read", mbs(v[1] as f64)), ("Write", mbs(v[2] as f64))],
-            facts: vec![("Capacity", gb(self.size)), ("Type", self.kind.clone()), ("Windows is on it", if self.system { "Yes" } else { "No" }.into())],
+            id, kind: Kind::Disk, name: if letters.is_empty() { fill("Disk {n}", &[("n", &self.n)]) } else { fill("Disk {n} ({letters})", &[("n", &self.n), ("letters", &letters.join(" "))]) }, model: self.model.clone(), bar: None,
+            value: format!("{}  {}", percent(v[0] as f64, 0), self.kind()),
+            plots: vec![Plot { label: key("Active time"), top: 100.0, top_text: percent(100.0, 0), lines: vec![("", h.pop()?)] }, Plot { label: key("Transfer"), top: (top * 1048576.0) as f32, top_text: fill("{n} MB/s", &[("n", &commas(top as u64))]), lines: vec![(key("Read||from a disk"), read), (key("Write||to a disk"), write)] }],
+            figures: vec![(key("Active time"), percent(v[0] as f64, 0)), (key("Response time"), fill("{n} ms", &[("n", &num(&format!("{wait:.1}")))])), (key("Read||from a disk"), mbs(v[1] as f64)), (key("Write||to a disk"), mbs(v[2] as f64))],
+            facts: vec![(key("Capacity"), gb(self.size)), (key("Type"), self.kind()), (key("Windows is on it"), if self.system { tr("Yes") } else { tr("No") }.into())],
             more,
         })
     }
@@ -447,20 +467,20 @@ impl Net {
         let mut h = past.push(&id, &v, known);
         let (up, down) = (h.pop()?, h.pop()?);
         let top = nice(up.iter().chain(&down).copied().fold(0.0, f32::max) as f64, 1e5);
-        let mut more = vec![More::Head("Addresses")];
-        for (l, v) in [("IPv4", &self.v4), ("IPv6", &self.v6), ("Router", &self.gateway), ("DNS", &self.dns)] { if !v.is_empty() { more.push(More::Kv(l, v.join("  "))); } }
-        if !self.mac.is_empty() { more.push(More::Kv("Hardware", self.mac.clone())); }
+        let mut more = vec![More::Head(key("Addresses"))];
+        for (l, v) in [("IPv4", &self.v4), ("IPv6", &self.v6), (key("Router"), &self.gateway), ("DNS", &self.dns)] { if !v.is_empty() { more.push(More::Kv(l, v.join("  "))); } }
+        if !self.mac.is_empty() { more.push(More::Kv(key("Hardware"), self.mac.clone())); }
         more.extend([
-            More::Head("Packets"), More::Kv("Received", format!("{} a second", crate::ui::commas(pk[0] as u64))), More::Kv("Sent", format!("{} a second", crate::ui::commas(pk[1] as u64))), More::Kv("Problems", match r.InErrors + r.OutErrors + r.InDiscards + r.OutDiscards { 0 => "None".into(), n => format!("{} lost or damaged", crate::ui::commas(n)) }),
-            More::Head("Since it connected"), More::Kv("Received", gb(r.InOctets)), More::Kv("Sent", gb(r.OutOctets)),
+            More::Head(key("Packets")), More::Kv(key("Received"), per_second(pk[0])), More::Kv(key("Sent"), per_second(pk[1])), More::Kv(key("Problems"), match r.InErrors + r.OutErrors + r.InDiscards + r.OutDiscards { 0 => tr("None||no problems").into(), n => fill("{n} lost or damaged||packets", &[("n", &commas(n))]) }),
+            More::Head(key("Since it connected")), More::Kv(key("Received"), gb(r.InOctets)), More::Kv(key("Sent"), gb(r.OutOctets)),
         ]);
-        let mut facts = vec![("Type", if self.wifi { "Wi-Fi" } else { "Wired" }.to_string()), ("Link speed", bits(r.ReceiveLinkSpeed as f64))];
-        if let Some(a) = self.v4.first() { facts.push(("IPv4 address", a.clone())); }
-        if let Some(a) = self.v6.first() { facts.push(("IPv6 address", a.clone())); }
+        let mut facts = vec![(key("Type"), if self.wifi { tr("Wi-Fi") } else { tr("Wired") }.to_string()), (key("Link speed"), bits(r.ReceiveLinkSpeed as f64))];
+        if let Some(a) = self.v4.first() { facts.push((key("IPv4 address"), a.clone())); }
+        if let Some(a) = self.v6.first() { facts.push((key("IPv6 address"), a.clone())); }
         Some(Dev {
             id, kind: Kind::Net, name: self.name.clone(), model: self.model.clone(), bar: None, value: format!("↓ {} ↑ {}", brief(v[0]), brief(v[1])),
-            plots: vec![Plot { label: "Traffic", top: top as f32, top_text: bits(top).replace(".0", ""), lines: vec![("Receive", down), ("Send", up)] }],
-            figures: vec![("Receive", bits(v[0] as f64)), ("Send", bits(v[1] as f64))],
+            plots: vec![Plot { label: key("Traffic"), top: top as f32, top_text: bits_to(top, 0), lines: vec![(key("Receive"), down), (key("Send"), up)] }],
+            figures: vec![(key("Receive"), bits(v[0] as f64)), (key("Send"), bits(v[1] as f64))],
             facts, more,
         })
     }
@@ -553,27 +573,27 @@ impl Gpu {
         let memory = if self.dedicated > 0 { (own, self.dedicated) } else { (lent, self.shared) };
         let mut h = past.push(&id, &[used, memory.0 as f32 * 100.0 / memory.1.max(1) as f32], known);
         let mem = h.pop()?;
-        let heat = (p.Temperature > 0).then(|| format!("{:.0} °C", p.Temperature as f32 / 10.0));
-        let of = |name: &str| engines.iter().find(|e| e.0 == name).map(|e| percent(e.1));
-        let mut figures = vec![("Use", percent(used))];
-        if let Some(t) = &heat { figures.push(("Temperature", t.clone())); }
-        if self.dedicated > 0 { figures.push(("Dedicated memory", format!("{} of {}", gb(own).replace(" GB", ""), gb(self.dedicated)))); }
-        figures.push(("Shared memory", format!("{} of {}", gb(lent).replace(" GB", ""), gb(self.shared))));
+        let heat = (p.Temperature > 0).then(|| fill("{n} °C", &[("n", &(p.Temperature as f32 / 10.0).round())]));
+        let of = |name: &str| engines.iter().find(|e| e.0 == name).map(|e| percent(e.1 as f64, 0));
+        let mut figures = vec![(key("Use||how busy a part is"), percent(used as f64, 0))];
+        if let Some(t) = &heat { figures.push((key("Temperature"), t.clone())); }
+        if self.dedicated > 0 { figures.push((key("Dedicated memory"), gb_of(own, self.dedicated))); }
+        figures.push((key("Shared memory||of a graphics card"), gb_of(lent, self.shared)));
         let mut facts = vec![];
-        for (l, e) in [("3D", "3D"), ("Copy", "Copy"), ("Video decode", "Video decode"), ("Video encode", "Video encode")] { if let Some(v) = of(e) { facts.push((l, v)); } }
-        if !self.driver.is_empty() { facts.push(("Driver version", self.driver.clone())); }
-        let mut more = vec![More::Head("Engines")];
-        more.extend(engines.iter().map(|(n, v)| More::Two(n.to_string(), match self.nodes.iter().filter(|x| x == n).count() { 1 => "1 engine".into(), c => format!("{c} engines, the busiest shown") }, format!("{v:.1}%"))));
+        for (l, e) in [("3D", "3D"), (key("Copy||a part of a graphics card"), "Copy"), (key("Video decode"), "Video decode"), (key("Video encode"), "Video encode")] { if let Some(v) = of(e) { facts.push((l, v)); } }
+        if !self.driver.is_empty() { facts.push((key("Driver version"), self.driver.clone())); }
+        let mut more = vec![More::Head(key("Engines"))];
+        more.extend(engines.iter().map(|(n, v)| More::Two(engine_name(n), match self.nodes.iter().filter(|x| x == n).count() { 1 => tr("1 engine").into(), c => count("{n} engines, the busiest shown", c, &[]) }, percent(*v as f64, 1))));
         if p.Temperature > 0 || p.FanRPM > 0 || p.Power > 0 {
-            more.push(More::Head("Card"));
-            if let Some(t) = &heat { more.push(More::Kv("Temperature", t.clone())); }
-            if p.FanRPM > 0 { more.push(More::Kv("Fan", format!("{} turns a minute", p.FanRPM))); }
-            if p.Power > 0 { more.push(More::Kv("Power", format!("{:.0}% of its limit", p.Power as f32 / 10.0))); }
-            if p.MemoryFrequency > 0 { more.push(More::Kv("Memory clock", format!("{:.0} MHz", p.MemoryFrequency as f64 / 1e6))); }
+            more.push(More::Head(key("Card")));
+            if let Some(t) = &heat { more.push(More::Kv(key("Temperature"), t.clone())); }
+            if p.FanRPM > 0 { more.push(More::Kv(key("Fan"), fill("{n} turns a minute", &[("n", &commas(p.FanRPM as u64))]))); }
+            if p.Power > 0 { more.push(More::Kv(key("Power"), fill("{percent} of its limit", &[("percent", &percent(p.Power as f64 / 10.0, 0))]))); }
+            if p.MemoryFrequency > 0 { more.push(More::Kv(key("Memory clock"), fill("{n} MHz", &[("n", &commas((p.MemoryFrequency as f64 / 1e6).round() as u64))]))); }
         }
         Some(Dev {
-            id, kind: Kind::Gpu, name: format!("GPU {n}"), model: self.name.clone(), bar: None, value: match heat { Some(t) => format!("{}  {t}", percent(used)), None => percent(used) },
-            plots: vec![Plot { label: "Use", top: 100.0, top_text: "100%".into(), lines: vec![("", h.pop()?)] }, Plot { label: if self.dedicated > 0 { "Dedicated memory" } else { "Shared memory" }, top: 100.0, top_text: gb(memory.1), lines: vec![("", mem)] }],
+            id, kind: Kind::Gpu, name: format!("GPU {n}"), model: self.name.clone(), bar: None, value: match heat { Some(t) => format!("{}  {t}", percent(used as f64, 0)), None => percent(used as f64, 0) },
+            plots: vec![Plot { label: key("Use||how busy a part is"), top: 100.0, top_text: percent(100.0, 0), lines: vec![("", h.pop()?)] }, Plot { label: if self.dedicated > 0 { key("Dedicated memory") } else { key("Shared memory||of a graphics card") }, top: 100.0, top_text: gb(memory.1), lines: vec![("", mem)] }],
             figures, facts, more,
         })
     }
@@ -584,6 +604,7 @@ mod tests {
     use super::*;
     #[test]
     fn scales_and_units() {
+        assert_eq!(gb_of(12 << 30, 32 << 30), "12.0 of 32.0 GB");
         assert_eq!((nice(0.0, 1.0), nice(3.0, 1.0), nice(51.0, 1.0)), (1.0, 5.0, 100.0));
         assert_eq!((gb(64 << 30), bits(2.5e9), bits(4e4)), ("64.0 GB".into(), "2.5 Gbps".into(), "40 Kbps".into()));
     }

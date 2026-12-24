@@ -3,7 +3,7 @@
 
 //! The setup window: the moving scene on the left, words and choices on the right.
 use super::{scene::{self, clamp, ease, Show}, *};
-use crate::{access::{self, Node, Role, Tree}, gfx::{blend, Canvas, Icon, F, R}, icons as ic, Theme, THEMES};
+use crate::{access::{self, Node, Role, Tree}, gfx::{blend, Canvas, Icon, F, R}, icons as ic, words::{fill, key, keys, percent, tr}, Theme, THEMES};
 use std::{cell::RefCell, sync::mpsc, time::Instant};
 use windows_sys::{
     w,
@@ -59,13 +59,15 @@ struct Setup {
     keys: bool,
     motion: bool,
     focused: bool,
+    /// Where each of the texts ended, for tests.
+    #[cfg(test)] ends: Vec<f32>,
 }
 
 impl Setup {
     fn new(mode: Mode, scale: f32, theme: usize) -> Setup {
         let mut s = Setup {
             cv: Canvas::new(scale), icon: Icon { size: 1, px: vec![0] }, mode, had: false, other: false, unsure: false, place: false, desktop: true, data: false, theme, screen: Screen::Ask, now: 0.0, from: 0.0, step: None, shown: 0.0, end: None, said: "",
-            hits: vec![], told: vec![], names: vec![], mouse: (-1, -1), press: None, at: usize::MAX, keys: false, motion: true, focused: true,
+            hits: vec![], told: vec![], names: vec![], mouse: (-1, -1), press: None, at: usize::MAX, keys: false, motion: true, focused: true, #[cfg(test)] ends: vec![],
         };
         s.sized(scale);
         s
@@ -107,6 +109,7 @@ impl Setup {
         scene::draw(&mut self.cv, t, &self.icon, show, now, s, busy);
         self.hits.clear();
         self.told.clear();
+        #[cfg(test)] self.ends.clear();
         self.names.clear();
         let k = self.cv.scale;
         let p = move |v: f32| (v * k).round() as i32;
@@ -133,15 +136,18 @@ impl Setup {
         self.told.push(text.into());
         let ((e, x), c) = (self.come(s, 0.0), self.th().ink);
         let ink = self.ink(c, e);
-        if e > 0.0 { self.cv.text(F::Display, R::new(x, self.cv.px(y), self.cv.px(350.0), self.cv.px(42.0)), ink, text); }
+        // One that is too long for the big letters gets smaller ones.
+        let (w, f) = (self.cv.px(W - PANE - 24.0), if self.cv.width(F::Display, text) > self.cv.px(W - PANE - 24.0) { F::Title } else { F::Display });
+        if e > 0.0 { self.cv.text(f, R::new(x, self.cv.px(y), w, self.cv.px(42.0)), ink, text); }
     }
     /// Wrapped words. Returns where they end.
     fn words(&mut self, s: f32, i: f32, y: f32, c: u32, text: &str) -> f32 {
         self.told.push(text.into());
         let (e, x) = self.come(s, i);
         let ink = self.ink(c, e);
-        let lines = if e <= 0.0 { vec![] } else { self.cv.wrap(F::Body, text, self.cv.px(W - PANE - 30.0), 5) };
+        let lines = if e <= 0.0 { vec![] } else { self.cv.wrap(F::Body, text, self.cv.px(W - PANE - 30.0), 8) };
         for (n, l) in lines.iter().enumerate() { let r = R::new(x, self.cv.px(y + n as f32 * 19.0), self.cv.px(W - PANE - 20.0), self.cv.px(19.0)); self.cv.text(F::Body, r, ink, l); }
+        #[cfg(test)] self.ends.push(y + lines.len() as f32 * 19.0);
         y + lines.len() as f32 * 19.0
     }
     fn ring(&mut self, r: R, a: A) {
@@ -151,7 +157,7 @@ impl Setup {
     fn choice(&mut self, s: f32, i: f32, y: f32, a: A, on: bool, name: &str, about: &str) -> f32 {
         let t = self.th();
         let (e, x) = self.come(s, i);
-        let lines = if about.is_empty() { vec![] } else { self.cv.wrap(F::Small, about, self.cv.px(W - PANE - 94.0), 3) };
+        let lines = if about.is_empty() { vec![] } else { self.cv.wrap(F::Small, about, self.cv.px(W - PANE - 94.0), 5) };
         let h = 32.0 + lines.len() as f32 * 16.0 + if lines.is_empty() { 0.0 } else { 6.0 };
         let b = R::new(x, self.cv.px(y), self.cv.px(W - PANE - 24.0), self.cv.px(h));
         if e <= 0.0 { return y + h; }
@@ -193,13 +199,13 @@ impl Setup {
 
     /// The window in words.
     fn describe(&self) -> Tree {
-        let mut t = Tree::new("Saihai Setup", self.cv.full());
+        let mut t = Tree::new(tr("Saihai Setup"), self.cv.full());
         for s in &self.told { t.text(0, Role::Text, s.clone(), R::default()); }
         for (i, (r, a)) in self.hits.iter().enumerate() {
             let (name, on, help) = match a {
-                A::Min => ("Minimize".into(), None, String::new()),
-                A::Theme(i) => (format!("Theme: {}", THEMES[*i].name), Some(*i == self.theme), String::new()),
-                A::Close if i < 2 => ("Close".into(), None, String::new()),
+                A::Min => (tr("Minimize").into(), None, String::new()),
+                A::Theme(i) => (fill("Theme: {name}", &[("name", &THEMES[*i].name)]), Some(*i == self.theme), String::new()),
+                A::Close if i < 2 => (tr("Close").into(), None, String::new()),
                 a => match self.names.iter().find(|n| n.0 == *a) { Some(n) => (n.1.clone(), n.2, n.3.clone()), None => continue },
             };
             let n = t.add(0, Node { on, help, press: true, ..Node::new(access::id(("setup", i)), if on.is_some() { Role::Switch } else { Role::Button }, name, *r) });
@@ -213,20 +219,27 @@ impl Setup {
 
     fn ask(&mut self, s: f32) {
         let t = self.th();
-        self.title(s, 56.0, "Saihai");
+        let (about, small) = (tr("Open before you have finished pressing the keys."), tr("Goes to Program Files. Windows will ask you once."));
+        let place = tr("Ctrl+Shift+Esc opens Saihai. An antivirus may block this, as Saihai is not signed yet. Settings has it too.");
+        let instead = if self.other { tr("Another program replaces Task Manager on this PC, so Ctrl+Shift+Esc stays with it.") } else { tr("Windows couldn't check who has Task Manager's place just now, so setup leaves it as it is. Saihai's Settings has the switch.") };
+        // Everything moves up by what a longer language needs, so that the last line stays clear of the button.
+        let lines = |f, text: &str, w: f32| self.cv.wrap(f, text, self.cv.px(w), 8).len() as f32;
+        let (wide, narrow) = (W - PANE - 30.0, W - PANE - 94.0);
+        let middle = if self.other || self.unsure { lines(F::Body, instead, wide) * 19.0 } else { 38.0 + lines(F::Small, place, narrow) * 16.0 };
+        let end = 104.0 + lines(F::Body, about, wide) * 19.0 + 14.0 + middle + 8.0 + 32.0 + 14.0 + 46.0 + lines(F::Body, small, wide) * 19.0;
+        let top = 56.0 - (end - 370.0).clamp(0.0, 44.0);
+        self.title(s, top, "Saihai");
         let ((e, _), w) = (self.come(s, 0.0), self.cv.width(F::Display, "Saihai"));
         let (kanji, ver) = (self.ink(t.accent_ink, e), self.ink(t.ink_muted, e));
         let x = self.cv.px(PANE) + w + self.cv.px(14.0);
-        let kw = self.cv.text(F::Kanji, R::new(x, self.cv.px(56.0), self.cv.px(90.0), self.cv.px(42.0)), kanji, "采配");
-        self.cv.text(F::Small, R::new(x + kw + self.cv.px(14.0), self.cv.px(63.0), self.cv.px(80.0), self.cv.px(34.0)), ver, VERSION);
-        let y = self.words(s, 1.0, 104.0, t.ink_muted, "Open before you have finished pressing the keys.") + 14.0;
-        let y = if self.other { self.words(s, 2.0, y, t.ink_muted, "Another program replaces Task Manager on this PC, so Ctrl+Shift+Esc stays with it.") }
-            else if self.unsure { self.words(s, 2.0, y, t.ink_muted, "Windows couldn't check who has Task Manager's place just now, so setup leaves it as it is. Saihai's Settings has the switch.") }
-            else { self.choice(s, 2.0, y, A::Place, self.place, "Replace Task Manager", "Ctrl+Shift+Esc opens Saihai. An antivirus may block this, as Saihai is not signed yet. Settings has it too.") };
-        let y = self.choice(s, 3.0, y + 8.0, A::Desktop, self.desktop, "Desktop shortcut", "") + 14.0;
+        let kw = self.cv.text(F::Kanji, R::new(x, self.cv.px(top), self.cv.px(90.0), self.cv.px(42.0)), kanji, "采配");
+        self.cv.text(F::Small, R::new(x + kw + self.cv.px(14.0), self.cv.px(top + 7.0), self.cv.px(80.0), self.cv.px(34.0)), ver, VERSION);
+        let y = self.words(s, 1.0, top + 48.0, t.ink_muted, about) + 14.0;
+        let y = if self.other || self.unsure { self.words(s, 2.0, y, t.ink_muted, instead) } else { self.choice(s, 2.0, y, A::Place, self.place, tr("Replace Task Manager"), place) };
+        let y = self.choice(s, 3.0, y + 8.0, A::Desktop, self.desktop, tr("Desktop shortcut"), "") + 14.0;
         let (e, x) = self.come(s, 4.0);
         let ink = self.ink(t.ink_muted, e);
-        let name = format!("Theme: {}", t.name);
+        let name = fill("Theme: {name}", &[("name", &t.name)]);
         self.cv.text(F::Small, R::new(x, self.cv.px(y - 6.0), self.cv.px(250.0), self.cv.px(20.0)), ink, &name);
         for (i, th) in THEMES.iter().enumerate() {
             // Each swatch pops in after the last.
@@ -238,22 +251,22 @@ impl Setup {
             let g = ((1.0 - e) * d as f32 / 2.0) as i32;
             if e > 0.05 { let o = c.inset(g); self.cv.boxed(o, d, th.bg, if on || hot { t.ink } else { t.line_strong }); let i = o.inset((o.w * 3 / 10).max(1)); self.cv.round(i, d, th.accent); }
         }
-        self.words(s, 5.0, y + 46.0, t.ink_muted, "Goes to Program Files. Windows will ask you once.");
-        self.button(s, W - 24.0, A::Go, if self.had { "Update" } else { "Install" }, Look::Main);
+        self.words(s, 5.0, y + 46.0, t.ink_muted, small);
+        self.button(s, W - 24.0, A::Go, if self.had { tr("Update") } else { tr("Install") }, Look::Main);
     }
     fn ask_remove(&mut self, s: f32) {
         let t = self.th();
-        self.title(s, 92.0, "Remove Saihai?");
-        let y = self.words(s, 1.0, 144.0, t.ink_muted, "Windows' Task Manager gets Ctrl+Shift+Esc back first. Then Saihai, its shortcuts and its safety check go.");
-        self.choice(s, 2.0, y + 18.0, A::Data, self.data, "Forget my settings too", "Your theme, the window's place and Deep.");
-        let x = self.button(s, W - 24.0, A::Go, "Remove", Look::Danger);
-        self.button(s, x, A::Close, "Keep it", Look::Plain);
+        self.title(s, 92.0, tr("Remove Saihai?"));
+        let y = self.words(s, 1.0, 144.0, t.ink_muted, tr("Windows' Task Manager gets Ctrl+Shift+Esc back first. Then Saihai, its shortcuts and its safety check go."));
+        self.choice(s, 2.0, y + 18.0, A::Data, self.data, tr("Forget my settings too"), tr("Your theme, the window's place and Deep."));
+        let x = self.button(s, W - 24.0, A::Go, tr("Remove"), Look::Danger);
+        self.button(s, x, A::Close, tr("Keep it"), Look::Plain);
     }
     fn work(&mut self, s: f32) {
         let t = self.th();
         let put = self.mode == Mode::Install;
-        self.title(s, 74.0, if !put { "Removing" } else if self.had { "Updating" } else { "Installing" });
-        let names = if put { ["Copy Saihai and check it", "Add the shortcuts", "Add it to Installed apps", if self.place { "Take Task Manager's place" } else { "Finish" }] } else { ["Give Task Manager its place back", "Remove the shortcuts", "Remove the files", "Finish"] };
+        self.title(s, 74.0, if !put { tr("Removing") } else if self.had { tr("Updating") } else { tr("Installing") });
+        let names = if put { [tr("Copy Saihai and check it"), tr("Add the shortcuts"), tr("Add it to Installed apps"), if self.place { tr("Take Task Manager's place") } else { tr("Finish") }] } else { [tr("Give Task Manager its place back"), tr("Remove the shortcuts"), tr("Remove the files"), tr("Finish")] };
         for (i, name) in names.into_iter().enumerate() {
             let (e, x) = self.come(s, 1.0 + i as f32);
             let (y, f) = (138.0 + i as f32 * 34.0, clamp(self.shown * STEPS as f32 - i as f32));
@@ -282,26 +295,27 @@ impl Setup {
             self.cv.unclip(old);
         }
         let ink = t.ink_muted;
-        if self.step.is_none() { self.words(s, 5.0, 318.0, ink, "Waiting for Windows to ask you…"); }
-        else { self.cv.text_r(F::Big, R::new(bar.x, self.cv.px(268.0), bar.w, self.cv.px(26.0)), t.ink, &format!("{:.0}%", self.shown * 100.0)); }
+        if self.step.is_none() { self.words(s, 5.0, 318.0, ink, tr("Waiting for Windows to ask you…")); }
+        else { self.cv.text_r(F::Big, R::new(bar.x, self.cv.px(268.0), bar.w, self.cv.px(26.0)), t.ink, &percent(self.shown as f64 * 100.0, 0)); }
     }
     fn done(&mut self, s: f32) {
         let t = self.th();
         // The words wait for the seal to land.
         let s = if self.mode == Mode::Install && self.motion { s - 0.68 } else { s };
         if self.mode == Mode::Remove {
-            self.title(s, 132.0, "Removed.");
-            self.words(s, 1.0, 184.0, t.ink_muted, "Ctrl+Shift+Esc opens Windows' Task Manager. Thanks for trying Saihai.");
-            self.button(s, W - 24.0, A::Close, "Close", Look::Main);
+            self.title(s, 132.0, tr("Removed."));
+            self.words(s, 1.0, 184.0, t.ink_muted, tr("Ctrl+Shift+Esc opens Windows' Task Manager. Thanks for trying Saihai."));
+            self.button(s, W - 24.0, A::Close, tr("Close"), Look::Main);
             return;
         }
-        self.title(s, 118.0, "Ready.");
+        self.title(s, 118.0, tr("Ready."));
         if !self.said.is_empty() {
-            let y = self.words(s, 1.0, 170.0, t.ink, self.said);
-            self.words(s, 2.0, y + 10.0, t.ink_muted, "Saihai itself is installed, and in the Start menu.");
+            let y = self.words(s, 1.0, 170.0, t.ink, tr(self.said));
+            self.words(s, 2.0, y + 10.0, t.ink_muted, tr("Saihai itself is installed, and in the Start menu."));
         } else if self.place {
             let (mut x, y) = (PANE, 176.0);
             for (i, key) in ["Ctrl", "Shift", "Esc"].into_iter().enumerate() {
+                let key = &keys(key);
                 // The keys go down one after the other.
                 let e = ease((s - 0.1 - i as f32 * 0.09) / 0.2);
                 let w = self.cv.width(F::Bold, key) as f32 / self.cv.scale + 28.0;
@@ -315,18 +329,18 @@ impl Setup {
                 self.cv.veil(under, (e * 255.0) as u32);
                 x += w + 10.0;
             }
-            self.words(s, 4.0, 232.0, t.ink_muted, "opens Saihai, any time.");
-        } else if self.unsure { self.words(s, 1.0, 170.0, t.ink_muted, "Saihai is in the Start menu. Replace Task Manager is as it was: its Settings shows which."); }
-        else { self.words(s, 1.0, 170.0, t.ink_muted, "Saihai is in the Start menu. To open it with Ctrl+Shift+Esc, turn on Replace Task Manager in its Settings."); }
-        let x = self.button(s, W - 24.0, A::Open, "Open Saihai", Look::Main);
-        self.button(s, x, A::Close, "Close", Look::Plain);
+            self.words(s, 4.0, 232.0, t.ink_muted, tr("opens Saihai, any time.||under the drawn keys Ctrl, Shift, Esc"));
+        } else if self.unsure { self.words(s, 1.0, 170.0, t.ink_muted, tr("Saihai is in the Start menu. Replace Task Manager is as it was: its Settings shows which.")); }
+        else { self.words(s, 1.0, 170.0, t.ink_muted, tr("Saihai is in the Start menu. To open it with Ctrl+Shift+Esc, turn on Replace Task Manager in its Settings.")); }
+        let x = self.button(s, W - 24.0, A::Open, tr("Open Saihai"), Look::Main);
+        self.button(s, x, A::Close, tr("Close"), Look::Plain);
     }
     fn failed(&mut self, s: f32) {
         let t = self.th();
-        self.title(s, 118.0, if self.mode == Mode::Remove { "Not removed" } else { "Not finished" });
-        self.words(s, 1.0, 170.0, t.ink, self.said);
-        let x = self.button(s, W - 24.0, A::Go, "Try again", Look::Main);
-        self.button(s, x, A::Close, "Close", Look::Plain);
+        self.title(s, 118.0, if self.mode == Mode::Remove { tr("Not removed") } else { tr("Not finished") });
+        self.words(s, 1.0, 170.0, t.ink, tr(self.said));
+        let x = self.button(s, W - 24.0, A::Go, tr("Try again"), Look::Main);
+        self.button(s, x, A::Close, tr("Close"), Look::Plain);
     }
 }
 
@@ -339,7 +353,7 @@ fn at(l: LPARAM) -> (i32, i32) { (l as i16 as i32, (l >> 16) as i16 as i32) }
 /// Starts the administrator's part on a thread of its own, because Windows' question blocks it.
 fn begin(h: HWND, s: &mut Setup) {
     if s.mode == Mode::Remove && !removal_settings_ok() {
-        s.said = "The settings folder is linked or unreadable. Nothing was removed.";
+        s.said = key("The settings folder is linked or unreadable. Nothing was removed.");
         s.go(Screen::Failed);
         return;
     }
@@ -483,7 +497,7 @@ pub fn run(mode: Mode, quiet: bool) -> i32 {
         let mut work: RECT = std::mem::zeroed();
         SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut work as *mut _ as *mut _, 0);
         let (x, y) = ((work.left + work.right - cw) / 2, (work.top + work.bottom - ch) / 2);
-        let h = CreateWindowExW(0, w!("SaihaiSetup"), w!("Saihai Setup"), WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, x, y, cw, ch, null_mut(), null_mut(), inst, null());
+        let h = CreateWindowExW(0, w!("SaihaiSetup"), crate::wide(tr("Saihai Setup")).as_ptr(), WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, x, y, cw, ch, null_mut(), null_mut(), inst, null());
         if h.is_null() { return 1; }
         ChangeWindowMessageFilterEx(h, WM_STEP, MSGFLT_ALLOW, null_mut());
         SETUP.with(|c| *c.borrow_mut() = Some(s));
@@ -565,6 +579,37 @@ pub fn shots(dir: &Path) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Every screen in every language, and in a made-up one that is 40 % longer: nothing loses its end or lies on a button.
+    #[test]
+    fn every_language_has_room() {
+        use crate::words::{self, Lang};
+        let mut bad = vec![];
+        for l in Lang::ALL.into_iter().chain([Lang::Long]) {
+            words::set(l);
+            for scale in [1.0, 1.5] {
+                let mut screens: Vec<(String, Setup)> = vec![];
+                let mut add = |name: String, mode, screen, set: &dyn Fn(&mut Setup)| { let mut s = Setup::new(mode, scale, 0); (s.motion, s.screen) = (false, screen); set(&mut s); screens.push((name, s)); };
+                for (had, other, unsure, place) in [(false, false, false, true), (true, true, false, false), (true, false, true, false), (false, false, false, false)] {
+                    for screen in [Screen::Ask, Screen::Work, Screen::Done] { add(format!("{screen:?} {had} {other} {unsure} {place}"), Mode::Install, screen, &|s| { (s.had, s.other, s.unsure, s.place) = (had, other, unsure, place); if other || unsure { s.step = Some(1); } }); }
+                }
+                for screen in [Screen::Ask, Screen::Work, Screen::Done] { add(format!("remove {screen:?}"), Mode::Remove, screen, &|_| {}); }
+                for c in 0..20 { let said = explain(Some(PLACE + c), Mode::Install); add(format!("half {c}"), Mode::Install, Screen::Done, &|s| s.said = said); }
+                for mode in [Mode::Install, Mode::Remove] { for c in (0..30).map(Some).chain([None, Some(ENTRY_FAILED), Some(FOLDER), Some(0xC000_0005)]) { let said = explain(c, mode); add(format!("failed {c:?}"), mode, Screen::Failed, &|s| s.said = said); } }
+                for (name, mut s) in screens {
+                    s.render();
+                    let at = format!("{l:?} at {scale}, {name}");
+                    for c in s.cv.cut.borrow().iter() { bad.push(format!("{at}: cut: {c}")); }
+                    let top = s.hits.iter().filter(|h| !matches!(h.1, A::Min) && h.0.y > s.cv.px(H - 90.0)).map(|h| h.0.y as f32 / scale).fold(H, f32::min);
+                    if let Some(e) = s.ends.iter().find(|e| **e > top) { bad.push(format!("{at}: a text ends at {e}, a button begins at {top}")); }
+                    for (i, (r, a)) in s.hits.iter().enumerate() {
+                        if r.and(s.cv.full()) != *r || a == &A::Go && r.x < s.cv.px(PANE) { bad.push(format!("{at}: {a:?} sticks out")); }
+                        for (q, b) in &s.hits[..i] { let o = r.and(*q); if o.w > 0 && o.h > 0 { bad.push(format!("{at}: {a:?} lies on {b:?}")); } }
+                    }
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{} problems:\n{}", bad.len(), bad[..bad.len().min(60)].join("\n"));
+    }
     #[test]
     fn the_bar_follows_the_work_and_ends_where_it_should() {
         let mut s = Setup::new(Mode::Install, 1.0, 0);
