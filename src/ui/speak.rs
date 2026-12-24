@@ -161,7 +161,7 @@ impl App {
                 Act::Filter => { n.value = Some(self.filter.clone()); n.help = "Typing anywhere fills it. Escape clears it.".into(); }
                 Act::Sort(tb, c) => {
                     let (sort, desc) = self.order(tb);
-                    if let Some(s) = self.totals.iter().find(|x| x.0 == c).map(|x| &x.1).filter(|s| !s.is_empty()) { n.name += &format!(", {s} in all"); }
+                    if let Some(s) = self.totals.iter().find(|x| x.0 == c).map(|x| &x.1).filter(|s| !s.is_empty()) { n.name += &format!(", {s} in all"); if !self.card(c).is_empty() { n.name += &format!(" on {}", self.card(c)); } }
                     if sort == c { n.name += if desc { ", sorted downwards" } else { ", sorted upwards" }; }
                 }
                 _ => {}

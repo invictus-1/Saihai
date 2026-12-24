@@ -3,13 +3,13 @@
 
 //! GPU use of each process, from Windows' own counters. They cover every user's processes without administrator
 //! rights, and one reading takes about a millisecond. Only read while a GPU column is showing.
-use std::{collections::HashMap, ptr::null, sync::mpsc, time::Instant};
+use std::{collections::{HashMap, HashSet}, ptr::null, sync::mpsc, time::Instant};
 use windows_sys::{core::GUID, Win32::{Foundation::{ERROR_NOT_ENOUGH_MEMORY, HANDLE}, System::Performance::*}};
 
 #[derive(Clone, Default, Debug)]
 pub struct Use { /** Of its busiest engine, in percent. */ pub busy: f32, pub engine: String, pub mem: u64 }
 #[derive(Default)]
-pub struct Gpus { /** The busiest engine of any GPU, in percent. */ pub busy: f32, /** Of the GPU with the most memory: in use, and in all. */ pub memory: (u64, u64), pub procs: HashMap<u32, Use> }
+pub struct Gpus { /** The busiest engine of any GPU, in percent. */ pub busy: f32, /** Of the GPU with the most memory: in use, and in all. */ pub memory: (u64, u64), /** Which card `busy` and `memory` are of, by the names of the Performance page. Empty when there is only one. */ pub cards: [String; 2], pub procs: HashMap<u32, Use> }
 
 /// Reads whenever asked, on a thread of its own, because a driver may take its time to answer.
 pub fn start(send: impl Fn(Gpus) + Send + 'static) -> mpsc::Sender<()> {
@@ -24,7 +24,7 @@ pub fn start(send: impl Fn(Gpus) + Send + 'static) -> mpsc::Sender<()> {
     tx
 }
 
-struct Reader { engines: Option<HANDLE>, memory: [Option<HANDLE>; 2], cards: Vec<crate::perf::Gpu>, buf: Vec<u64>, last: HashMap<String, u64>, at: Option<Instant> }
+struct Reader { engines: Option<HANDLE>, memory: [Option<HANDLE>; 2], cards: Vec<crate::perf::Gpu>, /** Seen in the counters, but not a card that draws. */ others: HashSet<(u32, u32)>, buf: Vec<u64>, last: HashMap<String, u64>, at: Option<Instant> }
 
 /// A query for one counter of every instance of a set.
 fn query(set: u128, counter: u32) -> Option<HANDLE> {
@@ -45,7 +45,7 @@ impl Reader {
         // "GPU Engine": Running Time. "GPU Process Memory": Local Usage and Non Local Usage. Task Manager
         // shows Dedicated Usage, which keeps counting memory some programs gave back: gigabytes the card does not have in use.
         const MEMORY: u128 = 0xf802502b_77b4_4713_81b3_3be05759da5d;
-        Reader { engines: query(0x978c167d_4764_4d9c_9824_14747351dc81, 1), memory: [query(MEMORY, 2), query(MEMORY, 3)], cards: crate::perf::gpus(), buf: vec![0; 64 << 10], last: HashMap::new(), at: None }
+        Reader { engines: query(0x978c167d_4764_4d9c_9824_14747351dc81, 1), memory: [query(MEMORY, 2), query(MEMORY, 3)], cards: crate::perf::gpus(), others: HashSet::new(), buf: vec![0; 64 << 10], last: HashMap::new(), at: None }
     }
     /// Each instance's name and value.
     fn values(&mut self, h: HANDLE) -> Vec<(String, u64)> {
@@ -64,6 +64,8 @@ impl Reader {
         let t = Instant::now();
         let span = self.at.replace(t).map(|a| (t - a).as_secs_f64().max(1e-3) * 1e7);
         let old = std::mem::take(&mut self.last);
+        // A driver that starts again gives its card a new number, and the old one answers nothing any more.
+        if news(now.iter().filter_map(|n| luid(&n.0)), &self.cards.iter().map(|g| g.luid()).collect::<Vec<_>>(), &mut self.others) { self.cards = crate::perf::gpus(); }
         let mut engines: HashMap<&str, f32> = HashMap::new();
         for (name, v) in &now {
             let (Some((pid, rest)), Some(span)) = (owner(name), span) else { continue };
@@ -74,15 +76,33 @@ impl Reader {
             let u = out.procs.entry(pid).or_default();
             if busy > u.busy { (u.busy, u.engine) = (busy, kind_name(kind)); }
         }
-        out.busy = engines.values().copied().fold(0.0, f32::max).min(100.0);
+        let busiest = engines.iter().max_by(|a, b| a.1.total_cmp(b.1)).map(|(n, v)| (luid(n), v.min(100.0)));
+        out.busy = busiest.map_or(0.0, |b| b.1);
+        let ids: Vec<_> = self.cards.iter().map(|g| g.luid()).collect();
+        let card = busiest.filter(|b| b.1 > 0.0).and_then(|b| b.0).and_then(|l| ids.iter().position(|i| *i == l));
         self.last = now.into_iter().collect();
         for h in self.memory.into_iter().flatten() { for (name, v) in self.values(h) { if let Some((pid, _)) = owner(&name) { out.procs.entry(pid).or_default().mem += v; } } }
-        out.memory = self.cards.iter().map(|g| g.memory()).max_by_key(|m| m.1).unwrap_or_default();
+        let most = self.cards.iter().map(|g| g.memory()).enumerate().max_by_key(|m| m.1.1);
+        out.memory = most.map_or((0, 0), |m| m.1);
+        out.cards = [card, most.map(|m| m.0)].map(|i| named(i, ids.len()));
         Some(out)
     }
 }
 /// "pid_12_luid_0x0_0x1_phys_0_eng_3_engtype_3D" belongs to 12.
 fn owner(name: &str) -> Option<(u32, &str)> { let (p, rest) = name.strip_prefix("pid_")?.split_once('_')?; Some((p.parse().ok()?, rest)) }
+/// "luid_0x00000000_0x0000D3F1_phys_0_eng_3", with or without a process before it, is of the card with these two halves.
+fn luid(name: &str) -> Option<(u32, u32)> {
+    let mut p = name.split_once("luid_")?.1.split('_').map(|h| u32::from_str_radix(h.strip_prefix("0x")?, 16).ok());
+    Some((p.next()??, p.next()??))
+}
+/// Whether a card has turned up that was not there when the cards were read. Each is only asked about once.
+fn news(seen: impl Iterator<Item = (u32, u32)>, known: &[(u32, u32)], others: &mut HashSet<(u32, u32)>) -> bool {
+    let mut any = false;
+    for l in seen { if !known.contains(&l) { any |= others.insert(l); } }
+    any
+}
+/// The Performance page counts them the same way.
+fn named(card: Option<usize>, all: usize) -> String { card.filter(|_| all > 1).map_or(String::new(), |i| format!("GPU {i}")) }
 fn kind_name(k: &str) -> String {
     match k.trim_end_matches(|c: char| c.is_ascii_digit() || c == '_' || c == ' ') {
         _ if k == "3D" => "3D".into(),
@@ -118,6 +138,18 @@ mod tests {
         assert_eq!((kind_name("3D"), kind_name("Compute_1"), kind_name("VideoDecode"), kind_name("")), ("3D".into(), "Compute".into(), "Video decode".into(), "Other".into()));
         assert!(parse(&[0; 60]).is_empty() && parse(&[1; 200]).is_empty());
     }
+    #[test]
+    fn knows_which_card_is_meant() {
+        assert_eq!(luid("pid_12_luid_0x00000000_0x0000D3F1_phys_0_eng_3_engtype_3D"), Some((0, 0xD3F1)));
+        assert_eq!((luid("luid_0x1_0xA_phys_0_eng_0"), luid("luid_0x1"), luid("pid_12")), (Some((1, 10)), None, None));
+        assert_eq!([named(Some(1), 2), named(Some(0), 1), named(None, 2)], ["GPU 1", "", ""]);
+        // The driver starts again and the card has another number: look once, and not again for what is no card.
+        let mut others = HashSet::new();
+        let known = [(0, 1), (0, 2)];
+        assert!(!news(known.into_iter(), &known, &mut others));
+        assert!(news([(0, 1), (0, 9)].into_iter(), &known, &mut others));
+        assert!(!news([(0, 1), (0, 9)].into_iter(), &known, &mut others));
+    }
     /// A PC without a GPU has nothing to read, which is fine too.
     #[test]
     fn this_pc_makes_sense() {
@@ -127,7 +159,8 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(300));
         let t = Instant::now();
         let g = r.read().unwrap();
-        println!("{} processes in {:?}, busiest engine {:.1}%", g.procs.len(), t.elapsed(), g.busy);
+        assert!(r.cards.len() > 1 || g.cards.iter().all(|c| c.is_empty()), "one card needs no name");
+        println!("{} cards {:?}; {} processes in {:?}, busiest engine {:.1}%", r.cards.len(), g.cards, g.procs.len(), t.elapsed(), g.busy);
         // The numbers this asks for are the ones it means: what is in use fits the GPUs, shared memory included.
         if let Some(g) = g.procs.values().map(|u| u.mem).max() { println!("most memory of one process: {} MB", g >> 20); }
         assert!(g.procs.values().all(|u| (0.0..=100.0).contains(&u.busy) && u.mem < 1 << 40));

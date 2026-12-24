@@ -2023,6 +2023,25 @@ mod tests {
         for _ in 0..12 { a.key(0x28, false, false); a.render(); }
         assert!(a.scroll[7].1 > 0.0);
     }
+    /// With one card nothing is said about which. With more, each total says whose it is, and there is room for it.
+    #[test]
+    fn graphics_totals_say_which_card() {
+        let mut a = App::new(1.0);
+        a.cv.resize(1400, 600);
+        crate::demo::fill(&mut a);
+        for c in [Col::Gpu, Col::GpuMem] { a.act(Act::Toggle(Table::Procs, c)); }
+        crate::demo::gpu(&mut a);
+        let heads = |a: &mut App| { a.render(); a.describe().nodes.iter().filter(|n| n.name.starts_with("GPU")).map(|n| n.name.clone()).collect::<Vec<_>>() };
+        let wide = |a: &App| a.hits.iter().find(|h| h.1 == Act::Sort(Table::Procs, Col::Gpu)).unwrap().0.w;
+        assert_eq!(heads(&mut a), ["GPU, 31% in all", "GPU memory, 21% in all"]);
+        let one = wide(&a);
+        a.gpu.as_mut().unwrap().cards = ["GPU 1".into(), "GPU 0".into()];
+        assert_eq!(heads(&mut a), ["GPU, 31% in all on GPU 1", "GPU memory, 21% in all on GPU 0"]);
+        assert!(wide(&a) > one);
+        for (f, s) in [(F::NumBold, "100%"), (F::Small, "GPU 1")] { assert!(a.cv.width(f, s) > 0); }
+        assert!(a.cv.width(F::NumBold, "100%") + a.cv.width(F::Small, "GPU 1") + 4 <= wide(&a) - 16);
+        if let Some(d) = std::env::var_os("SAIHAI_SHOTS").map(std::path::PathBuf::from) { a.cv.png(&d.join("two-cards.png")); }
+    }
     #[test]
     fn columns_come_go_grow_and_move() {
         let mut a = App::new(1.0);

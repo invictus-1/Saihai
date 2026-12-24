@@ -115,6 +115,10 @@ impl App {
     /// The table on the page that is showing.
     pub(super) fn table_now(&self) -> Option<Table> { match self.page { Page::Processes => Some(Table::Procs), Page::Details => Some(Table::Details), Page::Startup => Some(Table::Startup), Page::Services => Some(Table::Services), Page::Users => Some(Table::Users), Page::History => Some(Table::History), Page::Links => Some(Table::Links), _ => None } }
     pub(super) fn grid(&self, t: Table) -> &Grid { &self.grids[t as usize] }
+    /// Which graphics card a total is of, when there is more than one.
+    pub(super) fn card(&self, c: Col) -> &str { self.gpu.as_ref().map_or("", |g| match c { Gpu => &g.cards[0], GpuMem => &g.cards[1], _ => "" }) }
+    /// A column's width in points: at least what the card's name needs beside the total.
+    fn broad(&self, c: &(Col, f32, bool)) -> f32 { if self.gpu.as_ref().is_some_and(|g| !g.cards[1].is_empty()) { c.1.max(match c.0 { Gpu => 96.0, GpuMem => 124.0, _ => 0.0 }) } else { c.1 } }
     fn seen(&self, t: Table) -> impl Iterator<Item = &(Col, f32, bool)> { self.grid(t).cols.iter().filter(move |c| (!c.2 || self.deep) && !self.unknown(t, c.0)) }
     /// Windows keeps these for a week only.
     pub(super) fn unknown(&self, t: Table, c: Col) -> bool { t == Table::History && self.past.span == Span::Month && matches!(c, CpuTime | Front) }
@@ -124,7 +128,7 @@ impl App {
     /// Name's width, and that of all the others together.
     fn widths(&self, t: Table, w: i32) -> (i32, i32) {
         let p = |v: f32| self.cv.px(v);
-        let rest = self.seen(t).map(|c| p(c.1)).sum::<i32>() + p(10.0);
+        let rest = self.seen(t).map(|c| p(self.broad(c))).sum::<i32>() + p(10.0);
         // However wide Name is made, some of the rest stays in sight.
         let most = (w - rest).max(w - p(170.0)).max(p(80.0));
         ((w + p(self.grid(t).extra) - rest).clamp(p(140.0).min(most), most), rest)
@@ -133,7 +137,7 @@ impl App {
     pub(super) fn cols(&self, t: Table, r: R) -> Vec<(Col, R)> {
         let (name, rest) = self.widths(t, r.w);
         let mut x = r.x + name - self.grid(t).x.clamp(0, (name + rest - r.w).max(0));
-        let mut out: Vec<(Col, R)> = self.seen(t).map(|c| { let w = self.cv.px(c.1); x += w; (c.0, R::new(x - w, r.y, w, r.h)) }).collect();
+        let mut out: Vec<(Col, R)> = self.seen(t).map(|c| { let w = self.cv.px(self.broad(c)); x += w; (c.0, R::new(x - w, r.y, w, r.h)) }).collect();
         out.push((Name, R::new(r.x, r.y, name, r.h)));
         out
     }
@@ -156,7 +160,7 @@ impl App {
 
     pub(super) fn grab_edge(&mut self, t: Table, c: Col) {
         let (n, rest) = self.widths(t, self.wide);
-        let w = if c == Name { 0.0 } else { self.grid(t).cols.iter().find(|x| x.0 == c).map_or(0.0, |x| x.1) };
+        let w = if c == Name { 0.0 } else { self.grid(t).cols.iter().find(|x| x.0 == c).map_or(0.0, |x| self.broad(x)) };
         let extra = (n + rest - self.wide) as f32 / self.cv.scale;
         self.pull = Some(Pull::Edge(t, c, self.mouse.0, w, extra, extra.abs() < 1.0 && c != Name));
     }
@@ -323,7 +327,10 @@ impl App {
                 let w = self.cv.text_r(F::Small, lo, ink, name);
                 if sort == c { self.cv.icon(arrow, lo.right() - w - p12 - p4, lo.y + (lo.h - p12) / 2, p12, ink); }
                 let all = total(c);
-                self.cv.text_r(F::NumBold, R::new(lo.x, cr.y + p4, lo.w, cr.h / 2 - self.cv.px(2.0)), t.ink, &all);
+                let up = R::new(lo.x, cr.y + p4, lo.w, cr.h / 2 - self.cv.px(2.0));
+                let w = self.cv.text_r(F::NumBold, up, t.ink, &all);
+                let card = self.card(c).to_string();
+                if !card.is_empty() { self.cv.text_r(F::Small, R::new(up.x, up.y, up.w - w - p4, up.h), t.ink_muted, &card); }
                 self.totals.push((c, all));
             } else {
                 let lo = if matches!(c, Name | Impact) { R::new(lo.x + p8, lo.y, lo.w - p8, lo.h) } else { lo };
