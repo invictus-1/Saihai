@@ -5,7 +5,7 @@
 //! Only what this PC itself knows: no names are looked up online.
 use super::*;
 
-pub struct Link { /** Its own number, so that a row stays the same one while others come and go. */ id: u64, pub pid: u32, pub conn: Conn }
+pub struct Link { /** Its own number, so that a row stays the same one while others come and go. */ id: u64, pub pid: u32, /** The program that made it, for as long as it is known to run. Never looked up by number again: that may be another's by then. */ key: Option<Key>, pub conn: Conn }
 #[derive(Default)]
 pub struct Links {
     all: Vec<Link>,
@@ -24,14 +24,14 @@ impl App {
         let Some(w) = &self.workers else { return };
         if !std::mem::replace(&mut self.links.asking, true) { w.later(|| Msg::Links(connections())); }
     }
-    pub fn got_links(&mut self, v: Vec<(u32, Conn)>) {
+    pub fn got_links(&mut self, v: Vec<Owned>) {
         let first = !std::mem::replace(&mut self.links.loaded, true);
         self.links.asking = false;
-        let mut seen = HashSet::new();
+        let (mut seen, pids) = (HashSet::new(), self.sys.by_pid());
         // What nobody owns any more is only Windows tidying up.
-        self.links.all = v.into_iter().filter(|c| c.0 != 0).map(|(pid, conn)| Link { id: crate::access::id((pid, conn.udp, &conn.local, &conn.remote)), pid, conn }).filter(|l| seen.insert(l.id)).collect();
+        self.links.all = v.into_iter().filter(|c| c.0 != 0).map(|(pid, at, conn)| { let key = pids.get(&pid).copied().filter(|k| made(*k, at)); Link { id: crate::access::id((pid, key, conn.udp, &conn.local, &conn.remote)), pid, key, conn } }).filter(|l| seen.insert(l.id)).collect();
         self.sort_links(false);
-        if first { if let Some(k) = self.sel { let one = self.links.list().find(|l| l.pid == k.0).map(|l| l.id); self.links.sel = one; } }
+        if first { if let Some(k) = self.sel { let one = self.links.list().find(|l| l.key == Some(k)).map(|l| l.id); self.links.sel = one; } }
         if self.links.sel.is_some_and(|s| !seen.contains(&s)) { self.links.sel = None; }
     }
     /// While the pointer is busy over the list, rows stay where they are.
@@ -40,10 +40,9 @@ impl App {
         let old: HashMap<u64, usize> = if hold { self.links.order.iter().enumerate().map(|(i, l)| (*l, i)).collect() } else { HashMap::new() };
         let want = self.filter.to_lowercase();
         let (sort, desc) = { let g = self.grid(Table::Links); (g.sort, g.desc) };
-        let pids = self.sys.by_pid();
         let mut v: Vec<(usize, (u32, String), String)> = self.links.all.iter().enumerate().filter_map(|(i, l)| {
-            let name = self.link_name(l, &pids).to_lowercase();
-            let exe = || pids.get(&l.pid).is_some_and(|k| self.sys.procs[k].exe.to_lowercase().contains(&want));
+            let name = self.link_name(l).to_lowercase();
+            let exe = || self.owner(l).is_some_and(|k| self.sys.procs[&k].exe.to_lowercase().contains(&want));
             if !(want.is_empty() || name.contains(&want) || l.conn.remote.contains(&want) || l.conn.local.contains(&want) || l.pid.to_string() == want || exe()) { return None; }
             let by = match sort { Col::Pid => (l.pid, String::new()), Col::Name => (0, name.clone()), c => (0, self.link_cell(l, c)) };
             Some((i, by, name))
@@ -53,10 +52,11 @@ impl App {
         self.links.shown = v.into_iter().map(|v| v.0).collect();
         self.links.order = self.links.list().map(|l| l.id).collect();
     }
-    fn link_name(&self, l: &Link, pids: &HashMap<u32, Key>) -> String { pids.get(&l.pid).map_or(format!("Process {}", l.pid), |k| self.title(*k)) }
+    fn owner(&self, l: &Link) -> Option<Key> { l.key.filter(|k| self.sys.procs.contains_key(k)) }
+    fn link_name(&self, l: &Link) -> String { self.owner(l).map_or(format!("Process {}", l.pid), |k| self.title(k)) }
     pub(super) fn link_cell(&self, l: &Link, c: Col) -> String {
         match c {
-            Col::Name => self.link_name(l, &self.sys.by_pid()),
+            Col::Name => self.link_name(l),
             Col::Pid => l.pid.to_string(),
             Col::Status => l.conn.state.into(),
             Col::Remote => l.conn.remote.clone(),
@@ -68,12 +68,11 @@ impl App {
     pub(super) fn link_texts(&self, c: Col) -> Vec<String> { self.links.all.iter().map(|l| self.link_cell(l, c)).collect() }
     /// For screen readers: every row's number, name and cells.
     pub(super) fn link_rows(&self, cols: &[Col]) -> Vec<(u64, String, Vec<String>)> {
-        let pids = self.sys.by_pid();
-        self.links.list().map(|l| (l.id, self.link_name(l, &pids), cols.iter().map(|c| self.link_cell(l, *c)).collect())).collect()
+        self.links.list().map(|l| (l.id, self.link_name(l), cols.iter().map(|c| self.link_cell(l, *c)).collect())).collect()
     }
     pub(super) fn link_at(&self) -> Option<usize> { let s = self.links.sel?; self.links.list().position(|l| l.id == s) }
     /// The process behind the chosen row.
-    pub(super) fn link_key(&self) -> Option<Key> { let pid = self.links.list().nth(self.link_at()?)?.pid; self.sys.by_pid().get(&pid).copied() }
+    pub(super) fn link_key(&self) -> Option<Key> { self.owner(self.links.list().nth(self.link_at()?)?) }
     pub(super) fn pick_link(&mut self, l: u64) {
         self.links.sel = Some(l);
         match self.link_key() { Some(k) => self.select(k), None => self.sel = None }
@@ -109,7 +108,7 @@ impl App {
         self.links.view = v;
         self.scroll[8].2 = self.links.shown.len() as i32 * line + p8;
         self.bound();
-        let (all, shown, pids) = (std::mem::take(&mut self.links.all), std::mem::take(&mut self.links.shown), self.sys.by_pid());
+        let (all, shown) = (std::mem::take(&mut self.links.all), std::mem::take(&mut self.links.shown));
         let old = self.cv.clip(v);
         for (i, l) in shown.iter().map(|i| &all[*i]).enumerate() {
             let row = R::new(v.x, v.y + i as i32 * line - self.scroll[8].0 as i32, v.w, line);
@@ -120,8 +119,8 @@ impl App {
             let (side, live) = (self.beside(Table::Links, row), l.conn.state == "Connected");
             for (c, cr) in self.cols(Table::Links, row) {
                 if c == Col::Name {
-                    let (x, name) = (cr.x + p16, self.link_name(l, &pids));
-                    match pids.get(&l.pid) { Some(k) => self.draw_icon(*k, x, cr.y + (cr.h - px) / 2, px), None => self.draw_tile(None, &name, x, cr.y + (cr.h - px) / 2, px) }
+                    let (x, name) = (cr.x + p16, self.link_name(l));
+                    match self.owner(l) { Some(k) => self.draw_icon(k, x, cr.y + (cr.h - px) / 2, px), None => self.draw_tile(None, &name, x, cr.y + (cr.h - px) / 2, px) }
                     self.cv.text(F::Body, R::new(x + px + p8, cr.y, cr.right() - x - px - p8 * 2, cr.h), t.ink, &name);
                     continue;
                 }

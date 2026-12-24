@@ -212,7 +212,7 @@ pub enum Msg {
     /// What went wrong when changing a service, if anything.
     Served(&'static str),
     /// Everyone's connections, by PID.
-    Links(Vec<(u32, Conn)>),
+    Links(Vec<Owned>),
     /// What Run new task was given, and what came of it.
     Ran(String, Result<(), String>),
     /// Something to tell the person.
@@ -338,7 +338,7 @@ fn detail(k: Key, tab: Tab, tids: &[u32], send: &dyn Fn(Msg)) {
             })));
         }
         Tab::Handles => send(Msg::Handles(k, handles(k))),
-        Tab::Network => send(Msg::Network(k, network(k.0))),
+        Tab::Network => send(Msg::Network(k, network(k))),
     }
 }
 
@@ -520,46 +520,51 @@ fn describe(ty: &str, name: String, drives: &[(String, String)]) -> Obj {
     }
 }
 
-fn network(pid: u32) -> Vec<Conn> { connections().into_iter().filter(|c| c.0 == pid).map(|c| c.1).collect() }
+/// A connection, the number of the program that made it, and when it did. Windows goes on listing some of a program that
+/// has ended, and by then its number may be another program's.
+pub type Owned = (u32, i64, Conn);
+/// Whether this program can have made a connection of that time: not one that was there before it.
+pub fn made(k: Key, at: i64) -> bool { k.1 <= at }
+fn network(k: Key) -> Vec<Conn> { connections().into_iter().filter(|c| c.0 == k.0 && made(k, c.1)).map(|c| c.2).collect() }
 /// Every connection of every process, the live ones first.
-pub fn connections() -> Vec<(u32, Conn)> {
+pub fn connections() -> Vec<Owned> {
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
     let show = |a: IpAddr, p: u32| SocketAddr::new(a, (p as u16).swap_bytes()).to_string();
     let state = |s: u32| match s { 2 => "Listening", 5 => "Connected", 3 | 4 => "Connecting", _ => "Closing" };
     let v4 = |a: u32| IpAddr::V4(Ipv4Addr::from(a.to_ne_bytes()));
     let v6 = |a: [u8; 16]| IpAddr::V6(Ipv6Addr::from(a));
-    let table = |tcp: bool, af: u32| -> Vec<u32> {
-        let mut b: Vec<u32> = vec![0; 8 << 10];
+    let table = |tcp: bool, af: u32| -> Vec<u64> {
+        let mut b: Vec<u64> = vec![0; 16 << 10];
         for _ in 0..4 {
-            let mut n = (b.len() * 4) as u32;
+            let mut n = (b.len() * 8) as u32;
             let p = b.as_mut_ptr() as *mut _;
-            let e = unsafe { if tcp { GetExtendedTcpTable(p, &mut n, 0, af, TCP_TABLE_OWNER_PID_ALL, 0) } else { GetExtendedUdpTable(p, &mut n, 0, af, UDP_TABLE_OWNER_PID, 0) } };
+            let e = unsafe { if tcp { GetExtendedTcpTable(p, &mut n, 0, af, TCP_TABLE_OWNER_MODULE_ALL, 0) } else { GetExtendedUdpTable(p, &mut n, 0, af, UDP_TABLE_OWNER_MODULE, 0) } };
             if e == 0 { return b; }
-            b = vec![0; n as usize / 4 + 1024];
+            b = vec![0; n as usize / 8 + 2048];
         }
         vec![0]
     };
-    /// The tables are a row count followed by the rows.
-    unsafe fn rows<T>(b: &[u32]) -> &[T] { std::slice::from_raw_parts(b.as_ptr().add(1) as *const T, b[0] as usize) }
+    /// The tables are a row count followed by the rows, which begin at the next eight bytes because each has a time in it.
+    unsafe fn rows<T>(b: &[u64]) -> &[T] { const { assert!(align_of::<T>() == 8) }; std::slice::from_raw_parts(b.as_ptr().add(1) as *const T, b[0] as u32 as usize) }
     let tcp = |local, remote, s| Conn { udp: false, local, remote: if s == 2 { String::new() } else { remote }, state: state(s) };
     let udp = |local| Conn { udp: true, local, remote: String::new(), state: "Listening" };
     let mut out = vec![];
     unsafe {
         let b = table(true, 2);
-        out.extend(rows::<MIB_TCPROW_OWNER_PID>(&b).iter().map(|r| (r.dwOwningPid, tcp(show(v4(r.dwLocalAddr), r.dwLocalPort), show(v4(r.dwRemoteAddr), r.dwRemotePort), r.dwState))));
+        out.extend(rows::<MIB_TCPROW_OWNER_MODULE>(&b).iter().map(|r| (r.dwOwningPid, r.liCreateTimestamp, tcp(show(v4(r.dwLocalAddr), r.dwLocalPort), show(v4(r.dwRemoteAddr), r.dwRemotePort), r.dwState))));
         let b = table(true, 23);
-        out.extend(rows::<MIB_TCP6ROW_OWNER_PID>(&b).iter().map(|r| (r.dwOwningPid, tcp(show(v6(r.ucLocalAddr), r.dwLocalPort), show(v6(r.ucRemoteAddr), r.dwRemotePort), r.dwState))));
+        out.extend(rows::<MIB_TCP6ROW_OWNER_MODULE>(&b).iter().map(|r| (r.dwOwningPid, r.liCreateTimestamp, tcp(show(v6(r.ucLocalAddr), r.dwLocalPort), show(v6(r.ucRemoteAddr), r.dwRemotePort), r.dwState))));
         let b = table(false, 2);
-        out.extend(rows::<MIB_UDPROW_OWNER_PID>(&b).iter().map(|r| (r.dwOwningPid, udp(show(v4(r.dwLocalAddr), r.dwLocalPort)))));
+        out.extend(rows::<MIB_UDPROW_OWNER_MODULE>(&b).iter().map(|r| (r.dwOwningPid, r.liCreateTimestamp, udp(show(v4(r.dwLocalAddr), r.dwLocalPort)))));
         let b = table(false, 23);
-        out.extend(rows::<MIB_UDP6ROW_OWNER_PID>(&b).iter().map(|r| (r.dwOwningPid, udp(show(v6(r.ucLocalAddr), r.dwLocalPort)))));
+        out.extend(rows::<MIB_UDP6ROW_OWNER_MODULE>(&b).iter().map(|r| (r.dwOwningPid, r.liCreateTimestamp, udp(show(v6(r.ucLocalAddr), r.dwLocalPort)))));
     }
     let rank = |c: &Conn| match c.state { "Connected" => 0, "Connecting" => 1, "Closing" => 2, _ => 3 };
-    out.sort_by(|(_, a), (_, b)| rank(a).cmp(&rank(b)).then_with(|| a.remote.cmp(&b.remote)).then_with(|| a.local.cmp(&b.local)));
+    out.sort_by(|(_, _, a), (_, _, b)| rank(a).cmp(&rank(b)).then_with(|| a.remote.cmp(&b.remote)).then_with(|| a.local.cmp(&b.local)));
     out
 }
 
-fn gone(k: Key) -> bool {
+pub fn gone(k: Key) -> bool {
     unsafe {
         let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, k.0);
         if h.is_null() { return k.0 != 0 && GetLastError() == ERROR_INVALID_PARAMETER; }
@@ -688,7 +693,11 @@ mod tests {
         let (h, _) = handles(k).unwrap();
         assert!(h.iter().any(|o| o.kind == KINDS[0] && o.name == "saihai-handle-test.tmp"));
         let want = l.local_addr().unwrap().to_string();
-        assert!(network(k.0).iter().any(|c| c.local == want && c.state == "Listening"));
+        assert!(network(k).iter().any(|c| c.local == want && c.state == "Listening"));
+        assert!(!network((k.0, now())).iter().any(|c| c.local == want), "a later program with the same number did not open it");
+        let all = connections();
+        let timeless = |udp: bool, state: &str| all.iter().filter(|c| c.0 != 0 && c.1 == 0 && c.2.udp == udp && c.2.state == state).count();
+        println!("{} connections with an owner; without a time: {} listening, {} connected, {} closing, {} UDP", all.iter().filter(|c| c.0 != 0).count(), timeless(false, "Listening"), timeless(false, "Connected"), timeless(false, "Closing"), timeless(true, "Listening"));
     }
     #[test]
     fn a_reused_pid_is_refused() {

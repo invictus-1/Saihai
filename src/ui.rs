@@ -72,6 +72,7 @@ pub struct Det {
     pub pending: bool,
 }
 pub struct Confirm { title: String, body: String, /** What the button says. */ verb: &'static str, what: What, yes: bool }
+const ENDED: &str = "That program has already ended.";
 pub enum What { End(Vec<Key>, String), Admin, Serve(String, Do), /** A session: sign out, or only disconnect. */ Leave(u32, bool), /** Programs in the way of this file, as in End. */ EndLocks(Vec<Key>, String, String), /** Restart Windows Explorer. */ Explorer(Key), /** Open the folder a file is in. */ Show(String) }
 
 /// One entry in the inspector.
@@ -577,7 +578,11 @@ impl App {
     /// Ends the selected row. A closed row stands for everything inside it, as in Task Manager.
     /// Asks first when that reaches beyond one program, or into Windows itself.
     fn end_task(&mut self, whole: bool) {
-        let Some(r) = self.target() else { return };
+        let Some(r) = self.target() else {
+            if self.page == Page::Links && self.link_at().is_some() { self.say(ENDED.into()); }
+            return;
+        };
+        if self.page == Page::Links && self.workers.is_some() && gone(r.key) { return self.say(ENDED.into()); }
         // The desktop and taskbar are part of it, so it comes straight back.
         if !whole && self.page != Page::Details && self.is_explorer(r.key) {
             self.confirm = Some(Confirm { title: "Restart Windows Explorer?".into(), body: "The desktop and taskbar vanish and come back. Open folder windows close.".into(), verb: "Restart", what: What::Explorer(r.key), yes: false });
@@ -2162,6 +2167,28 @@ mod tests {
         a.render();
         a.key(0x1B, false, false);
         assert!(a.links.list().count() > 5 && a.link_key() == a.sel);
+        // Its program ends, and another gets its number before anything here is read again.
+        let was = a.sel.unwrap();
+        let names = |a: &App| a.links.list().map(|l| a.link_cell(l, Col::Name)).collect::<Vec<_>>();
+        let mut p = a.sys.procs.remove(&was).unwrap();
+        p.key = (2020, was.1 + 50);
+        a.sys.procs.insert(p.key, p);
+        a.names.insert((2020, was.1 + 50), Named { title: "Payroll".into(), ..Default::default() });
+        for vk in [0x2E, 0x0D] {
+            a.key(vk, false, false);
+            assert!(a.confirm.is_none() && a.target().is_none() && a.link_key().is_none());
+        }
+        assert_eq!(a.toast.as_ref().unwrap().0, ENDED);
+        // Read again, Windows still lists the old connection under that number. The new program's own is its own.
+        let c = |local: &str| Conn { udp: false, local: local.into(), remote: "198.51.100.25:443".into(), state: "Closing" };
+        a.got_links(vec![(2020, was.1 + 10, c("192.0.2.10:1")), (2020, was.1 + 60, c("192.0.2.10:2"))]);
+        assert_eq!(names(&a), ["Payroll", "Process 2020"]);
+        assert!(a.links.sel.is_none(), "what was chosen is another program's now");
+        a.key(0x23, false, false);
+        a.key(0x2E, false, false);
+        assert!(a.sel.is_none() && a.target().is_none() && a.confirm.is_none());
+        a.key(0x24, false, false);
+        assert!(a.target().is_some_and(|r| r.key == (2020, was.1 + 50)));
         // It closes, so there is nothing left to end.
         a.got_links(vec![]);
         a.key(0x2E, false, false);

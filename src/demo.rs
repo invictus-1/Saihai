@@ -111,7 +111,7 @@ pub fn history(a: &mut App) {
 
 /// Invented connections, at addresses kept for examples.
 pub fn links(a: &mut App) {
-    let c = |pid, udp, local: &str, remote: &str, state| (pid, Conn { udp, local: local.into(), remote: remote.into(), state });
+    let c = |pid, udp, local: &str, remote: &str, state| (pid, now(), Conn { udp, local: local.into(), remote: remote.into(), state });
     a.got_links(vec![
         c(2000, false, "192.0.2.10:50112", "203.0.113.7:443", "Connected"), c(2020, false, "192.0.2.10:50140", "198.51.100.25:443", "Connected"), c(2020, false, "[2001:db8::10]:50141", "[2001:db8:5::80]:443", "Connected"), c(2020, false, "192.0.2.10:50152", "203.0.113.90:443", "Connecting"),
         c(2100, false, "192.0.2.10:50201", "203.0.113.44:443", "Connected"), c(2100, false, "127.0.0.1:50210", "127.0.0.1:9229", "Connected"), c(2200, false, "192.0.2.10:50330", "203.0.113.61:443", "Connected"), c(3000, false, "192.0.2.10:50404", "203.0.113.120:443", "Connected"), c(3000, false, "192.0.2.10:50398", "203.0.113.120:443", "Closing"),
