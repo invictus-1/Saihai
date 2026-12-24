@@ -148,6 +148,9 @@ unsafe fn come(h: HWND) {
         ShowWindow(h, SW_SHOW);
         SetTimer(h, TICK, 250, None);
         tray(h, false);
+    } else if IsWindowVisible(h) == 0 && replace::is_shown() {
+        // Something else hid it. Before its first showing it is only on its way.
+        ShowWindow(h, SW_SHOW);
     }
     if IsIconic(h) != 0 { ShowWindow(h, SW_RESTORE); }
     SetForegroundWindow(h);

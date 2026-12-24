@@ -252,6 +252,7 @@ pub fn second_hop() -> bool {
 static SHOWN: AtomicBool = AtomicBool::new(false);
 static RESCUED: AtomicBool = AtomicBool::new(false);
 pub fn shown() { SHOWN.store(true, SeqCst); }
+pub fn is_shown() -> bool { SHOWN.load(SeqCst) }
 /// On a thread of its own, because the one that failed may have no stack left.
 fn rescue() {
     unsafe extern "system" fn go(_: *mut std::ffi::c_void) -> u32 { task_manager(false) as u32 }
