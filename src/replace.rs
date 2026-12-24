@@ -454,7 +454,7 @@ fn patient(mut f: impl FnMut() -> std::io::Result<()>) -> bool {
     for _ in 0..20 { if f().is_ok() { return true; } std::thread::sleep(Duration::from_millis(250)); }
     false
 }
-/// Puts this build in Program Files, which only an administrator can change, and proves that it runs there.
+/// Puts this build in Program Files, which only an administrator can change, and proves that it is good there.
 /// It only ever runs under its final name, the one a person can allow in their antivirus.
 /// If it does not run, the copy that was there before comes back.
 fn copy(me: &Path, to: &Path, runs: impl Fn(&Path) -> bool) -> u32 {
@@ -497,7 +497,20 @@ fn apply_to(now: State, on: bool) -> u32 {
     let done = copy_here(&me, &exe);
     if done != DONE { note_tried(&exe, done, now != State::Off); done } else { take(&exe) }
 }
-pub fn copy_here(me: &Path, exe: &Path) -> u32 { copy(me, exe, |p| run(&format!("\"{}\" {PROVE}", p.display()), 30) == Some(YES)) }
+pub fn copy_here(me: &Path, exe: &Path) -> u32 { let now = state(); copy(me, exe, |p| proven(&now, me, p, |p| run(&format!("\"{}\" {PROVE}", p.display()), 30) == Some(YES))) }
+/// Whether the copy is good. While Saihai may have Task Manager's place, it has to run: an antivirus that lets the file lie there
+/// but not start would leave the person with neither at Ctrl+Shift+Esc. Otherwise the same bytes are enough, and nothing
+/// starts unseen in the middle of a setup, which an antivirus may take for something bad.
+fn proven(now: &State, me: &Path, copy: &Path, runs: impl Fn(&Path) -> bool) -> bool {
+    match now {
+        State::Off | State::Other(_) => {
+            // An antivirus may hold a new file for a moment. One that is gone or different stays so.
+            let mut good = false;
+            patient(|| { good = match std::fs::read(copy) { Ok(b) => b == std::fs::read(me)?, Err(e) if e.kind() == std::io::ErrorKind::NotFound => false, Err(e) => return Err(e) }; Ok(()) }) && good
+        }
+        State::On | State::Older | State::Unknown => runs(copy),
+    }
+}
 /// Gives the installed copy Task Manager's place.
 pub fn take(exe: &Path) -> u32 {
     let was = ours();
@@ -614,6 +627,40 @@ mod tests {
         assert!(is("one") && alone() == 1, "also when the new one was taken away");
         assert_eq!(copy(&me, &to, |_| true), DONE);
         assert!(is("two") && alone() == 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// With plain files; nothing is started.
+    #[test]
+    fn a_new_copy_has_to_run_only_where_task_manager_was() {
+        let dir = std::env::temp_dir().join(format!("saihai proof {}", std::process::id()));
+        let (me, to) = (dir.join("build.txt"), dir.join("saihai.exe"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let is = |s: &str| std::fs::read_to_string(&to).ok().as_deref() == Some(s);
+        let starts = std::cell::Cell::new(0);
+        // An antivirus lets the file lie there, but not run.
+        let blocked = |_: &Path| { starts.set(starts.get() + 1); false };
+        for now in [State::On, State::Older, State::Unknown] {
+            std::fs::write(&me, "new").unwrap();
+            std::fs::write(&to, "old").unwrap();
+            starts.set(0);
+            assert_eq!(copy(&me, &to, |p| proven(&now, &me, p, blocked)), BLOCKED, "{now:?}");
+            assert!(is("old") && starts.get() == 1, "{now:?}: the old one, which runs, is back");
+            assert_eq!(copy(&me, &to, |p| proven(&now, &me, p, |_| true)), DONE);
+            assert!(is("new"));
+        }
+        for now in [State::Off, State::Other("x".into())] {
+            std::fs::write(&to, "old").unwrap();
+            starts.set(0);
+            assert_eq!(copy(&me, &to, |p| proven(&now, &me, p, blocked)), DONE, "{now:?}");
+            assert!(is("new") && starts.get() == 0, "{now:?}: nothing is started");
+            // Changed or taken away between copying and looking.
+            std::fs::write(&to, "old").unwrap();
+            assert_eq!(copy(&me, &to, |p| { std::fs::write(p, "half").unwrap(); proven(&now, &me, p, blocked) }), BLOCKED);
+            assert!(is("old"));
+            assert_eq!(copy(&me, &to, |p| { std::fs::remove_file(p).unwrap(); proven(&now, &me, p, blocked) }), BLOCKED);
+            assert!(is("old") && starts.get() == 0);
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

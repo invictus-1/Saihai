@@ -253,7 +253,7 @@ impl Setup {
         let t = self.th();
         let put = self.mode == Mode::Install;
         self.title(s, 74.0, if !put { "Removing" } else if self.had { "Updating" } else { "Installing" });
-        let names = if put { ["Copy Saihai and check that it runs", "Add the shortcuts", "Add it to Installed apps", if self.place { "Take Task Manager's place" } else { "Finish" }] } else { ["Give Task Manager its place back", "Remove the shortcuts", "Remove the files", "Finish"] };
+        let names = if put { ["Copy Saihai and check it", "Add the shortcuts", "Add it to Installed apps", if self.place { "Take Task Manager's place" } else { "Finish" }] } else { ["Give Task Manager its place back", "Remove the shortcuts", "Remove the files", "Finish"] };
         for (i, name) in names.into_iter().enumerate() {
             let (e, x) = self.come(s, 1.0 + i as f32);
             let (y, f) = (138.0 + i as f32 * 34.0, clamp(self.shown * STEPS as f32 - i as f32));
