@@ -67,6 +67,9 @@ impl App {
     }
     /// For drawings and tests.
     pub fn fake_cores(&mut self, n: u32) { self.open_sheet(Kind::Cores { key: (1, 1), name: "browser.exe".into(), all: usize::MAX >> (usize::BITS - n), on: 0xF0F3 & (usize::MAX >> (usize::BITS - n)) }); }
+    /// The spikes as they are told some minutes later, in longer words.
+    #[cfg(test)]
+    pub fn fake_later(&mut self) { if let Some(Sheet { kind: Kind::Spikes { now, .. }, .. }) = &mut self.sheet { *now += std::time::Duration::from_secs(245); } }
     pub fn fake_run(&mut self, s: &str) { self.open_run(); for c in s.chars() { self.sheet_typed(c); } }
     /// What came of Run new task.
     pub(super) fn ran(&mut self, what: String, r: Result<(), String>) {
@@ -273,7 +276,9 @@ impl App {
                     let left = r.x + p8 * 2 + px;
                     let when = self.cv.text_r(F::Small, R::new(left, r.y, r.right() - left - p8, r.h), t.ink_muted, &side);
                     let room = r.right() - left - p8 * 2 - when;
-                    let used = self.cv.text(F::Body, R::new(left, r.y, room * 6 / 10, r.h), t.ink, &title) + p8;
+                    // What a spike was about is never cut: a long program name gives way.
+                    let most = if matches!(s.kind, Kind::Spikes { .. }) { (room - p8 - self.cv.width(F::Body, &what)).max(room * 2 / 10) } else { room * 6 / 10 };
+                    let used = self.cv.text(F::Body, R::new(left, r.y, most, r.h), t.ink, &title) + p8;
                     let what = if end { self.squeezed(&what, room - used) } else { what };
                     self.cv.text(F::Body, R::new(left + used, r.y, room - used, r.h), if end { t.ink_muted } else { t.accent_ink }, &what);
                     y += line;
