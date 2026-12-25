@@ -44,12 +44,12 @@ mod tests {
                     for (page, name, _) in perf_page::PAGES {
                         a.go_page(page);
                         a.key(0x28, false, false);
-                        for over in 0..12 {
+                        for over in 0..14 {
                             match over {
                                 1 => a.act(Act::Themes),
                                 2 => a.key(0x5D, false, false),
                                 3 => a.fake_run("notepad"),
-                                4 => { a.act(Act::Spikes); a.fake_later(); }
+                                4 => { a.act(Act::Spikes); a.fake_later(45); }
                                 5 => a.fake_cores(16),
                                 6 => a.fake_end(),
                                 7 => demo::locks(&mut a),
@@ -57,6 +57,7 @@ mod tests {
                                 9 if page == Page::Users => a.act(Act::Leave(true)),
                                 10 if page == Page::Services => a.act(Act::Serve(Do::Stop)),
                                 11 if page == Page::Performance => a.act(Act::Dev(4)),
+                                12 | 13 => { a.act(Act::Spikes); a.fake_later(if over == 12 { 0 } else { 3000 }); }
                                 8..=11 => continue,
                                 _ => {}
                             }
@@ -93,7 +94,7 @@ mod tests {
             let mut a = made_up(1.0, 688, 600);
             a.go_page(Page::Processes);
             for over in 0..6 {
-                match over { 0 => demo::locks(&mut a), 1 => a.fake_end(), 2 => a.fake_run("notepad"), 3 => a.fake_cores(16), 4 => { a.act(Act::Spikes); a.fake_later(); } _ => ask_to_end(&mut a, 900) }
+                match over { 0 => demo::locks(&mut a), 1 => a.fake_end(), 2 => a.fake_run("notepad"), 3 => a.fake_cores(16), 4 => { a.act(Act::Spikes); a.fake_later(45); } _ => ask_to_end(&mut a, 900) }
                 a.render();
                 let d = a.hits.iter().find(|h| h.1 == Act::Bar(DIALOG)).expect("a dialog").0;
                 let v: Vec<(R, Act)> = a.hits.iter().filter(|h| matches!(h.1, Act::Item(_) | Act::Yes | Act::No)).copied().collect();

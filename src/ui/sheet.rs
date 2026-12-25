@@ -69,7 +69,7 @@ impl App {
     pub fn fake_cores(&mut self, n: u32) { self.open_sheet(Kind::Cores { key: (1, 1), name: "browser.exe".into(), all: usize::MAX >> (usize::BITS - n), on: 0xF0F3 & (usize::MAX >> (usize::BITS - n)) }); }
     /// The spikes as they are told some minutes later, in longer words.
     #[cfg(test)]
-    pub fn fake_later(&mut self) { if let Some(Sheet { kind: Kind::Spikes { now, .. }, .. }) = &mut self.sheet { *now += std::time::Duration::from_secs(245); } }
+    pub fn fake_later(&mut self, secs: u64) { if let Some(Sheet { kind: Kind::Spikes { now, .. }, .. }) = &mut self.sheet { *now += std::time::Duration::from_secs(secs); } }
     pub fn fake_run(&mut self, s: &str) { self.open_run(); for c in s.chars() { self.sheet_typed(c); } }
     /// What came of Run new task.
     pub(super) fn ran(&mut self, what: String, r: Result<(), String>) {
@@ -191,7 +191,7 @@ impl App {
         let (p8, p12, p16, p20, lh, bh, line) = (p(8.0), p(12.0), p(16.0), p(20.0), p(19.0), p(32.0), p(30.0));
         let bits = s.bits();
         let ticks = bits.iter().filter(|b| matches!(b, Bit::Tick(..))).count();
-        let w = p(if matches!(s.kind, Kind::Run { .. }) { 420.0 } else if ticks > 33 || matches!(s.kind, Kind::Locks(_) | Kind::End(_) | Kind::Spikes { .. }) { 640.0 } else { 480.0 });
+        let w = p(if matches!(s.kind, Kind::Run { .. }) { 420.0 } else if matches!(s.kind, Kind::Spikes { .. }) { 720.0 } else if ticks > 33 || matches!(s.kind, Kind::Locks(_) | Kind::End(_)) { 640.0 } else { 480.0 });
         // Its buttons stand side by side, and in some languages they need more room than the text. A narrow window has them in rows.
         let presses: Vec<i32> = bits.iter().filter_map(|b| if let Bit::Press(name, _) = b { Some(self.cv.width(F::Bold, name) + p20 * 2 + p12) } else { None }).collect();
         let w = w.max(presses.iter().sum::<i32>() - p12 + p20 * 2).min(f.w - p20 * 2);
