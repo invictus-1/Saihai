@@ -246,6 +246,8 @@ impl IRawElementProviderSimple_Impl for El_Impl {
             UIA_HasKeyboardFocusPropertyId => (i == t.focus && unsafe { GetForegroundWindow() } == window()).into(),
             UIA_IsOffscreenPropertyId => (n.r.w <= 0 || n.r.h <= 0).into(),
             UIA_IsControlElementPropertyId | UIA_IsContentElementPropertyId => true.into(),
+            // Without it a screen reader takes it for another program's, and says each typed letter twice.
+            UIA_ProcessIdPropertyId => (std::process::id() as i32).into(),
             UIA_IsDialogPropertyId => (n.role == Role::Dialog).into(),
             UIA_HeadingLevelPropertyId if n.role == Role::Heading => HeadingLevel2.0.into(),
             UIA_PositionInSetPropertyId if n.place.0 > 0 => n.place.0.into(),
@@ -342,3 +344,11 @@ impl IExpandCollapseProvider_Impl for El_Impl {
     fn ExpandCollapseState(&self) -> Result<ExpandCollapseState> { self.with(|n| if n.open == Some(true) { ExpandCollapseState_Expanded } else { ExpandCollapseState_Collapsed }) }
 }
 impl IScrollItemProvider_Impl for El_Impl { fn ScrollIntoView(&self) -> Result<()> { self.tell(SHOW) } }
+
+/// Everything says which program it belongs to: else a screen reader says each typed letter twice.
+#[cfg(test)]
+#[test]
+fn it_says_whose_window_it_is() {
+    let e: IRawElementProviderSimple = El(1).into();
+    assert_eq!(i32::try_from(&unsafe { e.GetPropertyValue(UIA_ProcessIdPropertyId) }.unwrap()).unwrap(), std::process::id() as i32);
+}
