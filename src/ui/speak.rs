@@ -48,7 +48,7 @@ impl App {
             Act::Theme(_) | Act::Pick(_) | Act::Row(_) | Act::User(_) | Act::Group(_) | Act::Start(_) | Act::Svc(_) | Act::Past(_) | Act::Dev(_) | Act::Set(_) | Act::Link(_) | Act::Item(_) | Act::Rest => None,
             Act::Twist(_) | Act::UserTwist(_) | Act::StartTurn(Some(_)) => None, // the other half of a row
             Act::Edge(..) | Act::Slide(_) | Act::Bar(_) | Act::Shade => None,
-            Act::Columns(_) | Act::Toggle(..) | Act::Reset(_) | Act::EndAll | Act::Priority(_) | Act::Go(_) | Act::Folder | Act::Properties | Act::Eco(_) | Act::Cores | Act::Dump | Act::Lang(_) => None, // only in menus
+            Act::Columns(_) | Act::Toggle(..) | Act::Card(..) | Act::Reset(_) | Act::EndAll | Act::Priority(_) | Act::Go(_) | Act::Folder | Act::Properties | Act::Eco(_) | Act::Cores | Act::Dump | Act::Lang(_) => None, // only in menus
         }
     }
     pub(super) fn place_of(&self, a: Act) -> R { self.hits.iter().find(|h| h.1 == a).map_or(R::default(), |h| h.0) }

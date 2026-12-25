@@ -10,16 +10,39 @@ use windows_sys::{core::GUID, Win32::{Foundation::{ERROR_NOT_ENOUGH_MEMORY, HAND
 #[derive(Clone, Default, Debug)]
 pub struct Use { /** Of its busiest engine, in percent. */ pub busy: f32, pub engine: String, pub mem: u64 }
 #[derive(Default)]
-pub struct Gpus { /** The busiest engine of any GPU, in percent. */ pub busy: f32, /** Of the GPU with the most memory: in use, and in all. */ pub memory: (u64, u64), /** Which card `busy` and `memory` are of, by the names of the Performance page. Empty when there is only one. */ pub cards: [String; 2], pub procs: HashMap<u32, Use> }
+pub struct Gpus { /** The busiest engine of the chosen GPU, or of any, in percent. */ pub busy: f32, /** Of the chosen GPU, or the one with the most memory, or of all: in use, and in all. */ pub memory: (u64, u64), /** Which card `busy` and `memory` are of, by the names of the Performance page. Empty when there is only one, or they are of all. */ pub cards: [String; 2], /** Every card there is. */ pub all: Vec<Card>, pub procs: HashMap<u32, Use> }
 
-/// Reads whenever asked, on a thread of its own, because a driver may take its time to answer.
-pub fn start(send: impl Fn(Gpus) + Send + 'static) -> mpsc::Sender<()> {
-    let (tx, rx) = mpsc::channel::<()>();
+/// A card, known again after a restart: its name, and which one it is of those with the same name. Windows gives it a new number each time.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Card { pub name: String, pub nth: usize }
+/// Which card a column is about.
+#[derive(Clone, Default, PartialEq, Debug)]
+pub enum Pick { /** The busiest one, or the one with the most memory. */ #[default] Auto, All, One(Card) }
+impl Pick {
+    pub fn load(v: &str) -> Pick {
+        match v {
+            "all" => Pick::All,
+            v => v.split_once(',').and_then(|(n, name)| Some(Pick::One(Card { name: name.into(), nth: n.parse().ok()? }))).unwrap_or_default(),
+        }
+    }
+    pub fn save(&self) -> String { match self { Pick::Auto => "auto".into(), Pick::All => "all".into(), Pick::One(c) => format!("{},{}", c.nth, c.name) } }
+    /// The place of the chosen card. None while it is not there: then it is as if nothing was chosen.
+    pub fn place(&self, all: &[Card]) -> Option<usize> { match self { Pick::One(c) if all.len() > 1 => all.iter().position(|a| a == c), _ => None } }
+}
+fn numbered(names: impl Iterator<Item = String>) -> Vec<Card> {
+    let mut out: Vec<Card> = vec![];
+    for name in names { let nth = out.iter().filter(|c| c.name == name).count(); out.push(Card { name, nth }); }
+    out
+}
+
+/// Reads whenever asked, for the cards that are asked for: of the GPU column and of the memory column. On a thread of its own, because a driver may take its time to answer.
+pub fn start(send: impl Fn(Gpus) + Send + 'static) -> mpsc::Sender<[Pick; 2]> {
+    let (tx, rx) = mpsc::channel::<[Pick; 2]>();
     let _ = std::thread::Builder::new().spawn(move || {
         let mut r: Option<Reader> = None;
-        while rx.recv().is_ok() {
-            while rx.try_recv().is_ok() {}
-            if let Some(g) = r.get_or_insert_with(Reader::new).read() { send(g); }
+        while let Ok(mut want) = rx.recv() {
+            while let Ok(w) = rx.try_recv() { want = w; }
+            if let Some(g) = r.get_or_insert_with(Reader::new).read(&want) { send(g); }
         }
     });
     tx
@@ -59,7 +82,7 @@ impl Reader {
         }
         parse(unsafe { std::slice::from_raw_parts(self.buf.as_ptr() as *const u8, (n as usize).min(self.buf.len() * 8)) })
     }
-    fn read(&mut self) -> Option<Gpus> {
+    fn read(&mut self, want: &[Pick; 2]) -> Option<Gpus> {
         let mut out = Gpus::default();
         let now = self.values(self.engines?);
         let t = Instant::now();
@@ -67,9 +90,13 @@ impl Reader {
         let old = std::mem::take(&mut self.last);
         // A driver that starts again gives its card a new number, and the old one answers nothing any more.
         if news(now.iter().filter_map(|n| luid(&n.0)), &self.cards.iter().map(|g| g.luid()).collect::<Vec<_>>(), &mut self.others) { self.cards = crate::perf::gpus(); }
+        let ids: Vec<_> = self.cards.iter().map(|g| g.luid()).collect();
+        out.all = numbered(self.cards.iter().map(|g| g.name().to_string()));
+        let only = [0, 1].map(|i| want[i].place(&out.all));
+        let is = |name: &str, card: Option<usize>| card.is_none_or(|i| luid(name) == Some(ids[i]));
         let mut engines: HashMap<&str, f32> = HashMap::new();
         for (name, v) in &now {
-            let (Some((pid, rest)), Some(span)) = (owner(name), span) else { continue };
+            let (Some((pid, rest)), Some(span)) = (owner(name).filter(|_| is(name, only[0])), span) else { continue };
             // A new name has no earlier reading to compare with, so it counts from the next one.
             let busy = old.get(name).map_or(0.0, |o| (v.saturating_sub(*o) as f64 * 100.0 / span) as f32).min(100.0);
             let (engine, kind) = rest.split_once("_engtype_").unwrap_or((rest, ""));
@@ -79,15 +106,20 @@ impl Reader {
         }
         let busiest = engines.iter().max_by(|a, b| a.1.total_cmp(b.1)).map(|(n, v)| (luid(n), v.min(100.0)));
         out.busy = busiest.map_or(0.0, |b| b.1);
-        let ids: Vec<_> = self.cards.iter().map(|g| g.luid()).collect();
-        let card = busiest.filter(|b| b.1 > 0.0).and_then(|b| b.0).and_then(|l| ids.iter().position(|i| *i == l));
+        let card = only[0].or_else(|| busiest.filter(|b| b.1 > 0.0).and_then(|b| b.0).and_then(|l| ids.iter().position(|i| *i == l)));
         self.last = now.into_iter().collect();
-        for h in self.memory.into_iter().flatten() { for (name, v) in self.values(h) { if let Some((pid, _)) = owner(&name) { out.procs.entry(pid).or_default().mem += v; } } }
-        let most = self.cards.iter().map(|g| g.memory()).enumerate().max_by_key(|m| m.1.1);
-        out.memory = most.map_or((0, 0), |m| m.1);
-        out.cards = [card, most.map(|m| m.0)].map(|i| named(i, ids.len()));
+        for h in self.memory.into_iter().flatten() { for (name, v) in self.values(h) { if let Some((pid, _)) = owner(&name).filter(|_| is(&name, only[1])) { out.procs.entry(pid).or_default().mem += v; } } }
+        let (of, memory) = total(&self.cards.iter().map(|g| g.memory()).collect::<Vec<_>>(), &want[1], only[1]);
+        out.memory = memory;
+        out.cards = [card, of].map(|i| named(i, ids.len()));
         Some(out)
     }
+}
+/// The memory in use and in all: of the chosen card, of all of them, or of the one with the most. Which one that is comes first.
+fn total(cards: &[(u64, u64)], want: &Pick, only: Option<usize>) -> (Option<usize>, (u64, u64)) {
+    if let Some(i) = only { return (Some(i), cards[i]); }
+    if *want == Pick::All { return (None, cards.iter().fold((0, 0), |a, c| (a.0 + c.0, a.1 + c.1))); }
+    cards.iter().copied().enumerate().max_by_key(|m| m.1.1).map_or((None, (0, 0)), |(i, m)| (Some(i), m))
 }
 /// "pid_12_luid_0x0_0x1_phys_0_eng_3_engtype_3D" belongs to 12.
 fn owner(name: &str) -> Option<(u32, &str)> { let (p, rest) = name.strip_prefix("pid_")?.split_once('_')?; Some((p.parse().ok()?, rest)) }
@@ -155,15 +187,50 @@ mod tests {
         assert!(news([(0, 1), (0, 9)].into_iter(), &known, &mut others));
         assert!(!news([(0, 1), (0, 9)].into_iter(), &known, &mut others));
     }
+    #[test]
+    fn a_chosen_card_is_found_again() {
+        let all = numbered(["Big", "Small", "Big"].into_iter().map(String::from));
+        assert_eq!(all[2], Card { name: "Big".into(), nth: 1 });
+        for p in [Pick::Auto, Pick::All, Pick::One(all[2].clone()), Pick::One(Card { name: "A, B=C 5".into(), nth: 0 })] { assert_eq!(Pick::load(&p.save()), p); }
+        for damaged in ["", "x", "x,Big", "-1,Big", ","] { assert_eq!(Pick::load(damaged), Pick::Auto); }
+        let second = Pick::One(all[2].clone());
+        assert_eq!((second.place(&all), second.place(&all[..2]), second.place(&all[2..])), (Some(2), None, None)); // taken out, or the only one left
+        assert_eq!((Pick::Auto.place(&all), Pick::All.place(&all)), (None, None));
+        let has = [(1, 8), (3, 24), (0, 2)];
+        assert_eq!(total(&has, &Pick::Auto, None), (Some(1), (3, 24)));
+        assert_eq!(total(&has, &second, Some(2)), (Some(2), (0, 2)));
+        assert_eq!(total(&has, &second, None), (Some(1), (3, 24))); // not there: as before
+        assert_eq!(total(&has, &Pick::All, None), (None, (4, 34)));
+        assert_eq!(total(&[], &Pick::Auto, None), (None, (0, 0)));
+    }
+    /// The figures of each card are of that card alone, and together they are what all of them have.
+    #[test]
+    fn this_pc_cards_apart() {
+        let mut r = Reader::new();
+        let Some(g) = r.read(&Default::default()) else { return };
+        if g.all.len() < 2 { return; }
+        let sum = |g: &Gpus| g.procs.values().map(|u| u.mem).sum::<u64>();
+        let (whole, mut parts) = (sum(&g), 0);
+        for (i, c) in g.all.iter().enumerate() {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            let one = r.read(&[Pick::One(c.clone()), Pick::One(c.clone())]).unwrap();
+            assert_eq!(one.cards, [named(Some(i), 2), named(Some(i), 2)]);
+            assert!(one.memory.1 <= g.all.iter().enumerate().map(|(i, _)| r.cards[i].memory().1).max().unwrap());
+            println!("{i}: {} {:.1}% {} MB in {} MB, programs {} MB", c.name, one.busy, one.memory.0 >> 20, one.memory.1 >> 20, sum(&one) >> 20);
+            parts += sum(&one);
+        }
+        println!("all: programs {} MB, apart {} MB", whole >> 20, parts >> 20);
+        assert!(parts <= whole + whole / 4 + (512 << 20));
+    }
     /// A PC without a GPU has nothing to read, which is fine too.
     #[test]
     fn this_pc_makes_sense() {
         let mut r = Reader::new();
-        let Some(g) = r.read() else { return };
+        let Some(g) = r.read(&Default::default()) else { return };
         assert!(g.procs.values().all(|u| u.busy == 0.0), "the first reading has nothing to compare with");
         std::thread::sleep(std::time::Duration::from_millis(300));
         let t = Instant::now();
-        let g = r.read().unwrap();
+        let g = r.read(&Default::default()).unwrap();
         assert!(r.cards.len() > 1 || g.cards.iter().all(|c| c.is_empty()), "one card needs no name");
         println!("{} cards {:?}; {} processes in {:?}, busiest engine {:.1}%", r.cards.len(), g.cards, g.procs.len(), t.elapsed(), g.busy);
         // The numbers this asks for are the ones it means: what is in use fits the GPUs, shared memory included.

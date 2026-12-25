@@ -100,6 +100,8 @@ Saihai lists every program in the way and what it is using, for a folder also an
 
 Right-click a column title to choose columns, GPU and GPU memory among them. Drag an edge to resize a column, double-click it to fit, or drag a title to move the column. Every table works this way and remembers its layout. The same menu, or Settings, can show large amounts of memory in GB instead of MB, and the totals for CPU, memory and GPU memory as exact amounts instead of percentages.
 
+On a PC with more than one graphics card, the same menu says which one the GPU and GPU memory columns are about, each for itself: one card, the busiest one, or the memory of all cards together. The figures of each program are then of that card too.
+
 ![The process list with GPU columns and the column menu open](docs/columns.png)
 
 ### Goes deep when you ask

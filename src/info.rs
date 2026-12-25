@@ -235,7 +235,7 @@ pub enum Ask { Names(Vec<(Key, String)>, i32), Detail(Key, Tab, Vec<u32>) }
 pub const WM_DATA: u32 = WM_APP + 1;
 
 /// Four workers: names and icons, Deep details, the Performance page's hardware, and GPU use by process.
-pub struct Workers { names: mpsc::Sender<Ask>, detail: mpsc::Sender<Ask>, perf: mpsc::Sender<crate::perf::Ask>, gpu: mpsc::Sender<()>, tx: mpsc::Sender<Msg>, hwnd: usize, pub rx: mpsc::Receiver<Msg> }
+pub struct Workers { names: mpsc::Sender<Ask>, detail: mpsc::Sender<Ask>, perf: mpsc::Sender<crate::perf::Ask>, gpu: mpsc::Sender<[crate::gpu::Pick; 2]>, tx: mpsc::Sender<Msg>, hwnd: usize, pub rx: mpsc::Receiver<Msg> }
 type Files = HashMap<String, (FileInfo, Option<Arc<Icon>>)>;
 
 impl Workers {
@@ -281,7 +281,7 @@ impl Workers {
         let (tx, hwnd) = (self.tx.clone(), self.hwnd);
         crate::net::start(move |h| { let _ = tx.send(Msg::Net(h)); unsafe { PostMessageW(hwnd as HWND, WM_DATA, 0, 0); } })
     }
-    pub fn gpu(&self) { let _ = self.gpu.send(()); }
+    pub fn gpu(&self, of: &[crate::gpu::Pick; 2]) { let _ = self.gpu.send(of.clone()); }
     pub fn perf(&self, a: crate::perf::Ask) { let _ = self.perf.send(a); }
     pub fn ask(&self, a: Ask) { let _ = match a { Ask::Names(..) => self.names.send(a), _ => self.detail.send(a) }; }
 }

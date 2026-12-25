@@ -49,7 +49,7 @@ pub const RAIL: f32 = 48.0;
 const TABS: [(Tab, &str); 5] = [(Tab::Overview, key("Overview")), (Tab::Threads, key("Threads")), (Tab::Modules, key("Modules")), (Tab::Handles, key("Handles")), (Tab::Network, key("Network"))];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Act { Min, Max, Close, Deep, Pause, End, Themes, Theme(usize), Filter, /** Empties the filter. */ Wipe, Sort(Table, Col), Edge(Table, Col), Slide(Table), Columns(Table), Toggle(Table, Col), Reset(Table), Pick(usize), EndAll, Priority(u32), Go(Page), Folder, Properties, Svc(usize), Serve(Do), User(u32), UserTwist(u32), Leave(bool), Past(usize), Span(Span), Group(Group), Row(Key), Twist(Key), Tab(Tab), Yes, No, Bar(usize), Shade, Page(Page), Dev(usize), Set(Set), Start(usize), StartTurn(Option<usize>), Run, Spikes, /** Something in a sheet. */ Item(usize), Link(u64), Eco(bool), Cores, Dump, /** What belongs to no program in the list. */ Rest, /** What Saihai speaks. Nothing: as Windows. */ Lang(Option<words::Lang>) }
+pub enum Act { Min, Max, Close, Deep, Pause, End, Themes, Theme(usize), Filter, /** Empties the filter. */ Wipe, Sort(Table, Col), Edge(Table, Col), Slide(Table), Columns(Table), Toggle(Table, Col), Reset(Table), Pick(usize), EndAll, Priority(u32), Go(Page), Folder, Properties, Svc(usize), Serve(Do), User(u32), UserTwist(u32), Leave(bool), Past(usize), Span(Span), Group(Group), Row(Key), Twist(Key), Tab(Tab), Yes, No, Bar(usize), Shade, Page(Page), Dev(usize), Set(Set), Start(usize), StartTurn(Option<usize>), Run, Spikes, /** Something in a sheet. */ Item(usize), Link(u64), Eco(bool), Cores, Dump, /** What belongs to no program in the list. */ Rest, /** Which graphics card a column is about: by its place, or `AUTO`, or `ALL`. */ Card(Col, usize), /** What Saihai speaks. Nothing: as Windows. */ Lang(Option<words::Lang>) }
 
 pub enum After { Quit, Grow(bool), Command(u32), Title, Properties(String), Top(bool), /** The size of everything changed. */ Zoom }
 /// Stands for the inside of a dialog, where the other numbers are scroll bars.
@@ -127,6 +127,9 @@ pub struct App {
     dress: dress::Dress,
     /// GPU use by process, while a column shows it.
     pub gpu: Option<Gpus>,
+    /// Every graphics card, once one was read, and which one the GPU column and the GPU memory column are about.
+    pub cards_all: Vec<crate::gpu::Card>,
+    pub picks: [crate::gpu::Pick; 2],
     pub net: Net,
     /// Whether the totals for CPU, memory and GPU memory are amounts. Otherwise they are percentages.
     pub exact: [bool; 3],
@@ -203,7 +206,7 @@ impl App {
         App {
             page: Page::Processes, set: Settings::default(), starts: Starts::default(), devs: vec![], dev: String::new(), cards: R::default(), body: R::default(),
             cv: Canvas::new(scale), sys: Sys::default(), names: HashMap::new(), workers: None, theme: 0, lang: None, deep: false, paused: false, grids: TABLES.map(Grid::new), broads: Default::default(), wide: 0, pull: None, pop: None, svcs: Svcs::default(), users: Users::default(), past: History::default(), links: Links::default(), spikes: Default::default(), sheet: None, tip: None, zoom: 100, zoom_most: 200, top: false, tray: false, one: false, rest_at: 0, dress: Default::default(), gpu: None, net: Net::default(), exact: [false; 3], sel: None, filter: String::new(), caret: usize::MAX, filter_x: 0, blinks: 0, used: Instant::now(),
-            tab: Tab::Overview, det: Det::default(), open: HashSet::new(), shut: HashSet::new(), lines: vec![], tree: Tree { roots: vec![], kids: HashMap::new() }, order: HashMap::new(), hits: vec![], ring: None, spoken: vec![], totals: vec![], side_items: vec![], line: String::new(), empty: String::new(),
+            tab: Tab::Overview, det: Det::default(), cards_all: vec![], picks: Default::default(), open: HashSet::new(), shut: HashSet::new(), lines: vec![], tree: Tree { roots: vec![], kids: HashMap::new() }, order: HashMap::new(), hits: vec![], ring: None, spoken: vec![], totals: vec![], side_items: vec![], line: String::new(), empty: String::new(),
             mouse: (-1, -1), hot: None, press: None, moved: None, table: R::default(), follow: false, side: R::default(), scroll: [(0.0, 0.0, 0); 9], drag: None, smooth: true, confirm: None, menu: false, toast: None,
             after: vec![], maximized: false, focused: true, me: std::process::id(),
         }
@@ -316,7 +319,7 @@ impl App {
     fn need(&mut self) {
         let Some(w) = &self.workers else { return };
         if !self.inspects() { return; }
-        if self.shows(&[Col::Gpu, Col::GpuMem, Col::Engine]) { if self.sys.samples > 1 { w.gpu(); } } else { self.gpu = None; }
+        if self.shows(&[Col::Gpu, Col::GpuMem, Col::Engine]) { if self.sys.samples > 1 { w.gpu(&self.picks); } } else { self.gpu = None; }
         let net = self.shows(&[Col::Net, Col::Down, Col::Up]) || self.deep && self.tab == Tab::Network && self.sel.is_some();
         if !net { self.net.stop(); } else if self.sys.samples > 1 { self.net.start(w); }
         if !self.shows(&[Col::Cmd, Col::User, Col::Arch, Col::Admin]) { return; }
@@ -359,7 +362,7 @@ impl App {
                 Msg::Startup(v, known) => { self.got_startup(v, known); list |= self.moved_rows(Page::Startup); continue; }
                 Msg::Net(h) => { list |= self.net.heard(h, &self.sys); continue; }
                 // Once there is something to show, it is drawn with everything else, a moment later.
-                Msg::Gpu(g) => { list |= self.gpu.replace(g).is_none(); continue; }
+                Msg::Gpu(g) => { self.cards_all = g.all.clone(); list |= self.gpu.replace(g).is_none(); continue; }
                 Msg::Services(v) => { self.got_services(v); list |= self.moved_rows(Page::Services); continue; }
                 Msg::Users(v) => { self.got_users(v); list = true; continue; }
                 Msg::History(v) => { self.got_history(v); list |= self.moved_rows(Page::History); continue; }
@@ -694,6 +697,7 @@ impl App {
             Act::Columns(t) => self.columns(t),
             Act::Toggle(t, c) => self.toggle(t, c),
             Act::Reset(t) => self.reset(t),
+            Act::Card(c, i) => self.pick_card(c, i),
             Act::Pick(i) => self.pick(i),
             Act::EndAll => self.end_task(true),
             Act::Priority(c) => if let Some(k) = self.sel { let s = if set_priority(k, c) { fill(table::now_has(c), &[("name", &self.called(k))]) } else { sentences(&[tr("Could not change its priority."), tr(DENIED)]) }; self.say(s); self.tick(); },
@@ -2055,6 +2059,38 @@ mod tests {
         assert!(a.scroll[7].1 > 0.0);
     }
     /// With one card nothing is said about which. With more, each total says whose it is, and there is room for it.
+    #[test]
+    fn a_column_can_be_about_one_card() {
+        use crate::gpu::{Card, Pick};
+        let mut a = App::new(1.0);
+        a.cv.resize(1400, 700);
+        crate::demo::fill(&mut a);
+        for c in [Col::Gpu, Col::GpuMem] { a.act(Act::Toggle(Table::Procs, c)); }
+        let menu = |a: &mut App| { a.act(Act::Columns(Table::Procs)); a.render(); a.pop.as_ref().unwrap().spoken().into_iter().filter(|i| i.0.contains(" of ")).map(|i| (i.0, i.3 == Some(true))).collect::<Vec<_>>() };
+        a.cards_all = vec![Card { name: "Example Graphics".into(), nth: 0 }];
+        assert_eq!(menu(&mut a), []); // one card: nothing to choose
+        a.cards_all.push(Card { name: "Small Graphics".into(), nth: 0 });
+        let on = |v: &[(String, bool)]| v.iter().filter(|i| i.1).map(|i| i.0.clone()).collect::<Vec<_>>();
+        let v = menu(&mut a);
+        assert_eq!(v.iter().map(|i| &*i.0).collect::<Vec<_>>(), ["Use of the busiest GPU", "Use of GPU 0 (Example Graphics)", "Use of GPU 1 (Small Graphics)",
+            "Memory of the GPU with the most", "Memory of GPU 0 (Example Graphics)", "Memory of GPU 1 (Small Graphics)", "Memory of all GPUs together"]);
+        assert_eq!(on(&v), ["Use of the busiest GPU", "Memory of the GPU with the most"]);
+        if let Some(d) = std::env::var_os("SAIHAI_SHOTS").map(std::path::PathBuf::from) { a.cv.png(&d.join("card-menu.png")); }
+        let at = |a: &App, s: &str| a.pop.as_ref().unwrap().spoken().iter().position(|i| i.0 == s).unwrap();
+        for s in ["Use of GPU 1 (Small Graphics)", "Memory of all GPUs together"] { let i = at(&a, s); a.act(Act::Pick(i)); }
+        assert!(a.pop.is_some(), "it stays open, so both can be chosen in one go");
+        assert_eq!(a.picks, [Pick::One(a.cards_all[1].clone()), Pick::All]);
+        assert_eq!(on(&menu(&mut a)), ["Use of GPU 1 (Small Graphics)", "Memory of all GPUs together"]);
+        // The card is gone: as if nothing was chosen, and still chosen once it is back.
+        let gone = a.cards_all.pop().unwrap();
+        a.cards_all.push(Card { name: "Other Graphics".into(), nth: 0 });
+        assert_eq!(on(&menu(&mut a)), ["Use of the busiest GPU", "Memory of all GPUs together"]);
+        a.cards_all[1] = gone;
+        assert_eq!(on(&menu(&mut a))[0], "Use of GPU 1 (Small Graphics)");
+        // Without the column there is nothing to choose for it.
+        a.act(Act::Toggle(Table::Procs, Col::GpuMem));
+        assert_eq!(menu(&mut a).len(), 3);
+    }
     #[test]
     fn graphics_totals_say_which_card() {
         let mut a = App::new(1.0);

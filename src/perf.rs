@@ -537,6 +537,7 @@ pub fn gpus() -> Vec<Gpu> {
 impl Gpu {
     /// Which card it is, as Windows' counters write it.
     pub fn luid(&self) -> (u32, u32) { (self.luid.HighPart as u32, self.luid.LowPart) }
+    pub fn name(&self) -> &str { &self.name }
     /// Its own memory in use and in all, or what Windows lends it if it has none.
     pub fn memory(&self) -> (u64, u64) {
         let (own, lent) = self.resident();

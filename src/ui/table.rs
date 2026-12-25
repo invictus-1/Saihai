@@ -4,6 +4,7 @@
 //! What every table shares: which columns it has, how wide they are and in what order, sorting by them,
 //! and the menus that open on a right click.
 use super::*;
+use crate::gpu::Pick;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Table { Procs, Details, Startup, Services, Users, History, Links }
@@ -99,6 +100,9 @@ pub enum Pull {
 }
 
 /// An open menu.
+/// Instead of a card's place.
+pub(super) const AUTO: usize = usize::MAX;
+pub(super) const ALL: usize = usize::MAX - 1;
 pub struct Pop { x: i32, y: i32, items: Vec<Item>, pub at: Option<usize>, columns: Option<Table> }
 impl Pop { /** Label, key, whether it can be chosen, tick. */ pub(super) fn spoken(&self) -> Vec<(String, &'static str, bool, Option<bool>)> { self.items.iter().map(|i| (i.label.clone(), i.key, i.on, i.tick)).collect() } }
 struct Item { label: String, key: &'static str, act: Act, on: bool, /** Ticked or not, if it can be. */ tick: Option<bool>, /** A line above it. */ line: bool }
@@ -122,7 +126,7 @@ impl App {
     pub(super) fn card(&self, c: Col) -> &str { self.gpu.as_ref().map_or("", |g| match c { Gpu => &g.cards[0], GpuMem => &g.cards[1], _ => "" }) }
     /// A column's width in points: at least what the card's name needs beside the total.
     fn broad(&self, t: Table, c: &(Col, f32, bool)) -> f32 {
-        let w = if self.gpu.as_ref().is_some_and(|g| !g.cards[1].is_empty()) { c.1.max(match c.0 { Gpu => 96.0, GpuMem => 124.0, _ => 0.0 }) } else { c.1 };
+        let w = if self.gpu.as_ref().is_some_and(|g| g.cards.iter().any(|c| !c.is_empty())) { c.1.max(match c.0 { Gpu => 96.0, GpuMem => 124.0, _ => 0.0 }) } else { c.1 };
         // Other languages have longer names for some, unless the person made the column narrower.
         let first = spec(t).iter().find(|s| s.0 == c.0).map_or(0.0, |s| s.1);
         if words::lang() == words::Lang::En || c.1 < first { return w; }
@@ -400,6 +404,21 @@ impl App {
         for (i, (c, name)) in [(Cpu, tr("Exact CPU total")), (Mem, tr("Exact memory total")), (GpuMem, tr("Exact GPU memory total"))].into_iter().enumerate() {
             if t != Table::Startup && self.seen(t).any(|x| x.0 == c) { v.push(Item { line: std::mem::take(&mut line), tick: Some(self.exact[i]), ..item(name, "", Act::Set(Set::Exact(i)), true) }); }
         }
+        if self.cards_all.len() > 1 {
+            for (n, c) in [Gpu, GpuMem].into_iter().enumerate().filter(|(_, c)| self.seen(t).any(|x| x.0 == *c || *c == Gpu && x.0 == Engine)) {
+                let of = self.picks[n].place(&self.cards_all);
+                let all = c == GpuMem && self.picks[n] == Pick::All;
+                let one = |on, label: String, i, line| Item { line, tick: Some(on), ..item(label, "", Act::Card(c, i), true) };
+                v.push(one(of.is_none() && !all, tr(if c == Gpu { key("Use of the busiest GPU") } else { key("Memory of the GPU with the most") }).into(), AUTO, true));
+                for (i, card) in self.cards_all.iter().enumerate() {
+                    let name = fill("GPU {n}||a graphics card and its number", &[("n", &i)]);
+                    let name = if card.name.is_empty() { name } else { format!("{name} ({})", card.name) };
+                    v.push(one(of == Some(i), fill(if c == Gpu { key("Use of {card}||a graphics card") } else { key("Memory of {card}||a graphics card") }, &[("card", &name)]), i, false));
+                }
+                if c == GpuMem { v.push(one(all, tr("Memory of all GPUs together").into(), ALL, false)); }
+            }
+            line = true;
+        }
         v.push(Item { line, ..item(tr("Reset columns"), "", Act::Reset(t), true) });
         v
     }
@@ -413,6 +432,13 @@ impl App {
         self.slide(0);
         self.need();
         self.resort(t);
+    }
+    pub(super) fn pick_card(&mut self, c: Col, i: usize) {
+        self.picks[(c == GpuMem) as usize] = match i { AUTO => Pick::Auto, ALL => Pick::All, i => match self.cards_all.get(i) { Some(c) => Pick::One(c.clone()), None => return } };
+        // The old figures are of another card. The new ones are here in a moment.
+        self.gpu = None;
+        self.need();
+        self.arrange(true);
     }
     pub(super) fn reset(&mut self, t: Table) { self.grids[t as usize] = Grid::new(t); self.resort(t); }
 

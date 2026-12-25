@@ -255,6 +255,8 @@ fn load(a: &mut App) -> (Option<R>, bool) {
             "zoom" => a.zoom = v.parse().unwrap_or(100).clamp(100, 200),
             "gb" => ui::set_gb(v == "1"),
             "exact" => for (e, c) in a.exact.iter_mut().zip(v.chars()) { *e = c == '1'; },
+            "gpu" => a.picks[0] = gpu::Pick::load(v),
+            "gpumem" => a.picks[1] = gpu::Pick::load(v),
             "span" => a.past.span = match v { "0" => Span::Day, "2" => Span::Month, _ => Span::Week },
             "max" => max = v == "1",
             "rect" => rect = saved_rect(v),
@@ -276,7 +278,7 @@ unsafe fn save(h: HWND) {
     GetMonitorInfoW(MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST), &mut m);
     let (dx, dy) = (m.rcWork.left - m.rcMonitor.left, m.rcWork.top - m.rcMonitor.top);
     let max = (p.showCmd == SW_SHOWMAXIMIZED as u32 || p.flags & WPF_RESTORETOMAXIMIZED != 0) as u8;
-    let text = with(h, |a| format!("theme={}\nlang={}\ncols=2\ndeep={}\ntop={}\ntray={}\none={}\nzoom={}\ngb={}\nexact={}\nspan={}\nmax={max}\nrect={},{},{},{}\n{}", THEMES[a.theme].id, a.lang.map_or("auto", |l| l.tag()), a.deep as u8, a.top as u8, a.tray as u8, a.one as u8, a.zoom, ui::in_gb() as u8, a.exact.map(|e| if e { '1' } else { '0' }).iter().collect::<String>(), a.past.span as u8, r.left + dx, r.top + dy, r.right - r.left, r.bottom - r.top, a.grids.iter().enumerate().map(|(i, g)| format!("table{i}={}\n", g.save())).collect::<String>()));
+    let text = with(h, |a| format!("theme={}\nlang={}\ncols=2\ndeep={}\ntop={}\ntray={}\none={}\nzoom={}\ngb={}\nexact={}\ngpu={}\ngpumem={}\nspan={}\nmax={max}\nrect={},{},{},{}\n{}", THEMES[a.theme].id, a.lang.map_or("auto", |l| l.tag()), a.deep as u8, a.top as u8, a.tray as u8, a.one as u8, a.zoom, ui::in_gb() as u8, a.exact.map(|e| if e { '1' } else { '0' }).iter().collect::<String>(), a.picks[0].save(), a.picks[1].save(), a.past.span as u8, r.left + dx, r.top + dy, r.right - r.left, r.bottom - r.top, a.grids.iter().enumerate().map(|(i, g)| format!("table{i}={}\n", g.save())).collect::<String>()));
     if let (Some(f), Some(t), false) = (settings_file(), text, UNREAD.load(Relaxed)) {
         put(f, t);
     }
