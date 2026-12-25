@@ -372,7 +372,7 @@ fn ask_process(k: Key, f: &mut Facts) {
         let mut b = vec![0u64; 9 << 10];
         if NtQueryInformationProcess(h.0, 60, b.as_mut_ptr() as *mut _, (b.len() * 8) as u32, null_mut()) >= 0 { f.cmd = ustr(b.as_ptr() as *const u8); }
         let (mut pm, mut nm) = (0, 0);
-        if IsWow64Process2(h.0, &mut pm, &mut nm) != 0 { f.arch = if pm == 0x14c { "32-bit" } else { "64-bit" }; }
+        if IsWow64Process2(h.0, &mut pm, &mut nm) != 0 { f.arch = if pm == 0x14c { key("32-bit") } else { key("64-bit") }; }
         let mut t = null_mut();
         if OpenProcessToken(h.0, TOKEN_QUERY, &mut t) == 0 { return; }
         let t = Handle(t);
@@ -703,7 +703,7 @@ mod tests {
         assert!(!network((k.0, now())).iter().any(|c| c.local == want), "a later program with the same number did not open it");
         let all = connections();
         let timeless = |udp: bool, state: &str| all.iter().filter(|c| c.0 != 0 && c.1 == 0 && c.2.udp == udp && c.2.state == state).count();
-        println!("{} connections with an owner; without a time: {} listening, {} connected, {} closing, {} UDP", all.iter().filter(|c| c.0 != 0).count(), timeless(false, "Listening"), timeless(false, "Connected"), timeless(false, "Closing"), timeless(true, "Listening"));
+        println!("{} connections with an owner; without a time: {} listening, {} connected, {} closing, {} UDP", all.iter().filter(|c| c.0 != 0).count(), timeless(false, "Listening"), timeless(false, "Connected"), timeless(false, "Closing||a connection"), timeless(true, "Listening"));
     }
     #[test]
     fn a_reused_pid_is_refused() {

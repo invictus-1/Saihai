@@ -232,7 +232,7 @@ impl Perf {
         let mut facts = vec![(key("Base speed"), ghz(f.mhz as f64)), (key("Sockets"), f.sockets.to_string()), (key("Cores"), if fast < f.cores.len() { fill("{n} ({fast} fast, {efficient} efficient)||processor cores", &[("n", &f.cores.len()), ("fast", &fast), ("efficient", &(f.cores.len() - fast))]) } else { f.cores.len().to_string() }), (key("Logical processors"), t.len().to_string()), (key("Virtualization"), if f.virt { tr("Enabled||virtualization") } else { tr("Disabled||virtualization") }.into())];
         for (i, n) in ["", key("L1 cache"), key("L2 cache"), key("L3 cache")].into_iter().enumerate() { if f.cache[i] > 0 { facts.push((n, kb(f.cache[i]))); } }
         Dev {
-            id: "cpu".into(), kind: Kind::Cpu, name: "CPU".into(), model: f.name.clone(), bar: None,
+            id: "cpu".into(), kind: Kind::Cpu, name: tr("CPU").into(), model: f.name.clone(), bar: None,
             value: match &speed { Some(s) => format!("{}  {s}", percent(v[0] as f64, 0)), None => percent(v[0] as f64, 0) },
             plots: vec![Plot { label: key("Use||how busy a part is"), top: 100.0, top_text: percent(100.0, 0), lines: vec![(key("All work"), h.pop().unwrap_or_default()), (key("Windows itself (kernel)"), kernel)] }],
             figures: vec![(key("Use||how busy a part is"), percent(v[0] as f64, 0)), (key("Speed"), speed.unwrap_or("–".into())), (key("Processes"), commas(info.ProcessCount as u64)), (key("Threads"), commas(info.ThreadCount as u64)), (key("Handles"), commas(info.HandleCount as u64)), (key("Up time"), format!("{}:{:02}:{:02}:{:02}", up / 86400, up / 3600 % 24, up / 60 % 60, up % 60))],
@@ -592,7 +592,7 @@ impl Gpu {
             if p.MemoryFrequency > 0 { more.push(More::Kv(key("Memory clock"), fill("{n} MHz", &[("n", &commas((p.MemoryFrequency as f64 / 1e6).round() as u64))]))); }
         }
         Some(Dev {
-            id, kind: Kind::Gpu, name: format!("GPU {n}"), model: self.name.clone(), bar: None, value: match heat { Some(t) => format!("{}  {t}", percent(used as f64, 0)), None => percent(used as f64, 0) },
+            id, kind: Kind::Gpu, name: fill("GPU {n}||a graphics card and its number", &[("n", &n)]), model: self.name.clone(), bar: None, value: match heat { Some(t) => format!("{}  {t}", percent(used as f64, 0)), None => percent(used as f64, 0) },
             plots: vec![Plot { label: key("Use||how busy a part is"), top: 100.0, top_text: percent(100.0, 0), lines: vec![("", h.pop()?)] }, Plot { label: if self.dedicated > 0 { key("Dedicated memory") } else { key("Shared memory||of a graphics card") }, top: 100.0, top_text: gb(memory.1), lines: vec![("", mem)] }],
             figures, facts, more,
         })

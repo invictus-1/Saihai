@@ -239,7 +239,7 @@ impl IRawElementProviderSimple_Impl for El_Impl {
             }.0.into(),
             UIA_NamePropertyId => n.name.as_str().into(),
             UIA_HelpTextPropertyId if !n.help.is_empty() => n.help.as_str().into(),
-            UIA_AcceleratorKeyPropertyId if !n.key.is_empty() => n.key.into(),
+            UIA_AcceleratorKeyPropertyId if !n.key.is_empty() => crate::words::keys(n.key).as_str().into(),
             UIA_AutomationIdPropertyId => format!("{:x}", n.id).as_str().into(),
             UIA_IsEnabledPropertyId => (!n.dead).into(),
             UIA_IsKeyboardFocusablePropertyId => (n.press || n.chosen.is_some() || n.on.is_some() || n.value.is_some() || i == t.focus).into(),

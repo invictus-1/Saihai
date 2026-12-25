@@ -30,7 +30,7 @@ mod tests {
         assert!(a.toast.is_none() && (a.confirm.is_some() || a.sheet.is_some()), "it asks about {pid}");
     }
 
-    /// Nothing Saihai says loses its end (the made-up services' names may, in a column that can be made wider), no button lies on another, on every page and in all that opens over them.
+    /// Nothing Saihai says loses its end (the made-up services' names may, in a column that can be made wider, but never in the question before one ends), no button lies on another, on every page and in all that opens over them.
     #[test]
     fn every_language_has_room() {
         let mut bad = std::collections::BTreeMap::new();
@@ -65,8 +65,12 @@ mod tests {
                             a.cv.cut.borrow_mut().clear();
                             a.render();
                             let at = format!("{w}x{h} at {scale}, {name}{}, {over}", if deep { ", Deep" } else { "" });
-                            for c in a.cv.cut.borrow().iter().filter(|c| words::ours(c) && !["Windows Update", "DHCP Client"].iter().any(|name| c.contains(name) && a.confirm.is_none())) { bad.entry(format!("{l:?} cut: {c}")).or_insert(at.clone()); }
+                            for c in a.cv.cut.borrow().iter().filter(|c| words::ours(c) && (!["Windows Update", "DHCP Client"].iter().any(|name| c.contains(name)) || a.confirm.as_ref().is_some_and(|q| q.title == **c))) { bad.entry(format!("{l:?} cut: {c}")).or_insert(at.clone()); }
                             let v: Vec<(R, Act)> = a.hits.iter().filter(|h| h.0.w > 0 && h.0.h > 0 && !matches!(h.1, Act::Edge(..) | Act::Slide(_) | Act::Bar(_) | Act::Shade | Act::Twist(_) | Act::UserTwist(_) | Act::StartTurn(Some(_)))).copied().collect();
+                            // What belongs to a dialog lies inside it.
+                            if let Some(d) = a.hits.iter().find(|h| h.1 == Act::Bar(DIALOG)).map(|h| h.0) {
+                                for (r, x) in v.iter().filter(|h| matches!(h.1, Act::Item(_) | Act::Yes | Act::No)) { if r.and(d) != *r { bad.entry(format!("{l:?}: {x:?} sticks out of its dialog")).or_insert(at.clone()); } }
+                            }
                             for (i, (r, x)) in v.iter().enumerate() {
                                 if r.and(a.cv.full()) != *r { bad.entry(format!("{l:?}: {x:?} sticks out")).or_insert(at.clone()); }
                                 for (q, y) in &v[..i] { let o = r.and(*q); if o.w > 0 && o.h > 0 && x != y { bad.entry(format!("{l:?}: {x:?} lies over {y:?}")).or_insert(at.clone()); } }
@@ -79,6 +83,28 @@ mod tests {
         }
         let list: Vec<String> = bad.iter().map(|(b, at)| format!("{b} ({at})")).collect();
         assert!(list.is_empty(), "{} problems:\n{}", list.len(), list[..list.len().min(150)].join("\n"));
+    }
+
+    /// In the narrowest window a person can make, a dialog still holds all its buttons, and none lies on another.
+    #[test]
+    fn dialogs_fit_a_narrow_window() {
+        for l in Lang::ALL.into_iter().chain([Lang::Long]) {
+            words::set(l);
+            let mut a = made_up(1.0, 688, 600);
+            a.go_page(Page::Processes);
+            for over in 0..6 {
+                match over { 0 => demo::locks(&mut a), 1 => a.fake_end(), 2 => a.fake_run("notepad"), 3 => a.fake_cores(16), 4 => a.act(Act::Spikes), _ => ask_to_end(&mut a, 900) }
+                a.render();
+                let d = a.hits.iter().find(|h| h.1 == Act::Bar(DIALOG)).expect("a dialog").0;
+                let v: Vec<(R, Act)> = a.hits.iter().filter(|h| matches!(h.1, Act::Item(_) | Act::Yes | Act::No)).copied().collect();
+                assert_eq!(d.and(a.cv.full()), d, "{l:?} {over}");
+                for (i, (r, x)) in v.iter().enumerate() {
+                    assert_eq!(r.and(d), *r, "{l:?} {over}: {x:?} sticks out");
+                    for (q, y) in &v[..i] { let o = r.and(*q); assert!(o.w <= 0 || o.h <= 0, "{l:?} {over}: {x:?} lies over {y:?}"); }
+                }
+                (a.confirm, a.sheet) = (None, None);
+            }
+        }
     }
 
     /// Settings changes the language at once, and what is on the page is in it.

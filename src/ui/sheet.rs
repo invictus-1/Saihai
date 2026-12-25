@@ -188,11 +188,16 @@ impl App {
         let (p8, p12, p16, p20, lh, bh, line) = (p(8.0), p(12.0), p(16.0), p(20.0), p(19.0), p(32.0), p(30.0));
         let bits = s.bits();
         let ticks = bits.iter().filter(|b| matches!(b, Bit::Tick(..))).count();
-        let w = p(if matches!(s.kind, Kind::Run { .. }) { 420.0 } else if ticks > 33 || matches!(s.kind, Kind::Locks(_) | Kind::End(_)) || matches!(s.kind, Kind::Spikes { .. }) && words::lang() != words::Lang::En { 640.0 } else { 480.0 }).min(f.w - p20 * 2);
+        let w = p(if matches!(s.kind, Kind::Run { .. }) { 420.0 } else if ticks > 33 || matches!(s.kind, Kind::Locks(_) | Kind::End(_) | Kind::Spikes { .. }) { 640.0 } else { 480.0 });
+        // Its buttons stand side by side, and in some languages they need more room than the text. A narrow window has them in rows.
+        let presses: Vec<i32> = bits.iter().filter_map(|b| if let Bit::Press(name, _) = b { Some(self.cv.width(F::Bold, name) + p20 * 2 + p12) } else { None }).collect();
+        let w = w.max(presses.iter().sum::<i32>() - p12 + p20 * 2).min(f.w - p20 * 2);
         let inner = w - p20 * 2;
+        let (mut under, mut used) = (0, 0);
+        for bw in presses { if used > 0 && used + bw - p12 > inner { under += 1; used = 0; } used += bw; }
         let body = self.cv.wrap(F::Body, &s.body(), inner, 5);
         let said = self.cv.wrap(F::Body, &s.said, inner, 5);
-        let chrome = p20 * 2 + p(30.0) + lh * (body.len() + said.len()) as i32 + p12 + p16 + bh;
+        let chrome = p20 * 2 + p(30.0) + lh * (body.len() + said.len()) as i32 + p12 + p16 + bh + under * (bh + p8);
         // As many lines as there is room for.
         let mut seen = 0..bits.len();
         let (at, follow) = (s.at, s.follow);
@@ -276,7 +281,8 @@ impl App {
                 Bit::Press(name, main) => {
                     // The first is the rightmost, as in every dialog.
                     let bw = self.cv.width(F::Bold, name) + p20 * 2;
-                    let r = R::new(right - bw, b.bottom() - p20 - bh, bw, bh);
+                    if right - bw < x && right < b.right() - p20 { under -= 1; right = b.right() - p20; }
+                    let r = R::new(right - bw, b.bottom() - p20 - bh - under * (bh + p8), bw, bh);
                     right -= bw + p12;
                     let hot = self.hit(r, Act::Item(i));
                     let (fill, ink) = match (*main, &s.kind) { (true, Kind::End(_)) => (t.danger_fill, t.on_danger), (true, _) => (t.accent, t.on_accent), _ => (t.surface_raised, t.ink) };

@@ -120,7 +120,7 @@ pub fn links(a: &mut App) {
     let c = |pid, udp, local: &str, remote: &str, state| (pid, now(), Conn { udp, local: local.into(), remote: remote.into(), state });
     a.got_links(vec![
         c(2000, false, "192.0.2.10:50112", "203.0.113.7:443", "Connected"), c(2020, false, "192.0.2.10:50140", "198.51.100.25:443", "Connected"), c(2020, false, "[2001:db8::10]:50141", "[2001:db8:5::80]:443", "Connected"), c(2020, false, "192.0.2.10:50152", "203.0.113.90:443", "Connecting"),
-        c(2100, false, "192.0.2.10:50201", "203.0.113.44:443", "Connected"), c(2100, false, "127.0.0.1:50210", "127.0.0.1:9229", "Connected"), c(2200, false, "192.0.2.10:50330", "203.0.113.61:443", "Connected"), c(3000, false, "192.0.2.10:50404", "203.0.113.120:443", "Connected"), c(3000, false, "192.0.2.10:50398", "203.0.113.120:443", "Closing"),
+        c(2100, false, "192.0.2.10:50201", "203.0.113.44:443", "Connected"), c(2100, false, "127.0.0.1:50210", "127.0.0.1:9229", "Connected"), c(2200, false, "192.0.2.10:50330", "203.0.113.61:443", "Connected"), c(3000, false, "192.0.2.10:50404", "203.0.113.120:443", "Connected"), c(3000, false, "192.0.2.10:50398", "203.0.113.120:443", "Closing||a connection"),
         c(3000, false, "0.0.0.0:22000", "", "Listening"), c(3200, true, "0.0.0.0:5353", "", "Listening"), c(940, true, "0.0.0.0:68", "", "Listening"), c(900, false, "0.0.0.0:135", "", "Listening"), c(2000, true, "0.0.0.0:5353", "", "Listening"), c(4, false, "192.0.2.10:139", "", "Listening"), c(4, false, "[::]:445", "", "Listening"),
     ]);
 }
@@ -177,7 +177,9 @@ pub fn startup(a: &mut App) {
 /// A made-up figure, written in English here, as this language writes it: "4.71 GHz", "3,180", "53%".
 fn figure(s: &str) -> String {
     if let Some(n) = s.strip_suffix('%') { return percent(n.parse().unwrap_or(0.0), n.split_once('.').map_or(0, |d| d.1.len())); }
-    let Some((n, unit)) = s.rsplit_once(' ') else { return if s.contains(',') { num(s) } else { s.into() } };
+    let Some((n, unit)) = s.rsplit_once(' ') else { return if s.contains(',') || s.parse::<f64>().is_ok() { num(s) } else { s.into() } };
+    // Already in the language: "19,4 von 36,7 GB".
+    if n.replace(',', "").parse::<f64>().is_err() { return s.into(); }
     let k = match unit { "GB" => key("{n} GB"), "MB" => key("{n} MB"), "KB" => key("{n} KB"), "GHz" => key("{n} GHz"), "MB/s" => key("{n} MB/s"), "MT/s" => key("{n} MT/s"), "Mbps" => key("{n} Mbps"), "Gbps" => key("{n} Gbps"), "ms" => key("{n} ms"), "°C" => key("{n} °C"), _ => return s.into() };
     words::fill(k, &[("n", &num(n))])
 }
@@ -197,7 +199,7 @@ pub fn perf(a: &mut App) {
     let slow = (0..16).map(|i| i >= 8).collect();
     let cores = (0..16).map(|i| (53.0 + 45.0 * (i as f32 * 1.7).sin()).clamp(0.0, 100.0)).collect();
     a.devs = vec![
-        Dev { id: "cpu".into(), kind: Kind::Cpu, name: "CPU".into(), model: "Example 12-Core Processor".into(), value: format!("{}  {}", figure("53%"), figure("4.71 GHz")), bar: None,
+        Dev { id: "cpu".into(), kind: Kind::Cpu, name: tr("CPU").into(), model: "Example 12-Core Processor".into(), value: format!("{}  {}", figure("53%"), figure("4.71 GHz")), bar: None,
             plots: vec![plot("Use||how busy a part is", 100.0, "100%", vec![("All work", wave(50.0, 26.0, 1.0)), ("Windows itself (kernel)", wave(9.0, 5.0, 2.0))])],
             figures: kv(&[("Use||how busy a part is", "53%"), ("Speed", "4.71 GHz"), ("Processes", "214"), ("Threads", "3,180"), ("Handles", "98,412"), ("Up time", "2:06:41:09")]),
             facts: kv(&[("Base speed", "3.80 GHz"), ("Sockets", "1"), ("Cores", &words::fill("{n} ({fast} fast, {efficient} efficient)||processor cores", &[("n", &12), ("fast", &4), ("efficient", &8)])), ("Logical processors", "16"), ("Virtualization", tr("Enabled||virtualization")), ("L1 cache", "512 KB"), ("L2 cache", "8 MB"), ("L3 cache", "32 MB")]),
@@ -217,7 +219,7 @@ pub fn perf(a: &mut App) {
             figures: kv(&[("Receive", "42.6 Mbps"), ("Send", "3.1 Mbps")]),
             facts: kv(&[("Type", tr("Wired")), ("Link speed", "2.5 Gbps"), ("IPv4 address", "192.0.2.10"), ("IPv6 address", "2001:db8::10")]),
             more: vec![Head("Addresses"), Kv("IPv4", "192.0.2.10".into()), Kv("IPv6", "2001:db8::10".into()), Kv("Router", "192.0.2.1".into()), Kv("DNS", "192.0.2.1".into()), Kv("Hardware", "00-00-5E-00-53-01".into()), Head("Packets"), Kv("Received", n(key("{n} a second"), "3,980")), Kv("Sent", n(key("{n} a second"), "1,104")), Kv("Problems", tr("None||no problems").into()), Head("Since it connected"), Kv("Received", figure("18.2 GB")), Kv("Sent", figure("2.4 GB"))] },
-        Dev { id: "gpu1".into(), kind: Kind::Gpu, name: "GPU 0".into(), model: "Example Graphics 16GB".into(), value: format!("{}  {}", figure("31%"), figure("52 °C")), bar: None,
+        Dev { id: "gpu1".into(), kind: Kind::Gpu, name: words::fill("GPU {n}||a graphics card and its number", &[("n", &0)]), model: "Example Graphics 16GB".into(), value: format!("{}  {}", figure("31%"), figure("52 °C")), bar: None,
             plots: vec![plot("Use||how busy a part is", 100.0, "100%", vec![("", wave(30.0, 20.0, 9.0))]), plot("Dedicated memory", 100.0, "16.0 GB", vec![("", wave(38.0, 3.0, 10.0))])],
             figures: kv(&[("Use||how busy a part is", "31%"), ("Temperature", "52 °C"), ("Dedicated memory", &of("6.2", "16.0 GB")), ("Shared memory||of a graphics card", &of("0.3", "15.8 GB"))]),
             facts: kv(&[("3D", "31%"), ("Copy||a part of a graphics card", "2%"), ("Video decode", "8%"), ("Video encode", "0%"), ("Driver version", "1.2.3.4")]),

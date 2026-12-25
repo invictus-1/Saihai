@@ -83,6 +83,9 @@ pub fn tr(key: &'static str) -> &'static str {
     #[cfg(test)]
     if l == Lang::Long { let text = long(plain(key)); heard(text); return text; }
     let text = match forms(l, key) { Some([one]) => one, _ => plain(key) };
+    // One that came in a variable without its hint would stay English and nobody would see it. Kinds of memory have no small letters.
+    #[cfg(test)]
+    assert!(l == Lang::En || forms(l, key).is_some() || !key.contains(|c: char| c.is_lowercase()), "{l:?} has no {key:?}");
     #[cfg(test)]
     heard(text);
     text
@@ -149,7 +152,7 @@ pub fn sentences(all: &[&str]) -> String { all.iter().copied().filter(|s| !s.is_
 pub fn list(all: &[String]) -> String { all.join(tr(", ||between things in a list")) }
 /// A shortcut as the keys are called on that language's keyboard: Strg+D.
 pub fn keys(shortcut: &str) -> String {
-    shortcut.split('+').map(|k| match k { "Ctrl" => tr("Ctrl||key"), "Shift" => tr("Shift||key"), "Enter" => tr("Enter||key"), "Space" => tr("Space||key"), "Del" => tr("Del||key"), "Esc" => tr("Esc||key"), k => k }).collect::<Vec<_>>().join("+")
+    shortcut.split('+').map(|k| match k { "Ctrl" => tr("Ctrl||key"), "Shift" => tr("Shift||key"), "Enter" => tr("Enter||key"), "Space" => tr("Space||key"), "Del" => tr("Del||key"), "Esc" => tr("Esc||key"), "Left" => tr("Left||arrow key"), "Right" => tr("Right||arrow key"), "Comma" => tr("Comma||key"), k => k }).collect::<Vec<_>>().join("+")
 }
 
 /// Made up: 40 % longer, with the places as they are.

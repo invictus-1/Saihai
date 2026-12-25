@@ -2230,7 +2230,7 @@ mod tests {
         }
         assert_eq!(a.toast.as_ref().unwrap().0, ENDED);
         // Read again, Windows still lists the old connection under that number. The new program's own is its own.
-        let c = |local: &str| Conn { udp: false, local: local.into(), remote: "198.51.100.25:443".into(), state: "Closing" };
+        let c = |local: &str| Conn { udp: false, local: local.into(), remote: "198.51.100.25:443".into(), state: "Closing||a connection" };
         a.got_links(vec![(2020, was.1 + 10, c("192.0.2.10:1")), (2020, was.1 + 60, c("192.0.2.10:2"))]);
         assert_eq!(names(&a), ["Payroll", "Process 2020"]);
         assert!(a.links.sel.is_none(), "what was chosen is another program's now");
