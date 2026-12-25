@@ -31,6 +31,7 @@ Saihai aims to fix both:
 - **Simple.** See what is slowing your PC down, and end it.
 - **Deep when you ask.** Ctrl+D shows the full story of any program, in plain words.
 - **Yours.** Twelve themes, and you choose the columns.
+- **In your language.** English, Deutsch, Español, Русский, 中文, 日本語 and 한국어.
 
 A *saihai* (采配) is the baton a Japanese commander used to direct troops.
 
