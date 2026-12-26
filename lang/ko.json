@@ -237,6 +237,7 @@
   "More": "더 보기",
   "More about {name}": "{name} 자세히 보기",
   "Most memory": "최대 메모리",
+  "Most of its memory is held by||a graphics card, a list of programs follows": "메모리를 가장 많이 차지하는 항목",
   "Name": "이름",
   "Needed to end or look inside programs that run as administrator.": "관리자 권한으로 실행 중인 프로그램을 끝내거나 들여다볼 때 필요해요.",
   "Network": "네트워크",

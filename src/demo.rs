@@ -85,7 +85,7 @@ fn net(a: &mut App) {
 pub fn gpu(a: &mut App) {
     use crate::gpu::{Gpus, Use};
     let list = [(1200, 4.2, 310, "3D"), (2000, 0.6, 120, "3D"), (2010, 8.4, 540, "Video decode"), (2100, 0.3, 96, "3D"), (2300, 22.7, 2300, "3D"), (2200, 0.0, 18, "")];
-    a.gpu = Some(Gpus { busy: 31.0, memory: (3384 * MB, 16384 * MB), cards: Default::default(), all: vec![], procs: list.into_iter().map(|(pid, busy, mem, e)| (pid, Use { busy, engine: e.into(), mem: mem * MB })).collect() });
+    a.gpu = Some(Gpus { busy: 31.0, memory: (3384 * MB, 16384 * MB), cards: Default::default(), all: vec![], held: vec![("gpu1".into(), 6348 * MB, list.iter().filter(|l| l.0 != 2200).map(|l| (l.0, l.2 * MB)).collect())], procs: list.into_iter().map(|(pid, busy, mem, e)| (pid, Use { busy, engine: e.into(), mem: mem * MB })).collect() });
     a.arrange(true);
 }
 

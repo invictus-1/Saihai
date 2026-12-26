@@ -538,6 +538,10 @@ impl Gpu {
     /// Which card it is, as Windows' counters write it.
     pub fn luid(&self) -> (u32, u32) { (self.luid.HighPart as u32, self.luid.LowPart) }
     pub fn name(&self) -> &str { &self.name }
+    /// What the Performance page knows it by.
+    pub fn id(&self) -> String { format!("gpu{:x}.{:x}", self.luid.HighPart, self.luid.LowPart) }
+    /// It has memory of its own, not only what Windows lends it.
+    pub fn owns(&self) -> bool { self.dedicated > 0 }
     /// Its own memory in use and in all, or what Windows lends it if it has none.
     pub fn memory(&self) -> (u64, u64) {
         let (own, lent) = self.resident();
@@ -551,7 +555,7 @@ impl Gpu {
     /// Reading one engine takes about 0.3 ms, and a PC may have thirty. While the page is closed (`turn`),
     /// idle engines take turns. Running time only ever adds up, so a late reading is still a true average.
     fn sample(&self, n: usize, past: &mut Past, turn: Option<usize>) -> Option<Dev> {
-        let id = format!("gpu{:x}.{:x}", self.luid.HighPart, self.luid.LowPart);
+        let id = self.id();
         let (own, lent) = self.resident();
         let mut p: D3DKMT_ADAPTER_PERFDATA = unsafe { std::mem::zeroed() };
         unsafe { adapter(self.h, KMTQAITYPE_ADAPTERPERFDATA, &mut p); }

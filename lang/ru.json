@@ -237,6 +237,7 @@
   "More": "Ещё",
   "More about {name}": "Подробнее: {name}",
   "Most memory": "Максимум памяти",
+  "Most of its memory is held by||a graphics card, a list of programs follows": "Больше всего памяти занимают",
   "Name": "Имя",
   "Needed to end or look inside programs that run as administrator.": "Нужны, чтобы завершать программы, работающие от имени администратора, и смотреть внутрь них.",
   "Network": "Сеть",

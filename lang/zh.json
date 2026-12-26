@@ -237,6 +237,7 @@
   "More": "更多",
   "More about {name}": "关于 {name} 的更多信息",
   "Most memory": "内存峰值",
+  "Most of its memory is held by||a graphics card, a list of programs follows": "占用显存最多的程序",
   "Name": "名称",
   "Needed to end or look inside programs that run as administrator.": "结束或查看以管理员身份运行的程序时需要。",
   "Network": "网络",

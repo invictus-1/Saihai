@@ -10,7 +10,7 @@ use windows_sys::{core::GUID, Win32::{Foundation::{ERROR_NOT_ENOUGH_MEMORY, HAND
 #[derive(Clone, Default, Debug)]
 pub struct Use { /** Of its busiest engine, in percent. */ pub busy: f32, pub engine: String, pub mem: u64 }
 #[derive(Default)]
-pub struct Gpus { /** The busiest engine of the chosen GPU, or of any, in percent. */ pub busy: f32, /** Of the chosen GPU, or the one with the most memory, or of all: in use, and in all. */ pub memory: (u64, u64), /** Which card `busy` and `memory` are of, by the names of the Performance page. Empty when there is only one, or they are of all. */ pub cards: [String; 2], /** Every card there is. */ pub all: Vec<Card>, pub procs: HashMap<u32, Use> }
+pub struct Gpus { /** The busiest engine of the chosen GPU, or of any, in percent. */ pub busy: f32, /** Of the chosen GPU, or the one with the most memory, or of all: in use, and in all. */ pub memory: (u64, u64), /** Which card `busy` and `memory` are of, by the names of the Performance page. Empty when there is only one, or they are of all. */ pub cards: [String; 2], /** Every card there is. */ pub all: Vec<Card>, pub procs: HashMap<u32, Use>, /** Of every card: what the Performance page knows it by, its memory in use, and how much of that each process holds. */ pub held: Vec<(String, u64, HashMap<u32, u64>)> }
 
 /// A card, known again after a restart: its name, and which one it is of those with the same name. Windows gives it a new number each time.
 #[derive(Clone, PartialEq, Debug)]
@@ -108,7 +108,15 @@ impl Reader {
         out.busy = busiest.map_or(0.0, |b| b.1);
         let card = only[0].or_else(|| busiest.filter(|b| b.1 > 0.0).and_then(|b| b.0).and_then(|l| ids.iter().position(|i| *i == l)));
         self.last = now.into_iter().collect();
-        for h in self.memory.into_iter().flatten() { for (name, v) in self.values(h) { if let Some((pid, _)) = owner(&name).filter(|_| is(&name, only[1])) { out.procs.entry(pid).or_default().mem += v; } } }
+        out.held = self.cards.iter().map(|g| (g.id(), g.memory().0, HashMap::new())).collect();
+        for (lent, h) in self.memory.into_iter().enumerate().filter_map(|(i, h)| Some((i == 1, h?))) {
+            for (name, v) in self.values(h) {
+                let Some((pid, _)) = owner(&name) else { continue };
+                if is(&name, only[1]) { out.procs.entry(pid).or_default().mem += v; }
+                // A card with memory of its own is asked about that alone: what Windows lends it is not what runs out.
+                if let Some(i) = ids.iter().position(|i| luid(&name) == Some(*i)).filter(|i| v > 0 && !(lent && self.cards[*i].owns())) { *out.held[i].2.entry(pid).or_default() += v; }
+            }
+        }
         let (of, memory) = total(&self.cards.iter().map(|g| g.memory()).collect::<Vec<_>>(), &want[1], only[1]);
         out.memory = memory;
         out.cards = [card, of].map(|i| named(i, ids.len()));
@@ -236,5 +244,7 @@ mod tests {
         // The numbers this asks for are the ones it means: what is in use fits the GPUs, shared memory included.
         if let Some(g) = g.procs.values().map(|u| u.mem).max() { println!("most memory of one process: {} MB", g >> 20); }
         assert!(g.procs.values().all(|u| (0.0..=100.0).contains(&u.busy) && u.mem < 1 << 40));
+        assert_eq!(g.held.iter().map(|h| &h.0).collect::<Vec<_>>(), r.cards.iter().map(|c| c.id()).collect::<Vec<_>>().iter().collect::<Vec<_>>());
+        for (id, used, by) in &g.held { println!("{id}: {} MB in use, {} processes hold {} MB", used >> 20, by.len(), by.values().sum::<u64>() >> 20); assert!(by.iter().all(|(pid, v)| *v <= g.procs[pid].mem)); }
     }
 }

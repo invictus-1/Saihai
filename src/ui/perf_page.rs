@@ -11,6 +11,9 @@ pub enum Page { Processes, Performance, History, Startup, Users, Details, Servic
 pub(super) const PAGES: [(Page, &str, &str); 9] = [(Page::Processes, key("Processes"), ic::PROCESSES), (Page::Performance, key("Performance"), ic::PERFORMANCE), (Page::History, key("App history"), ic::HISTORY), (Page::Startup, key("Startup apps"), ic::STARTUP), (Page::Users, key("Users"), ic::USERS), (Page::Details, key("Details"), ic::DETAILS), (Page::Services, key("Services"), ic::SERVICES), (Page::Links, key("Connections"), ic::LINKS), (Page::Settings, key("Settings"), ic::SETTINGS)];
 
 const CARD: f32 = 56.0;
+/// How many programs a graphics card's page names.
+const HOLDERS: usize = 5;
+pub(super) const HELD: &str = key("Most of its memory is held by||a graphics card, a list of programs follows");
 
 impl App {
     fn tone(&self, k: Kind) -> u32 { let t = self.th(); match k { Kind::Cpu => t.cpu, Kind::Mem => t.mem, Kind::Disk => t.disk, Kind::Net => t.net, Kind::Gpu => t.gpu } }
@@ -39,10 +42,33 @@ impl App {
     pub(super) fn ask_perf(&self) {
         let compressed = self.sys.procs.values().find(|p| p.exe == "Memory Compression").map_or(0, |p| p.mem);
         if let Some(w) = &self.workers { w.perf(crate::perf::Ask { full: self.page == Page::Performance, compressed }); }
+        self.ask_held();
+    }
+    /// Who holds a graphics card's memory is only asked while that card is looked at.
+    fn ask_held(&self) {
+        if self.page != Page::Performance || self.sys.samples < 2 || self.devs.get(self.dev_at()).is_none_or(|d| d.kind != Kind::Gpu) { return; }
+        if let Some(w) = &self.workers { w.gpu(&self.picks); }
+    }
+    /// The programs that hold the most of a graphics card's memory, Windows' own too, and what is left of it.
+    pub(super) fn holders(&self, d: &Dev) -> Vec<(String, String)> {
+        let Some((_, used, by)) = self.gpu.as_ref().and_then(|g| g.held.iter().find(|h| h.0 == d.id)) else { return vec![] };
+        let pids = self.sys.by_pid();
+        let mut sums: Vec<(String, u64)> = vec![];
+        for (pid, v) in by {
+            let Some(k) = pids.get(pid) else { continue };
+            let name = self.title(*k);
+            match sums.iter_mut().find(|s| s.0 == name) { Some(s) => s.1 += v, None => sums.push((name, *v)) }
+        }
+        sums.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        sums.truncate(HOLDERS);
+        sums.retain(|s| s.1 >= 1 << 20);
+        let rest = used.saturating_sub(sums.iter().map(|s| s.1).sum());
+        if rest >= 1 << 20 { sums.push((tr("Everything else").into(), rest)); }
+        sums.into_iter().map(|(n, v)| (n, size(v))).collect()
     }
     pub(super) fn pick_dev(&mut self, i: usize) {
         let Some(d) = self.devs.get(i) else { return };
-        if d.id != self.dev { self.dev = d.id.clone(); self.scroll[1] = (0.0, 0.0, 0); self.scroll[3] = (0.0, 0.0, 0); }
+        if d.id != self.dev { self.dev = d.id.clone(); self.scroll[1] = (0.0, 0.0, 0); self.scroll[3] = (0.0, 0.0, 0); self.ask_held(); }
         let (y, h) = (self.cv.px(8.0) + i as i32 * self.cv.px(CARD + 2.0), self.cv.px(CARD));
         let s = &mut self.scroll[2];
         s.1 = s.1.min(y as f32).max((y + h - self.cards.h) as f32);
@@ -162,7 +188,10 @@ impl App {
         let (head, bar) = (p(52.0), if d.bar.is_some() { p(46.0) } else { 0 });
         let figures = (n + cols - 1) / cols * fh;
         let plots = d.plots.len().max(1) as i32;
-        let rest = head + bar + figures + facts + p(18.0) + p(40.0);
+        // Always room for all its lines, so the graphs keep their height as programs come and go.
+        let holders = self.holders(d);
+        let held = if holders.is_empty() { 0 } else { p(12.0) + p(20.0) + (HOLDERS as i32 + 1) * lh };
+        let rest = head + bar + figures + facts + held + p(18.0) + p(40.0);
         let each = ((v.h - rest) / plots).max(p(110.0));
         self.scroll[3].2 = rest + each * plots;
         self.bound();
@@ -201,6 +230,17 @@ impl App {
         for ((l, s), (fx, row, fw)) in d.facts.iter().zip(cells) {
             self.cv.text(F::Body, R::new(fx, y + row * lh, lw, lh), t.ink_muted, tr(l));
             self.cv.text(F::Body, R::new(fx + lw, y + row * lh, fw - lw - p8, lh), t.ink, s);
+        }
+        if !holders.is_empty() {
+            y += facts + p(12.0);
+            self.cv.text(F::Small, R::new(x, y, w, p(16.0)), t.ink_muted, tr(HELD));
+            y += p(20.0);
+            let w = w.min(p(420.0));
+            for (name, v) in &holders {
+                let vw = self.cv.text_r(F::Body, R::new(x, y, w, lh), t.ink, v);
+                self.cv.text(F::Body, R::new(x, y, w - vw - p(12.0), lh), t.ink, name);
+                y += lh;
+            }
         }
         self.cv.unclip(old);
         self.draw_scroll(3);

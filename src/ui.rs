@@ -362,7 +362,7 @@ impl App {
                 Msg::Startup(v, known) => { self.got_startup(v, known); list |= self.moved_rows(Page::Startup); continue; }
                 Msg::Net(h) => { list |= self.net.heard(h, &self.sys); continue; }
                 // Once there is something to show, it is drawn with everything else, a moment later.
-                Msg::Gpu(g) => { self.cards_all = g.all.clone(); list |= self.gpu.replace(g).is_none(); continue; }
+                Msg::Gpu(g) => { self.cards_all = g.all.clone(); list |= self.gpu.replace(g).is_none(); perf |= self.page == Page::Performance; continue; }
                 Msg::Services(v) => { self.got_services(v); list |= self.moved_rows(Page::Services); continue; }
                 Msg::Users(v) => { self.got_users(v); list = true; continue; }
                 Msg::History(v) => { self.got_history(v); list |= self.moved_rows(Page::History); continue; }
@@ -1917,6 +1917,35 @@ mod tests {
         assert_eq!(a.dev, a.devs[1].id);
         a.typed('n');
         assert!(a.page == Page::Processes && a.filter == "n", "typing finds a process");
+    }
+    #[test]
+    fn a_graphics_card_says_who_holds_its_memory() {
+        let mut a = App::new(1.0);
+        a.cv.resize(948, 900);
+        crate::demo::fill(&mut a);
+        crate::demo::perf(&mut a);
+        crate::demo::gpu(&mut a);
+        let card = |a: &App| a.devs.iter().position(|d| d.id == "gpu1").unwrap();
+        let says = |a: &App| a.holders(&a.devs[card(a)]);
+        let name = |a: &App, pid: u32| a.title(a.sys.by_pid()[&pid]);
+        let v = says(&a);
+        assert_eq!((v[0].0.clone(), v.last().unwrap().0.as_str()), (name(&a, 2300), "Everything else"), "{v:?}");
+        assert!(a.devs.iter().filter(|d| d.id != "gpu1").all(|d| a.holders(d).is_empty()), "only for the card itself");
+        // A part of Windows that hoards it stands first, and what no program tells is not kept quiet.
+        let windows = *a.tree.roots.iter().find(|r| r.1 == Group::Windows).map(|r| &r.0).expect("the made-up list has one");
+        a.gpu.as_mut().unwrap().held[0].2.insert(windows.0, 10_885 << 20);
+        a.gpu.as_mut().unwrap().held[0].1 = 24 << 30;
+        let v = says(&a);
+        assert_eq!((v.len(), v[0].0.clone(), v[5].0.as_str()), (6, a.title(windows), "Everything else"));
+        // A process that has just ended is in the rest, and one program's processes are one line.
+        a.gpu.as_mut().unwrap().held[0].2 = [(999_999, 5 << 30)].into();
+        assert_eq!(says(&a).iter().map(|s| s.0.as_str()).collect::<Vec<_>>(), ["Everything else"]);
+        a.gpu.as_mut().unwrap().held[0].2 = [(2300, 1 << 30)].into();
+        a.go_page(Page::Performance);
+        a.pick_dev(card(&a));
+        a.render();
+        let heard: Vec<String> = a.describe().nodes.iter().map(|n| n.name.clone()).collect();
+        assert!(heard.iter().any(|s| s == "Most of its memory is held by") && heard.iter().any(|s| s.starts_with(&name(&a, 2300))), "{heard:?}");
     }
     #[test]
     fn startup_page_turns_only_what_is_chosen() {

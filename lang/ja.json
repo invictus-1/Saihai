@@ -237,6 +237,7 @@
   "More": "その他",
   "More about {name}": "{name} の詳細",
   "Most memory": "最大メモリ",
+  "Most of its memory is held by||a graphics card, a list of programs follows": "メモリを最も多く使っているもの",
   "Name": "名前",
   "Needed to end or look inside programs that run as administrator.": "管理者として実行中のプログラムを終了したり調べたりするのに必要です。",
   "Network": "ネットワーク",
