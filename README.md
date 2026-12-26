@@ -120,6 +120,8 @@ The Performance page shows the last minute of your CPU, memory, and every disk, 
 
 ![The Performance page showing the CPU](docs/performance.png)
 
+A GPU's page also names the programs that hold the most of its memory, Windows' own included, so you can see what fills it. Windows sometimes can't say for sure who has it. If one program stands out, it is named with *(probably)* behind it.
+
 Deep mode works here too. It adds each processor's load, memory modules, drive details, network addresses and GPU engines.
 
 | CPU | GPU |
