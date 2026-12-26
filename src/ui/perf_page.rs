@@ -51,20 +51,26 @@ impl App {
     }
     /// The programs that hold the most of a graphics card's memory, Windows' own too, and what is left of it.
     pub(super) fn holders(&self, d: &Dev) -> Vec<(String, String)> {
-        let Some((_, used, by)) = self.gpu.as_ref().and_then(|g| g.held.iter().find(|h| h.0 == d.id)) else { return vec![] };
+        let Some(held) = self.gpu.as_ref().and_then(|g| g.held.iter().find(|h| h.id == d.id)) else { return vec![] };
         let pids = self.sys.by_pid();
-        let mut sums: Vec<(String, u64)> = vec![];
-        for (pid, v) in by {
+        // What each surely holds, and what it was given beyond that.
+        let mut sums: Vec<(String, u64, u64)> = vec![];
+        for (pid, (sure, given)) in &held.by {
             let Some(k) = pids.get(pid) else { continue };
-            let name = self.title(*k);
-            match sums.iter_mut().find(|s| s.0 == name) { Some(s) => s.1 += v, None => sums.push((name, *v)) }
+            let (name, more) = (self.title(*k), given.saturating_sub(*sure));
+            match sums.iter_mut().find(|s| s.0 == name) { Some(s) => { s.1 += sure; s.2 += more; } None => sums.push((name, *sure, more)) }
         }
+        // Memory no program surely holds is most likely of the one that was given that much, if there is only one like it.
+        let lost = held.used.saturating_sub(sums.iter().map(|s| s.1).sum());
+        sums.sort_by_key(|s| std::cmp::Reverse(s.2));
+        let next = sums.get(1).map_or(0, |s| s.2);
+        if let Some(s) = sums.first_mut().filter(|s| lost >= 1 << 30 && s.2 >= lost / 4 * 3 && next <= s.2 / 2) { (s.0, s.1) = (fill("{name} (probably)||a program that most likely holds memory", &[("name", &s.0)]), s.1 + lost.min(s.2)); }
         sums.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         sums.truncate(HOLDERS);
         sums.retain(|s| s.1 >= 1 << 20);
-        let rest = used.saturating_sub(sums.iter().map(|s| s.1).sum());
-        if rest >= 1 << 20 { sums.push((tr("Everything else").into(), rest)); }
-        sums.into_iter().map(|(n, v)| (n, size(v))).collect()
+        let rest = held.used.saturating_sub(sums.iter().map(|s| s.1).sum());
+        if rest >= 1 << 20 { sums.push((tr("Everything else").into(), rest, 0)); }
+        sums.into_iter().map(|(n, v, _)| (n, size(v))).collect()
     }
     pub(super) fn pick_dev(&mut self, i: usize) {
         let Some(d) = self.devs.get(i) else { return };
@@ -190,7 +196,8 @@ impl App {
         let plots = d.plots.len().max(1) as i32;
         // Always room for all its lines, so the graphs keep their height as programs come and go.
         let holders = self.holders(d);
-        let held = if holders.is_empty() { 0 } else { p(12.0) + p(20.0) + (HOLDERS as i32 + 1) * lh };
+        let across = 1 + half as i32;
+        let held = if holders.is_empty() { 0 } else { p(20.0) + (HOLDERS as i32 + across) / across * lh + p(8.0) };
         let rest = head + bar + figures + facts + held + p(18.0) + p(40.0);
         let each = ((v.h - rest) / plots).max(p(110.0));
         self.scroll[3].2 = rest + each * plots;
@@ -227,20 +234,19 @@ impl App {
             self.cv.text(F::Big, R::new(cx, cy + p(16.0), w / cols - p8, p(26.0)), t.ink, s);
         }
         y += figures + p8;
+        if !holders.is_empty() {
+            self.cv.text(F::Small, R::new(x, y, w, p(16.0)), t.ink_muted, tr(HELD));
+            let hw = (fw - p16 * (across - 1)).min(p(420.0));
+            for (i, (name, v)) in holders.iter().enumerate() {
+                let (hx, hy) = (x + i as i32 % across * fw, y + p(20.0) + i as i32 / across * lh);
+                let vw = self.cv.text_r(F::Body, R::new(hx, hy, hw, lh), t.ink, v);
+                self.cv.text(F::Body, R::new(hx, hy, hw - vw - p(12.0), lh), t.ink_muted, name);
+            }
+            y += held;
+        }
         for ((l, s), (fx, row, fw)) in d.facts.iter().zip(cells) {
             self.cv.text(F::Body, R::new(fx, y + row * lh, lw, lh), t.ink_muted, tr(l));
             self.cv.text(F::Body, R::new(fx + lw, y + row * lh, fw - lw - p8, lh), t.ink, s);
-        }
-        if !holders.is_empty() {
-            y += facts + p(12.0);
-            self.cv.text(F::Small, R::new(x, y, w, p(16.0)), t.ink_muted, tr(HELD));
-            y += p(20.0);
-            let w = w.min(p(420.0));
-            for (name, v) in &holders {
-                let vw = self.cv.text_r(F::Body, R::new(x, y, w, lh), t.ink, v);
-                self.cv.text(F::Body, R::new(x, y, w - vw - p(12.0), lh), t.ink, name);
-                y += lh;
-            }
         }
         self.cv.unclip(old);
         self.draw_scroll(3);

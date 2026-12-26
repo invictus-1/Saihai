@@ -648,6 +648,7 @@
   "{free} free of {total}": "{total} 中 {free} 空き",
   "{hours} and {minutes}": "{hours} {minutes}",
   "{kind} ({n})": "{kind} ({n})",
+  "{name} (probably)||a program that most likely holds memory": "{name}（おそらく）",
   "{name} has ended.": "{name} は終了しました。",
   "{name} is in efficiency mode: it saves power and lets others go first.": "{name} は効率モードです。電力を節約し、ほかを優先します。",
   "{name} is out of efficiency mode.": "{name} の効率モードを解除しました。",

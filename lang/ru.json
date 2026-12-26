@@ -648,6 +648,7 @@
   "{free} free of {total}": "Свободно {free} из {total}",
   "{hours} and {minutes}": "{hours} {minutes}",
   "{kind} ({n})": "{kind} ({n})",
+  "{name} (probably)||a program that most likely holds memory": "{name} (вероятно)",
   "{name} has ended.": "{name}: процесс завершён.",
   "{name} is in efficiency mode: it saves power and lets others go first.": "{name} в режиме эффективности: экономит энергию и уступает другим.",
   "{name} is out of efficiency mode.": "{name} больше не в режиме эффективности.",

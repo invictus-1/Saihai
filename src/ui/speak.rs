@@ -320,10 +320,10 @@ impl App {
                 if let Some(d) = self.devs.get(at) {
                     let g = t.add(0, Node::new(id("device"), Role::Panel, words::list(&[d.name.clone(), d.model.clone()]), self.body));
                     for f in &d.figures { t.text(g, Role::Text, format!("{}: {}", tr(f.0), f.1), self.body); }
-                    for f in &d.facts { t.text(g, Role::Text, format!("{}: {}", tr(f.0), f.1), self.body); }
                     let held = self.holders(d);
                     if !held.is_empty() { t.text(g, Role::Text, tr(super::perf_page::HELD), self.body); }
                     for (name, v) in held { t.text(g, Role::Text, format!("{name}: {v}"), self.body); }
+                    for f in &d.facts { t.text(g, Role::Text, format!("{}: {}", tr(f.0), f.1), self.body); }
                 }
             }
             _ => {

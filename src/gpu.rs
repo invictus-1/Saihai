@@ -10,7 +10,10 @@ use windows_sys::{core::GUID, Win32::{Foundation::{ERROR_NOT_ENOUGH_MEMORY, HAND
 #[derive(Clone, Default, Debug)]
 pub struct Use { /** Of its busiest engine, in percent. */ pub busy: f32, pub engine: String, pub mem: u64 }
 #[derive(Default)]
-pub struct Gpus { /** The busiest engine of the chosen GPU, or of any, in percent. */ pub busy: f32, /** Of the chosen GPU, or the one with the most memory, or of all: in use, and in all. */ pub memory: (u64, u64), /** Which card `busy` and `memory` are of, by the names of the Performance page. Empty when there is only one, or they are of all. */ pub cards: [String; 2], /** Every card there is. */ pub all: Vec<Card>, pub procs: HashMap<u32, Use>, /** Of every card: what the Performance page knows it by, its memory in use, and how much of that each process holds. */ pub held: Vec<(String, u64, HashMap<u32, u64>)> }
+pub struct Gpus { /** The busiest engine of the chosen GPU, or of any, in percent. */ pub busy: f32, /** Of the chosen GPU, or the one with the most memory, or of all: in use, and in all. */ pub memory: (u64, u64), /** Which card `busy` and `memory` are of, by the names of the Performance page. Empty when there is only one, or they are of all. */ pub cards: [String; 2], /** Every card there is. */ pub all: Vec<Card>, pub procs: HashMap<u32, Use>, pub held: Vec<Held> }
+/// Who holds a card's memory. `id` is what the Performance page knows the card by.
+#[derive(Default)]
+pub struct Held { pub id: String, pub used: u64, /** Of each process: what it surely holds, and what Windows ever gave it, some of it long given back. */ pub by: HashMap<u32, (u64, u64)> }
 
 /// A card, known again after a restart: its name, and which one it is of those with the same name. Windows gives it a new number each time.
 #[derive(Clone, PartialEq, Debug)]
@@ -48,7 +51,7 @@ pub fn start(send: impl Fn(Gpus) + Send + 'static) -> mpsc::Sender<[Pick; 2]> {
     tx
 }
 
-struct Reader { engines: Option<HANDLE>, memory: [Option<HANDLE>; 2], cards: Vec<crate::perf::Gpu>, /** Seen in the counters, but not a card that draws. */ others: HashSet<(u32, u32)>, buf: Vec<u64>, last: HashMap<String, u64>, at: Option<Instant> }
+struct Reader { engines: Option<HANDLE>, memory: [Option<HANDLE>; 3], cards: Vec<crate::perf::Gpu>, /** Seen in the counters, but not a card that draws. */ others: HashSet<(u32, u32)>, buf: Vec<u64>, last: HashMap<String, u64>, at: Option<Instant> }
 
 /// A query for one counter of every instance of a set.
 fn query(set: u128, counter: u32) -> Option<HANDLE> {
@@ -64,12 +67,16 @@ fn query(set: u128, counter: u32) -> Option<HANDLE> {
     }
 }
 
+/// Places in `Reader::memory`: what Windows lends, and what it calls Dedicated Usage.
+const LENT: usize = 1;
+const GIVEN: usize = 2;
+
 impl Reader {
     fn new() -> Reader {
         // "GPU Engine": Running Time. "GPU Process Memory": Local Usage and Non Local Usage. Task Manager
         // shows Dedicated Usage, which keeps counting memory some programs gave back: gigabytes the card does not have in use.
         const MEMORY: u128 = 0xf802502b_77b4_4713_81b3_3be05759da5d;
-        Reader { engines: query(0x978c167d_4764_4d9c_9824_14747351dc81, 1), memory: [query(MEMORY, 2), query(MEMORY, 3)], cards: crate::perf::gpus(), others: HashSet::new(), buf: vec![0; 64 << 10], last: HashMap::new(), at: None }
+        Reader { engines: query(0x978c167d_4764_4d9c_9824_14747351dc81, 1), memory: [query(MEMORY, 2), query(MEMORY, 3), query(MEMORY, 4)], cards: crate::perf::gpus(), others: HashSet::new(), buf: vec![0; 64 << 10], last: HashMap::new(), at: None }
     }
     /// Each instance's name and value.
     fn values(&mut self, h: HANDLE) -> Vec<(String, u64)> {
@@ -108,13 +115,15 @@ impl Reader {
         out.busy = busiest.map_or(0.0, |b| b.1);
         let card = only[0].or_else(|| busiest.filter(|b| b.1 > 0.0).and_then(|b| b.0).and_then(|l| ids.iter().position(|i| *i == l)));
         self.last = now.into_iter().collect();
-        out.held = self.cards.iter().map(|g| (g.id(), g.memory().0, HashMap::new())).collect();
-        for (lent, h) in self.memory.into_iter().enumerate().filter_map(|(i, h)| Some((i == 1, h?))) {
+        out.held = self.cards.iter().map(|g| Held { id: g.id(), used: g.memory().0, by: HashMap::new() }).collect();
+        for (what, h) in self.memory.into_iter().enumerate().filter_map(|(i, h)| Some((i, h?))) {
             for (name, v) in self.values(h) {
                 let Some((pid, _)) = owner(&name) else { continue };
-                if is(&name, only[1]) { out.procs.entry(pid).or_default().mem += v; }
+                if what != GIVEN && is(&name, only[1]) { out.procs.entry(pid).or_default().mem += v; }
                 // A card with memory of its own is asked about that alone: what Windows lends it is not what runs out.
-                if let Some(i) = ids.iter().position(|i| luid(&name) == Some(*i)).filter(|i| v > 0 && !(lent && self.cards[*i].owns())) { *out.held[i].2.entry(pid).or_default() += v; }
+                let Some(i) = ids.iter().position(|i| luid(&name) == Some(*i)).filter(|i| v > 0 && !(what == LENT && self.cards[*i].owns())) else { continue };
+                let one = out.held[i].by.entry(pid).or_default();
+                if what == GIVEN { one.1 += v; } else { one.0 += v; }
             }
         }
         let (of, memory) = total(&self.cards.iter().map(|g| g.memory()).collect::<Vec<_>>(), &want[1], only[1]);
@@ -244,7 +253,10 @@ mod tests {
         // The numbers this asks for are the ones it means: what is in use fits the GPUs, shared memory included.
         if let Some(g) = g.procs.values().map(|u| u.mem).max() { println!("most memory of one process: {} MB", g >> 20); }
         assert!(g.procs.values().all(|u| (0.0..=100.0).contains(&u.busy) && u.mem < 1 << 40));
-        assert_eq!(g.held.iter().map(|h| &h.0).collect::<Vec<_>>(), r.cards.iter().map(|c| c.id()).collect::<Vec<_>>().iter().collect::<Vec<_>>());
-        for (id, used, by) in &g.held { println!("{id}: {} MB in use, {} processes hold {} MB", used >> 20, by.len(), by.values().sum::<u64>() >> 20); assert!(by.iter().all(|(pid, v)| *v <= g.procs[pid].mem)); }
+        assert!(g.held.iter().map(|h| h.id.clone()).eq(r.cards.iter().map(|c| c.id())));
+        for h in &g.held {
+            println!("{}: {} MB in use, {} processes hold {} MB, were given {} MB", h.id, h.used >> 20, h.by.len(), h.by.values().map(|v| v.0).sum::<u64>() >> 20, h.by.values().map(|v| v.1).sum::<u64>() >> 20);
+            assert!(h.by.iter().all(|(pid, v)| v.0 == 0 || v.0 <= g.procs[pid].mem));
+        }
     }
 }

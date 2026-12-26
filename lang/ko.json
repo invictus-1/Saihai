@@ -648,6 +648,7 @@
   "{free} free of {total}": "{total} 중 {free} 남음",
   "{hours} and {minutes}": "{hours} {minutes}",
   "{kind} ({n})": "{kind} ({n})",
+  "{name} (probably)||a program that most likely holds memory": "{name}(추정)",
   "{name} has ended.": "{name}이(가) 끝났어요.",
   "{name} is in efficiency mode: it saves power and lets others go first.": "{name}이(가) 효율성 모드예요. 전력을 아끼고 다른 것에 양보해요.",
   "{name} is out of efficiency mode.": "{name}이(가) 효율성 모드에서 나왔어요.",

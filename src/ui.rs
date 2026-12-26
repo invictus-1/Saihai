@@ -1933,14 +1933,24 @@ mod tests {
         assert!(a.devs.iter().filter(|d| d.id != "gpu1").all(|d| a.holders(d).is_empty()), "only for the card itself");
         // A part of Windows that hoards it stands first, and what no program tells is not kept quiet.
         let windows = *a.tree.roots.iter().find(|r| r.1 == Group::Windows).map(|r| &r.0).expect("the made-up list has one");
-        a.gpu.as_mut().unwrap().held[0].2.insert(windows.0, 10_885 << 20);
-        a.gpu.as_mut().unwrap().held[0].1 = 24 << 30;
-        let v = says(&a);
-        assert_eq!((v.len(), v[0].0.clone(), v[5].0.as_str()), (6, a.title(windows), "Everything else"));
-        // A process that has just ended is in the rest, and one program's processes are one line.
-        a.gpu.as_mut().unwrap().held[0].2 = [(999_999, 5 << 30)].into();
-        assert_eq!(says(&a).iter().map(|s| s.0.as_str()).collect::<Vec<_>>(), ["Everything else"]);
-        a.gpu.as_mut().unwrap().held[0].2 = [(2300, 1 << 30)].into();
+        const MB: u64 = 1 << 20;
+        let set = |a: &mut App, used: u64, by: &[(u32, u64, u64)]| { let h = &mut a.gpu.as_mut().unwrap().held[0]; h.used = used * MB; h.by = by.iter().map(|b| (b.0, (b.1 * MB, b.2 * MB))).collect(); };
+        let lines = |a: &App| says(a).into_iter().map(|s| format!("{}: {}", s.0, s.1)).collect::<Vec<_>>();
+        let (w, photo, editor) = (a.title(windows), name(&a, 2300), name(&a, 2100));
+        set(&mut a, 13_000, &[(windows.0, 10_885, 10_885), (2300, 900, 900)]);
+        assert_eq!(lines(&a), [format!("{w}: {}", size(10_885 * MB)), format!("{photo}: {}", size(900 * MB)), format!("Everything else: {}", size(1215 * MB))]);
+        // Windows doesn't say for sure who has it, but only one was given that much.
+        set(&mut a, 13_000, &[(windows.0, 178, 10_885), (2300, 900, 1000)]);
+        assert_eq!(lines(&a), [format!("{w} (probably): {}", size(10_885 * MB)), format!("{photo}: {}", size(900 * MB)), format!("Everything else: {}", size(1215 * MB))]);
+        // Two could have it: nobody is blamed. Nor for a little.
+        set(&mut a, 13_000, &[(windows.0, 178, 10_885), (2300, 900, 9000)]);
+        assert_eq!(lines(&a).last().unwrap(), &format!("Everything else: {}", size(11_922 * MB)));
+        set(&mut a, 1500, &[(2100, 100, 9000), (2300, 900, 900)]);
+        assert_eq!(lines(&a), [format!("{photo}: {}", size(900 * MB)), format!("{editor}: {}", size(100 * MB)), format!("Everything else: {}", size(500 * MB))]);
+        // A process that has just ended is in the rest.
+        set(&mut a, 6000, &[(999_999, 5000, 5000)]);
+        assert_eq!(lines(&a), [format!("Everything else: {}", size(6000 * MB))]);
+        set(&mut a, 6000, &[(2300, 1000, 1000)]);
         a.go_page(Page::Performance);
         a.pick_dev(card(&a));
         a.render();

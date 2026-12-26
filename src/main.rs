@@ -793,6 +793,7 @@ fn shots(dir: PathBuf, fake: bool) {
         for i in 0..THEMES.len() { a.theme = i; a.fake_end(); snap(&mut a, &format!("end-list-{}", THEMES[i].id)); a.act(Act::No); }
         a.theme = 0;
         demo::perf(&mut a);
+        demo::gpu(&mut a);
     } else { for _ in 0..3 { a.tick(); settle(&mut a); } }
     a.act(Act::Page(Page::Performance));
     if !fake { a.tick(); settle(&mut a); }

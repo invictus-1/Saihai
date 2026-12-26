@@ -648,6 +648,7 @@
   "{free} free of {total}": "{free} von {total} frei",
   "{hours} and {minutes}": "{hours} und {minutes}",
   "{kind} ({n})": "{kind} ({n})",
+  "{name} (probably)||a program that most likely holds memory": "{name} (wahrscheinlich)",
   "{name} has ended.": "{name} ist beendet.",
   "{name} is in efficiency mode: it saves power and lets others go first.": "{name} ist im Effizienzmodus: Das spart Strom und lässt anderen den Vortritt.",
   "{name} is out of efficiency mode.": "{name} ist nicht mehr im Effizienzmodus.",
