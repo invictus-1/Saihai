@@ -183,7 +183,7 @@ impl App {
                     let h = self.line_h(l);
                     let at = Some((0, y, h));
                     y += h;
-                    let cells = |r: &Row, only: bool| spell(cols.iter().filter(|c| !only || matches!(c, Col::Cpu | Col::Mem | Col::Io | Col::Net | Col::Gpu | Col::GpuMem)).map(|c| (tr(table::label(tb, *c)), self.cell(r, *c))).collect());
+                    let cells = |r: &Row, only: bool| spell(cols.iter().filter(|c| !only || matches!(c, Col::Cpu | Col::Mem | Col::Io | Col::Net | Col::Gpu | Col::GpuMem | Col::GpuLent)).map(|c| (tr(table::label(tb, *c)), self.cell(r, *c))).collect());
                     let sums = |r: &Row, rest: bool| spell(cols.iter().map(|c| (tr(table::label(tb, *c)), self.sum_of(r, *c, rest))).filter(|c| !c.1.is_empty()).collect());
                     match l {
                         Line::Rest(r) => v.push((Node::new(id("rest"), Role::Row, format!("{}{}", tr("Everything else"), sums(r, true)), R::default()), Act::Rest, None, at)),

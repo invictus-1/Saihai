@@ -56,7 +56,7 @@ pub enum After { Quit, Grow(bool), Command(u32), Title, Properties(String), Top(
 const DIALOG: usize = 99;
 
 #[derive(Clone)]
-pub struct Row { pub key: Key, depth: i32, kids: usize, open: bool, group: Group, cpu: f32, mem: u64, io: f64, down: f64, up: f64, gpu: f32, gmem: u64, engine: String, threads: u32, handles: u32, status: Status }
+pub struct Row { pub key: Key, depth: i32, kids: usize, open: bool, group: Group, cpu: f32, mem: u64, io: f64, down: f64, up: f64, gpu: f32, gmem: u64, glent: u64, engine: String, threads: u32, handles: u32, status: Status }
 pub enum Line { /** With what all of the group uses. */ Head(Group, usize, Row), /** What the totals have and no program in the list does. */ Rest(Row), /** A person, by place, with what all of theirs uses. */ User(usize, Row), Proc(Row) }
 
 #[derive(Default)]
@@ -319,7 +319,7 @@ impl App {
     fn need(&mut self) {
         let Some(w) = &self.workers else { return };
         if !self.inspects() { return; }
-        if self.shows(&[Col::Gpu, Col::GpuMem, Col::Engine]) { if self.sys.samples > 1 { w.gpu(&self.picks); } } else { self.gpu = None; }
+        if self.shows(&[Col::Gpu, Col::GpuMem, Col::GpuLent, Col::Engine]) { if self.sys.samples > 1 { w.gpu(&self.picks); } } else { self.gpu = None; }
         let net = self.shows(&[Col::Net, Col::Down, Col::Up]) || self.deep && self.tab == Tab::Network && self.sel.is_some();
         if !net { self.net.stop(); } else if self.sys.samples > 1 { self.net.start(w); }
         if !self.shows(&[Col::Cmd, Col::User, Col::Arch, Col::Admin]) { return; }
@@ -497,7 +497,7 @@ impl App {
     }
     /// A row for `k` that adds up everything in `all`.
     fn sum(&self, k: Key, all: &[Key], group: Group) -> Row {
-        let mut r = Row { key: k, depth: 0, kids: 0, open: false, group, cpu: 0.0, mem: 0, io: 0.0, down: 0.0, up: 0.0, gpu: 0.0, gmem: 0, engine: String::new(), threads: 0, handles: 0, status: self.sys.procs[&k].status };
+        let mut r = Row { key: k, depth: 0, kids: 0, open: false, group, cpu: 0.0, mem: 0, io: 0.0, down: 0.0, up: 0.0, gpu: 0.0, gmem: 0, glent: 0, engine: String::new(), threads: 0, handles: 0, status: self.sys.procs[&k].status };
         let mut top = 0.0;
         for p in all.iter().filter_map(|k| self.sys.procs.get(k)) {
             r.cpu += p.cpu; r.mem += p.mem; r.io += p.io_rate; r.threads += p.threads; r.handles += p.handles;
@@ -506,6 +506,7 @@ impl App {
             let Some(g) = self.gpu.as_ref().and_then(|g| g.procs.get(&p.key.0)) else { continue };
             r.gpu = (r.gpu + g.busy).min(100.0);
             r.gmem += g.mem;
+            r.glent += g.lent;
             if g.busy > top { top = g.busy; r.engine = g.engine.clone(); }
         }
         r
@@ -1071,7 +1072,7 @@ impl App {
     fn draw_header(&mut self, r: R) {
         let (known, io): (_, f64) = (self.sys.samples > 1, self.sys.procs.values().map(|p| p.io_rate).sum());
         let (gpu, totals) = (self.gpu.as_ref().map(|g| g.busy), [0, 1, 2].map(|i| self.total(i, self.exact[i])));
-        let net = self.net.total;
+        let (net, lent) = (self.net.total, self.gpu.as_ref().map(|g| g.lent));
         self.draw_head(self.list_table(), r, |c| match c {
             Col::Cpu | Col::Io if !known => "–".into(),
             Col::Cpu => totals[0].clone(),
@@ -1080,6 +1081,7 @@ impl App {
             Col::Net | Col::Down | Col::Up => net.map_or("–".into(), |n| mbps(match c { Col::Down => n.0, Col::Up => n.1, _ => n.0 + n.1 })),
             Col::Gpu => gpu.map_or("–".into(), |g| percent(g as f64, 0)),
             Col::GpuMem => totals[2].clone(),
+            Col::GpuLent => lent.map_or("–".into(), size),
             _ => String::new(),
         });
     }
@@ -1148,6 +1150,7 @@ impl App {
             // Programs may use different parts of the GPU, and the total is for the busiest one.
             Col::Gpu if !rest => self.gpu.as_ref().map_or(String::new(), |g| pct(r.gpu.min(g.busy))),
             Col::GpuMem if !rest && self.gpu.is_some() => size(r.gmem),
+            Col::GpuLent if !rest && self.gpu.is_some() => size(r.glent),
             _ => String::new(),
         }
     }
@@ -2129,6 +2132,22 @@ mod tests {
         // Without the column there is nothing to choose for it.
         a.act(Act::Toggle(Table::Procs, Col::GpuMem));
         assert_eq!(menu(&mut a).len(), 3);
+    }
+    /// What a full card borrows has a column of its own, and is no part of the card's.
+    #[test]
+    fn borrowed_memory_stands_apart() {
+        let mut a = App::new(1.0);
+        a.cv.resize(1500, 600);
+        crate::demo::fill(&mut a);
+        for c in [Col::Gpu, Col::GpuMem, Col::GpuLent] { a.act(Act::Toggle(Table::Procs, c)); }
+        a.pop = None;
+        crate::demo::gpu(&mut a);
+        a.render();
+        let heads: Vec<_> = a.describe().nodes.iter().map(|n| n.name.clone()).filter(|n| n.contains("GPU memory")).collect();
+        assert_eq!(heads[..2], ["GPU memory, 21% in all", "Borrowed GPU memory, 310 MB in all"]);
+        let rows: Vec<_> = a.lines.iter().filter_map(|l| if let Line::Proc(r) = l { Some((r.gmem >> 20, r.glent >> 20)) } else { None }).collect();
+        assert!(rows.contains(&(2300, 310)) && rows.iter().all(|r| r.1 == 0 || *r == (2300, 310)), "{rows:?}");
+        if let Some(d) = std::env::var_os("SAIHAI_SHOTS").map(std::path::PathBuf::from) { a.cv.png(&d.join("borrowed.png")); }
     }
     #[test]
     fn graphics_totals_say_which_card() {

@@ -8,9 +8,9 @@ use crate::words::{fill, tr};
 use windows_sys::{core::GUID, Win32::{Foundation::{ERROR_NOT_ENOUGH_MEMORY, HANDLE}, System::Performance::*}};
 
 #[derive(Clone, Default, Debug)]
-pub struct Use { /** Of its busiest engine, in percent. */ pub busy: f32, pub engine: String, pub mem: u64 }
+pub struct Use { /** Of its busiest engine, in percent. */ pub busy: f32, pub engine: String, /** On the card, or what Windows lends a card without memory of its own. */ pub mem: u64, /** What Windows lends it besides, out of the PC's memory, once the card is full. */ pub lent: u64 }
 #[derive(Default)]
-pub struct Gpus { /** The busiest engine of the chosen GPU, or of any, in percent. */ pub busy: f32, /** Of the chosen GPU, or the one with the most memory, or of all: in use, and in all. */ pub memory: (u64, u64), /** Which card `busy` and `memory` are of, by the names of the Performance page. Empty when there is only one, or they are of all. */ pub cards: [String; 2], /** Every card there is. */ pub all: Vec<Card>, pub procs: HashMap<u32, Use>, pub held: Vec<Held> }
+pub struct Gpus { /** The busiest engine of the chosen GPU, or of any, in percent. */ pub busy: f32, /** Of the chosen GPU, or the one with the most memory, or of all: in use, and in all. */ pub memory: (u64, u64), /** What Windows lends that GPU besides. */ pub lent: u64, /** Which card `busy` and `memory` are of, by the names of the Performance page. Empty when there is only one, or they are of all. */ pub cards: [String; 2], /** Every card there is. */ pub all: Vec<Card>, pub procs: HashMap<u32, Use>, pub held: Vec<Held> }
 /// Who holds a card's memory. `id` is what the Performance page knows the card by.
 #[derive(Default)]
 pub struct Held { pub id: String, pub used: u64, /** Of each process: what it surely holds, and what Windows ever gave it, some of it long given back. */ pub by: HashMap<u32, (u64, u64)> }
@@ -119,15 +119,19 @@ impl Reader {
         for (what, h) in self.memory.into_iter().enumerate().filter_map(|(i, h)| Some((i, h?))) {
             for (name, v) in self.values(h) {
                 let Some((pid, _)) = owner(&name) else { continue };
-                if what != GIVEN && is(&name, only[1]) { out.procs.entry(pid).or_default().mem += v; }
                 // A card with memory of its own is asked about that alone: what Windows lends it is not what runs out.
-                let Some(i) = ids.iter().position(|i| luid(&name) == Some(*i)).filter(|i| v > 0 && !(what == LENT && self.cards[*i].owns())) else { continue };
+                // Together they said 50 GB of a card with 24.
+                let i = ids.iter().position(|i| luid(&name) == Some(*i));
+                let besides = what == LENT && i.is_some_and(|i| self.cards[i].owns());
+                if what != GIVEN && is(&name, only[1]) { let u = out.procs.entry(pid).or_default(); if besides { u.lent += v; } else { u.mem += v; } }
+                let Some(i) = i.filter(|_| v > 0 && !besides) else { continue };
                 let one = out.held[i].by.entry(pid).or_default();
                 if what == GIVEN { one.1 += v; } else { one.0 += v; }
             }
         }
         let (of, memory) = total(&self.cards.iter().map(|g| g.memory()).collect::<Vec<_>>(), &want[1], only[1]);
         out.memory = memory;
+        out.lent = self.cards.iter().enumerate().filter(|(i, g)| g.owns() && of.is_none_or(|o| o == *i)).map(|(_, g)| g.lent()).sum();
         out.cards = [card, of].map(|i| named(i, ids.len()));
         Some(out)
     }
@@ -250,7 +254,10 @@ mod tests {
         let g = r.read(&Default::default()).unwrap();
         assert!(r.cards.len() > 1 || g.cards.iter().all(|c| c.is_empty()), "one card needs no name");
         println!("{} cards {:?}; {} processes in {:?}, busiest engine {:.1}%", r.cards.len(), g.cards, g.procs.len(), t.elapsed(), g.busy);
-        // The numbers this asks for are the ones it means: what is in use fits the GPUs, shared memory included.
+        // No program holds more of the cards than there is, and what Windows lends stands apart.
+        let room: u64 = r.cards.iter().map(|c| c.memory().1).sum();
+        if let Some(u) = g.procs.values().map(|u| u.lent).max() { println!("most borrowed by one process: {} MB, by all: {} MB", u >> 20, g.lent >> 20); }
+        assert!(g.procs.values().all(|u| u.mem <= room + room / 50));
         if let Some(g) = g.procs.values().map(|u| u.mem).max() { println!("most memory of one process: {} MB", g >> 20); }
         assert!(g.procs.values().all(|u| (0.0..=100.0).contains(&u.busy) && u.mem < 1 << 40));
         assert!(g.held.iter().map(|h| h.id.clone()).eq(r.cards.iter().map(|c| c.id())));

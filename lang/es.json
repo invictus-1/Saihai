@@ -40,6 +40,7 @@
   "Base speed": "Velocidad de base",
   "Below normal priority": "Prioridad por debajo de lo normal",
   "Below normal||priority": "Por debajo de lo normal",
+  "Borrowed GPU memory": "Memoria de GPU prestada",
   "Busy ({n})": "Ocupados ({n})",
   "CPU": "CPU",
   "CPU time": "Tiempo de CPU",

@@ -102,6 +102,8 @@ Right-click a column title to choose columns, GPU and GPU memory among them. Dra
 
 On a PC with more than one graphics card, the same menu says which one the GPU and GPU memory columns are about, each for itself: one card, the busiest one, or the memory of all cards together. The figures of each program are then of that card too.
 
+A graphics card that is full borrows from the PC's memory. GPU memory counts what is on the card, and the column Borrowed GPU memory says how much each program has beyond that.
+
 ![The process list with GPU columns and the column menu open](docs/columns.png)
 
 ### Goes deep when you ask

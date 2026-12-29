@@ -13,11 +13,11 @@ pub const TABLES: [Table; 7] = [Table::Procs, Table::Details, Table::Startup, Ta
 /// Every column of every table. The first six keep their places: older settings files name them by number.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Col {
-    Name, Pid, Status, Cpu, Mem, Io, Exe, By, Cmd, Gpu, GpuMem, Engine, Threads, Handles, User, Arch, About, Path, Admin, Priority, CpuTime, Started, Ws, Peak, Commit, Paged, Nonpaged, Faults, Read, Written, Parent, Session,
+    Name, Pid, Status, Cpu, Mem, Io, Exe, By, Cmd, Gpu, GpuMem, GpuLent, Engine, Threads, Handles, User, Arch, About, Path, Admin, Priority, CpuTime, Started, Ws, Peak, Commit, Paged, Nonpaged, Faults, Read, Written, Parent, Session,
     Now, Impact, On, Starts, Group, Front, Down, Up, Net, Remote, Local, Kind,
 }
-use Col::{Name, Pid, Status, Cpu, Mem, Io, Exe, By, Cmd, Gpu, GpuMem, Engine, Threads, Handles, User, Arch, About, Path, Admin, Priority, CpuTime, Started, Ws, Peak, Commit, Paged, Nonpaged, Faults, Read, Written, Parent, Session, Now, Impact, On, Starts, Group, Front, Down, Up, Net, Remote, Local, Kind}; // by name, because some are also names of other things
-pub const COLS: [Col; 44] = [Name, Pid, Status, Cpu, Mem, Io, Exe, By, Cmd, Gpu, GpuMem, Engine, Threads, Handles, User, Arch, About, Path, Admin, Priority, CpuTime, Started, Ws, Peak, Commit, Paged, Nonpaged, Faults, Read, Written, Parent, Session, Now, Impact, On, Starts, Group, Front, Down, Up, Net, Remote, Local, Kind];
+use Col::{Name, Pid, Status, Cpu, Mem, Io, Exe, By, Cmd, Gpu, GpuMem, GpuLent, Engine, Threads, Handles, User, Arch, About, Path, Admin, Priority, CpuTime, Started, Ws, Peak, Commit, Paged, Nonpaged, Faults, Read, Written, Parent, Session, Now, Impact, On, Starts, Group, Front, Down, Up, Net, Remote, Local, Kind}; // by name, because some are also names of other things
+pub const COLS: [Col; 45] = [Name, Pid, Status, Cpu, Mem, Io, Exe, By, Cmd, Gpu, GpuMem, GpuLent, Engine, Threads, Handles, User, Arch, About, Path, Admin, Priority, CpuTime, Started, Ws, Peak, Commit, Paged, Nonpaged, Faults, Read, Written, Parent, Session, Now, Impact, On, Starts, Group, Front, Down, Up, Net, Remote, Local, Kind];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum When { Always, Deep, No }
@@ -25,14 +25,14 @@ use When::{Always, Deep, No};
 /// A table's columns after Name: how wide they start, and whether they start out showing.
 fn spec(t: Table) -> &'static [(Col, f32, When)] {
     match t {
-        Table::Procs => &[(Pid, 64.0, Deep), (Status, 112.0, Always), (By, 150.0, No), (Exe, 130.0, No), (Cmd, 260.0, No), (Cpu, 72.0, Always), (Mem, 92.0, Always), (Io, 92.0, Always), (Net, 92.0, Always), (Down, 92.0, No), (Up, 92.0, No), (Gpu, 72.0, No), (GpuMem, 92.0, No), (Engine, 110.0, No), (Threads, 72.0, No), (Handles, 76.0, No)],
+        Table::Procs => &[(Pid, 64.0, Deep), (Status, 112.0, Always), (By, 150.0, No), (Exe, 130.0, No), (Cmd, 260.0, No), (Cpu, 72.0, Always), (Mem, 92.0, Always), (Io, 92.0, Always), (Net, 92.0, Always), (Down, 92.0, No), (Up, 92.0, No), (Gpu, 72.0, No), (GpuMem, 92.0, No), (GpuLent, 150.0, No), (Engine, 110.0, No), (Threads, 72.0, No), (Handles, 76.0, No)],
         Table::Details => &[
-            (Pid, 64.0, Always), (Status, 112.0, Always), (User, 110.0, Always), (Cpu, 72.0, Always), (Mem, 92.0, Always), (Arch, 72.0, Always), (About, 190.0, Always), (Io, 92.0, No), (Net, 92.0, No), (Down, 92.0, No), (Up, 92.0, No), (Gpu, 72.0, No), (GpuMem, 92.0, No), (Engine, 110.0, No), (By, 150.0, No), (Cmd, 260.0, No), (Path, 260.0, No), (Admin, 104.0, No),
+            (Pid, 64.0, Always), (Status, 112.0, Always), (User, 110.0, Always), (Cpu, 72.0, Always), (Mem, 92.0, Always), (Arch, 72.0, Always), (About, 190.0, Always), (Io, 92.0, No), (Net, 92.0, No), (Down, 92.0, No), (Up, 92.0, No), (Gpu, 72.0, No), (GpuMem, 92.0, No), (GpuLent, 150.0, No), (Engine, 110.0, No), (By, 150.0, No), (Cmd, 260.0, No), (Path, 260.0, No), (Admin, 104.0, No),
             (Priority, 104.0, No), (Threads, 72.0, No), (Handles, 76.0, No), (CpuTime, 84.0, No), (Started, 132.0, No), (Ws, 100.0, No), (Peak, 100.0, No), (Commit, 100.0, No), (Paged, 92.0, No), (Nonpaged, 92.0, No), (Faults, 100.0, No), (Read, 100.0, No), (Written, 100.0, No), (Parent, 84.0, No), (Session, 72.0, No),
         ],
         Table::Startup => &[(By, 190.0, Always), (Now, 116.0, Always), (Impact, 104.0, Always), (On, 96.0, Always)],
         Table::Services => &[(Exe, 170.0, Always), (Pid, 72.0, Always), (Status, 96.0, Always), (Starts, 140.0, Always), (Group, 170.0, No), (User, 150.0, No), (About, 320.0, No)],
-        Table::Users => &[(Pid, 64.0, Deep), (Status, 112.0, Always), (Exe, 130.0, No), (Cpu, 72.0, Always), (Mem, 92.0, Always), (Io, 92.0, Always), (Net, 92.0, Always), (Down, 92.0, No), (Up, 92.0, No), (Gpu, 72.0, No), (GpuMem, 92.0, No), (Engine, 110.0, No), (Threads, 72.0, No), (Handles, 76.0, No)],
+        Table::Users => &[(Pid, 64.0, Deep), (Status, 112.0, Always), (Exe, 130.0, No), (Cpu, 72.0, Always), (Mem, 92.0, Always), (Io, 92.0, Always), (Net, 92.0, Always), (Down, 92.0, No), (Up, 92.0, No), (Gpu, 72.0, No), (GpuMem, 92.0, No), (GpuLent, 150.0, No), (Engine, 110.0, No), (Threads, 72.0, No), (Handles, 76.0, No)],
         Table::History => &[(CpuTime, 100.0, Always), (Front, 100.0, Always), (Down, 100.0, Always), (Up, 100.0, Always), (By, 150.0, No), (Exe, 130.0, No), (Path, 260.0, No)],
         Table::Links => &[(Pid, 64.0, Always), (Status, 100.0, Always), (Remote, 190.0, Always), (Local, 180.0, Always), (Kind, 80.0, Always)],
     }
@@ -40,14 +40,14 @@ fn spec(t: Table) -> &'static [(Col, f32, When)] {
 pub fn label(t: Table, c: Col) -> &'static str {
     match c {
         Name => key("Name"), Pid => key("PID"), Status => key("Status"), Cpu => key("CPU"), Mem => key("Memory"), Io => key("I/O"), Exe => if t == Table::Services { key("Service name") } else { key("Program file") }, By => key("Made by"), Cmd => key("Command line"),
-        Gpu => key("GPU"), GpuMem => key("GPU memory"), Engine => key("GPU engine"), Threads => key("Threads"), Handles => key("Handles"), User => if t == Table::Services { key("Runs as") } else { key("User") }, Arch => key("Type"), About => key("Description"), Path => key("Location"), Admin => key("Administrator"),
+        Gpu => key("GPU"), GpuMem => key("GPU memory"), GpuLent => key("Borrowed GPU memory"), Engine => key("GPU engine"), Threads => key("Threads"), Handles => key("Handles"), User => if t == Table::Services { key("Runs as") } else { key("User") }, Arch => key("Type"), About => key("Description"), Path => key("Location"), Admin => key("Administrator"),
         Priority => key("Priority"), CpuTime => key("CPU time"), Started => key("Started||when, a column"), Ws => key("Working set"), Peak => key("Most memory"), Commit => key("Committed"), Paged => key("Paged pool"), Nonpaged => key("Fixed pool"), Faults => key("Page faults"), Read => key("Read||amount read so far, a column"), Written => key("Written||amount written so far, a column"), Parent => key("Parent PID"), Session => key("Session"),
         Remote => key("Connected to"), Local => key("On this PC"), Kind => key("Protocol"),
         Now => key("Running now"), Impact => key("Impact"), On => key("Starts||with Windows or not, a column"), Starts => key("Starts||how a service starts, a column"), Group => key("Group"), Front => key("In front"), Net => key("Network"), Down => if t == Table::History { key("Received||amount, a column") } else { key("Receiving||network speed, a column") }, Up => if t == Table::History { key("Sent||amount, a column") } else { key("Sending||network speed, a column") },
     }
 }
 /// Figures stand to the right.
-fn figure(c: Col) -> bool { matches!(c, Pid | Cpu | Mem | Io | Gpu | GpuMem | Threads | Handles | CpuTime | Ws | Peak | Commit | Paged | Nonpaged | Faults | Read | Written | Parent | Session | Now | On | Front | Down | Up | Net) }
+fn figure(c: Col) -> bool { matches!(c, Pid | Cpu | Mem | Io | Gpu | GpuMem | GpuLent | Threads | Handles | CpuTime | Ws | Peak | Commit | Paged | Nonpaged | Faults | Read | Written | Parent | Session | Now | On | Front | Down | Up | Net) }
 fn fresh(c: Col) -> bool { !figure(c) || matches!(c, Pid | Parent | Session) } // sorts upwards at first
 
 pub struct Grid {
@@ -123,7 +123,7 @@ impl App {
     pub(super) fn table_now(&self) -> Option<Table> { match self.page { Page::Processes => Some(Table::Procs), Page::Details => Some(Table::Details), Page::Startup => Some(Table::Startup), Page::Services => Some(Table::Services), Page::Users => Some(Table::Users), Page::History => Some(Table::History), Page::Links => Some(Table::Links), _ => None } }
     pub(super) fn grid(&self, t: Table) -> &Grid { &self.grids[t as usize] }
     /// Which graphics card a total is of, when there is more than one.
-    pub(super) fn card(&self, c: Col) -> &str { self.gpu.as_ref().map_or("", |g| match c { Gpu => &g.cards[0], GpuMem => &g.cards[1], _ => "" }) }
+    pub(super) fn card(&self, c: Col) -> &str { self.gpu.as_ref().map_or("", |g| match c { Gpu => &g.cards[0], GpuMem | GpuLent => &g.cards[1], _ => "" }) }
     /// A column's width in points: at least what the card's name needs beside the total.
     fn broad(&self, t: Table, c: &(Col, f32, bool)) -> f32 {
         let w = if self.gpu.as_ref().is_some_and(|g| g.cards.iter().any(|c| !c.is_empty())) { c.1.max(match c.0 { Gpu => 96.0, GpuMem => 124.0, _ => 0.0 }) } else { c.1 };
@@ -264,7 +264,7 @@ impl App {
         let p = self.sys.procs.get(&r.key)?;
         let x = &p.more;
         Some(match c {
-            Pid => r.key.0 as f64, Status => r.status as u8 as f64, Cpu => r.cpu as f64, Mem => r.mem as f64, Io => r.io, Net => r.down + r.up, Down => r.down, Up => r.up, Gpu => r.gpu as f64, GpuMem => r.gmem as f64, Threads => r.threads as f64, Handles => r.handles as f64,
+            Pid => r.key.0 as f64, Status => r.status as u8 as f64, Cpu => r.cpu as f64, Mem => r.mem as f64, Io => r.io, Net => r.down + r.up, Down => r.down, Up => r.up, Gpu => r.gpu as f64, GpuMem => r.gmem as f64, GpuLent => r.glent as f64, Threads => r.threads as f64, Handles => r.handles as f64,
             Priority => x.priority as f64, CpuTime => p.cpu_time as f64, Started => r.key.1 as f64, Ws => x.ws as f64, Peak => x.peak as f64, Commit => x.commit as f64, Paged => x.paged as f64, Nonpaged => x.nonpaged as f64, Faults => x.faults as f64, Read => x.read as f64, Written => x.written as f64, Parent => p.ppid as f64, Session => x.session as f64,
             _ => return None,
         })
@@ -282,7 +282,7 @@ impl App {
             Io => if known { rate(r.io) } else { "–".into() },
             Net | Down | Up => if self.net.knows(r, &self.sys) { mbps(match c { Down => r.down, Up => r.up, _ => r.down + r.up }) } else { "–".into() },
             Gpu => if self.gpu.is_some() { pct(r.gpu) } else { "–".into() },
-            GpuMem => if self.gpu.is_some() && r.gmem < 52428 { fill("{n} MB", &[("n", &0)]) } else if self.gpu.is_some() { size(r.gmem) } else { "–".into() },
+            GpuMem | GpuLent => { let n = if c == GpuMem { r.gmem } else { r.glent }; if self.gpu.is_none() { "–".into() } else if n < 52428 { fill("{n} MB", &[("n", &0)]) } else { size(n) } }
             Engine => crate::gpu::engine_name(&r.engine),
             Threads => commas(r.threads as u64),
             Handles => commas(r.handles as u64),
@@ -324,6 +324,7 @@ impl App {
             Net | Down | Up => { let m = match c { Down => row.down, Up => row.up, _ => row.down + row.up } / 125_000.0; (heat(m, [0.1, 5.0, 50.0, 250.0]), m < 0.05) }
             Gpu => (heat(row.gpu as f64, [0.5, 5.0, 15.0, 40.0]), row.gpu < 0.05),
             GpuMem => (heat(row.gmem as f64 / mb, [100.0, 500.0, 2000.0, 8000.0]), row.gmem < 52428),
+            GpuLent => (heat(row.glent as f64 / mb, [100.0, 500.0, 2000.0, 8000.0]), row.glent < 52428),
             _ => (0, false),
         };
         if level > 0 { self.cv.fill(cr, [t.heat_1, t.heat_2, t.heat_3, t.heat_4][level - 1]); }
@@ -405,7 +406,7 @@ impl App {
             if t != Table::Startup && self.seen(t).any(|x| x.0 == c) { v.push(Item { line: std::mem::take(&mut line), tick: Some(self.exact[i]), ..item(name, "", Act::Set(Set::Exact(i)), true) }); }
         }
         if self.cards_all.len() > 1 {
-            for (n, c) in [Gpu, GpuMem].into_iter().enumerate().filter(|(_, c)| self.seen(t).any(|x| x.0 == *c || *c == Gpu && x.0 == Engine)) {
+            for (n, c) in [Gpu, GpuMem].into_iter().enumerate().filter(|(_, c)| self.seen(t).any(|x| x.0 == *c || *c == Gpu && x.0 == Engine || *c == GpuMem && x.0 == GpuLent)) {
                 let of = self.picks[n].place(&self.cards_all);
                 let all = c == GpuMem && self.picks[n] == Pick::All;
                 let one = |on, label: String, i, line| Item { line, tick: Some(on), ..item(label, "", Act::Card(c, i), true) };

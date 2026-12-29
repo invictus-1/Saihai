@@ -547,6 +547,8 @@ impl Gpu {
         let (own, lent) = self.resident();
         if self.dedicated > 0 { (own, self.dedicated) } else { (lent, self.shared) }
     }
+    /// What Windows lends it out of the PC's memory.
+    pub fn lent(&self) -> u64 { self.resident().1 }
     fn resident(&self) -> (u64, u64) {
         let (mut own, mut lent) = (0, 0);
         for i in 0..self.segments { if let Some(s) = unsafe { stats(self.luid, D3DKMT_QUERYSTATISTICS_SEGMENT, i) } { let s = unsafe { s.SegmentInformation }; if s.Aperture != 0 { lent += s.BytesResident } else { own += s.BytesResident } } }

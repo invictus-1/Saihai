@@ -40,6 +40,7 @@
   "Base speed": "Базовая скорость",
   "Below normal priority": "Приоритет ниже среднего",
   "Below normal||priority": "Ниже среднего",
+  "Borrowed GPU memory": "Заёмная память ГП",
   "Busy ({n})": "Заняты ({n})",
   "CPU": "ЦП",
   "CPU time": "Время ЦП",
